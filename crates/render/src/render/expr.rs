@@ -161,12 +161,7 @@ fn value_at(value: &Expr, ctx: &Ctx<'_>, bits: u32, integer: bool) -> Printed {
 
 /// The function whose address is `value`.
 fn function_at(value: &Expr, ctx: &Ctx<'_>) -> Option<Printed> {
-    let address = value.place()?;
-    let address = if address & 1 != 0 && ctx.symbols.thumb_functions.contains(&(address - 1)) {
-        address - 1
-    } else {
-        address
-    };
+    let address = ctx.symbols.code_address(value.place()?);
     if ctx.symbols.unnamed_functions.contains(&address) {
         return None;
     }

@@ -200,34 +200,6 @@ impl Parts {
         })
     }
 
-    /// The callees `code` passes one of `places` to.
-    pub(in crate::render) fn given(&self, code: &str, places: Vec<String>) -> Vec<Arc<str>> {
-        let holds = |text: &str| places.iter().any(|place| text.contains(place.as_str()));
-        if places.is_empty() || !holds(code) {
-            return Vec::new();
-        }
-        let mut callees = Vec::new();
-        let mut within = Vec::new();
-        for (at, mark) in code.match_indices([OPEN, CLOSE]) {
-            if mark.starts_with(OPEN) {
-                let part = self.of(&code[at + mark.len()..]);
-                within.push((at, part.expect("an open part has a number").0));
-                continue;
-            }
-            let (start, part) = within.pop().expect("a part closes once it is open");
-            if let Place::Argument(argument) = &part.place
-                && (holds(&code[start..at])
-                    || argument
-                        .start
-                        .as_ref()
-                        .is_some_and(|start| holds(&start.text)))
-            {
-                callees.push(Arc::clone(&part.callee));
-            }
-        }
-        callees
-    }
-
     /// `code`, printed with the callees `declared` as given, with each open part converted
     /// to what the definition of its callee declares; one no definition is known of stays
     /// as it is.

@@ -1,10 +1,10 @@
 use std::collections::BTreeMap;
 use vlk_arch::arch::RegisterIndex;
 
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::render::Symbols;
-use crate::render::names::{Known, Names};
+use crate::render::names::{Known, Names, vacant_name};
 use crate::render::places::{Key, key};
 use crate::render::structure::Node;
 use vlk_ir::ir::{BinOp, Call, Expr, FunctionIr, Stmt, StmtKind};
@@ -418,6 +418,40 @@ fn usable_parameter_name(name: &str) -> Option<&str> {
         return None;
     }
     Some(name)
+}
+
+/// Has the parameters of `ir` give way to the data it names, which are called the same in
+/// every function.
+pub(in crate::render) fn yield_to_data(ir: &mut FunctionIr, symbols: &Symbols) {
+    fn visit(value: &Expr, base: &super::super::globals::Base, taken: &mut FxHashSet<String>) {
+        if let Some(address) = value.place() {
+            taken.extend(base.names_at(address));
+        }
+        for child in vlk_ir::ir::visit::children(value) {
+            visit(child, base, taken);
+        }
+    }
+    let base = symbols.globals();
+    let mut data = FxHashSet::default();
+    for operand in (ir.code.blocks.iter())
+        .flat_map(|block| &block.stmts)
+        .flat_map(|stmt| stmt.operands())
+    {
+        visit(operand, &base, &mut data);
+    }
+    let declaration = &mut ir.declaration;
+    let registers = declaration.params.iter_mut().map(|param| &mut param.name);
+    let stack = declaration.stack_params.iter_mut();
+    let mut names: Vec<&mut String> = registers
+        .chain(stack.map(|param| &mut param.name))
+        .collect();
+    let mut taken: FxHashSet<String> = names.iter().map(|name| (**name).clone()).collect();
+    taken.extend(data.iter().cloned());
+    for name in &mut names {
+        if data.contains(name.as_str()) {
+            **name = vacant_name(name, &mut taken);
+        }
+    }
 }
 
 /// The names the variables of `ir` may not have before any is chosen: those of the

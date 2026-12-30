@@ -2,7 +2,6 @@
 
 use std::borrow::Cow;
 use std::collections::BTreeSet;
-use std::ops::Range;
 use std::sync::Arc;
 
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -11,7 +10,7 @@ use vlk_prototypes::prototypes::headers::Platform;
 use vlk_types::types::CType;
 
 use super::calls::{Part, Parts};
-use super::globals::{Shared, Uses};
+use super::globals::{Data, Shared, Uses};
 use super::written::{Write, Written};
 use super::{EntryRead, Global, InlineFunction, Rendered, SegmentBaseRead};
 
@@ -208,7 +207,7 @@ impl Unit {
     /// What it is printed as when it compiles on its own, without the comments before and
     /// after it and the addresses of its lines.
     pub(super) fn alone(&self) -> Alone {
-        let program = Program::of(&[self], codes(&[self]));
+        let program = Program::of(&[self], codes(&[self]), None);
         let settled = self.data.iter().map(|(global, _)| global);
         let own = program.globals.data.iter().map(|datum| &datum.global);
         Alone {
@@ -223,7 +222,7 @@ impl Unit {
 
     #[must_use]
     pub fn rendered(mut self) -> Rendered {
-        close(&mut [&mut self], &[]);
+        close(&mut [&mut self], &[], None);
         let code = self.code();
         let left = self.data.into_iter().filter(|(_, defined)| !defined);
         Rendered {
@@ -262,7 +261,7 @@ pub struct Joined {
 #[must_use]
 pub fn join<'u>(units: impl IntoIterator<Item = &'u Unit>) -> String {
     let units: Vec<&Unit> = units.into_iter().collect();
-    let program = Program::of(&units, codes(&units));
+    let program = Program::of(&units, codes(&units), None);
     let mut text = program.prelude();
     for (unit, code) in units.iter().zip(&program.closed) {
         text.push_str(&written(&program.globals, unit, code));
@@ -274,7 +273,7 @@ pub fn join<'u>(units: impl IntoIterator<Item = &'u Unit>) -> String {
 #[must_use]
 pub fn joined<'u>(units: impl IntoIterator<Item = &'u Unit>) -> Joined {
     let units: Vec<&Unit> = units.into_iter().collect();
-    let program = Program::of(&units, codes(&units));
+    let program = Program::of(&units, codes(&units), None);
     let functions = units.iter().zip(&program.closed);
     Joined {
         declarations: program.prelude(),
@@ -288,7 +287,7 @@ pub fn joined<'u>(units: impl IntoIterator<Item = &'u Unit>) -> Joined {
 /// a large program is never whole in memory.
 pub fn pieces(mut units: Vec<Unit>) -> impl Iterator<Item = String> {
     let codes = owned_codes(&mut units);
-    let program = Program::of(&units.iter().collect::<Vec<_>>(), codes);
+    let program = Program::of(&units.iter().collect::<Vec<_>>(), codes, None);
     let declarations = program.prelude();
     let Program {
         closed, globals, ..
@@ -303,7 +302,7 @@ pub fn pieces(mut units: Vec<Unit>) -> impl Iterator<Item = String> {
 
 /// Settles what `units` leave open as functions of a program that `others` belong to too, so
 /// that each is printed alike alone and with any others.
-pub fn close(units: &mut [&mut Unit], others: &[&Unit]) {
+pub fn close(units: &mut [&mut Unit], others: &[&Unit], data: Option<&Data>) {
     let mut codes = owned_codes(units.iter_mut().map(|unit| &mut **unit));
     codes.extend(others.iter().map(|unit| Cow::Borrowed(unit.code.as_str())));
     let own = units.iter().map(|unit| &**unit);
@@ -314,7 +313,7 @@ pub fn close(units: &mut [&mut Unit], others: &[&Unit]) {
         closed,
         globals,
         ..
-    } = Program::of(&all, codes);
+    } = Program::of(&all, codes, data);
     let records = definitions.records();
     for (unit, code) in units.iter_mut().zip(closed) {
         unit.code = globals.written(&unit.globals, &code);
@@ -330,36 +329,10 @@ pub fn close(units: &mut [&mut Unit], others: &[&Unit]) {
     }
 }
 
-/// What of a program tells how the data that some of its functions name are printed.
-pub struct Shown {
-    /// Where the data lie, as far as those known show of each: who else names them matters.
-    pub data: Vec<Range<u64>>,
-    /// The functions given an address in them, whose definitions tell what it points to.
-    pub callees: BTreeSet<Arc<str>>,
-}
-
-/// What tells how the data of `units` are printed, as far as they and `others` show.
-#[must_use]
-pub fn shown(units: &[&mut Unit], others: &[&Unit]) -> Shown {
-    let own = units.iter().map(|unit| &**unit);
-    let all: Vec<&Unit> = own.chain(others.iter().copied()).collect();
-    let Program {
-        closed, globals, ..
-    } = Program::of(&all, codes(&all));
-    let named = |at: usize| globals.named(&all[at].globals, &closed[at]);
-    let own: BTreeSet<usize> = (0..units.len()).flat_map(named).collect();
-    let data = own
-        .into_iter()
-        .filter_map(|datum| globals.data[datum].extent.clone());
-    let data: Vec<Range<u64>> = data.collect();
-    let callees = others.iter().flat_map(|unit| {
-        let places = unit.globals.places(&data);
-        unit.open.given(&unit.code, places)
-    });
-    Shown {
-        callees: callees.collect(),
-        data,
-    }
+/// The functions that know the types of data `units` view without knowing them.
+pub fn knowing(units: &[&mut Unit], data: &Data) -> BTreeSet<u64> {
+    let viewed = units.iter().flat_map(|unit| unit.globals.viewed());
+    viewed.filter_map(|address| data.knowing(address)).collect()
 }
 
 fn codes<'u>(units: &[&'u Unit]) -> Vec<Cow<'u, str>> {
@@ -384,7 +357,7 @@ struct Program<'u> {
 
 impl<'u> Program<'u> {
     /// The program of `units`, each with its code in `codes`, which goes once it is closed.
-    fn of(units: &[&Unit], codes: Vec<Cow<'u, str>>) -> Self {
+    fn of(units: &[&Unit], codes: Vec<Cow<'u, str>>, data: Option<&Data>) -> Self {
         let mut prototypes: Prototypes = units
             .iter()
             .filter_map(|unit| unit.prototype.clone())
@@ -414,6 +387,7 @@ impl<'u> Program<'u> {
                 .iter()
                 .zip(&closed)
                 .map(|(unit, code)| (&unit.globals, code.as_ref())),
+            data,
         );
         Self {
             prototypes,

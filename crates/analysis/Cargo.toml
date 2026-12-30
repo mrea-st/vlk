@@ -16,7 +16,7 @@ memchr.workspace = true
 object.workspace = true
 rayon.workspace = true
 rustc-hash.workspace = true
-serde.workspace = true
+serde = { workspace = true, features = ["rc"] }
 yaxpeax-arch.workspace = true
 yaxpeax-arm.workspace = true
 vlk-arch.workspace = true

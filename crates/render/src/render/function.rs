@@ -141,7 +141,8 @@ fn render_unannotated(
     let merging = merged.as_ref().and_then(|merged| {
         vlk_analysis::observer::step("render::structure::merge_exits", &ir, merged)
     });
-    let ir = merged.unwrap_or(ir);
+    let mut ir = merged.unwrap_or(ir);
+    naming::roles::yield_to_data(&mut ir, symbols);
     passed(deadline)?;
     let (addr, isa) = (ir.addr, ir.isa);
     let keeps_target =

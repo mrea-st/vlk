@@ -408,3 +408,16 @@ fn pointer_stack_loop_values_do_not_receive_counter_names() {
         None
     );
 }
+
+#[test]
+fn a_parameter_gives_its_name_way_to_data_the_function_reads() {
+    let named = |address| {
+        let read = Expr::load(Expr::address(address), 8);
+        let mut ir = FunctionIr::single_block(Isa::X86_64, vec![Stmt::ret(read)]);
+        ir.declaration.params = vec![Param::new(7, "g_5000", CType::U64)];
+        yield_to_data(&mut ir, &Symbols::default());
+        ir.declaration.params.remove(0).name
+    };
+    assert_ne!(named(0x5000), "g_5000");
+    assert_eq!(named(0x6000), "g_5000");
+}

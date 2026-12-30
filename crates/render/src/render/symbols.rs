@@ -148,6 +148,12 @@ fn hash(name: &str) -> u64 {
 }
 
 impl Symbols {
+    /// `address` without the bit that marks a Thumb function.
+    pub(super) fn code_address(&self, address: u64) -> u64 {
+        let thumb = address & 1 != 0 && self.thumb_functions.contains(&(address - 1));
+        address - u64::from(thumb)
+    }
+
     /// The prototype of the library function `name`: as the image imports it, else as the
     /// headers of its system declare it.
     pub(super) fn library_prototype(

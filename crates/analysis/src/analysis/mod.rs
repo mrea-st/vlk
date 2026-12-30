@@ -22,6 +22,7 @@ pub mod import_arguments;
 mod indirect;
 pub mod indirect_result;
 pub use declared_result::returns_any_pointer;
+pub mod data_accesses;
 mod jump_table;
 pub(crate) mod lifted;
 pub mod lifts;

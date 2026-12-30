@@ -5,6 +5,7 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use rustc_hash::{FxHashMap, FxHashSet};
+use vlk_analysis::analysis::data_accesses::{Access, DataAccesses, Form};
 use vlk_ir::ir::ConstantTable;
 use vlk_types::types::CType;
 
@@ -27,14 +28,9 @@ pub(in crate::render) struct Uses {
 }
 
 impl Uses {
-    /// The places its code holds for what lies in `data`.
-    pub(in crate::render) fn places(&self, data: &[Range<u64>]) -> Vec<String> {
-        let within = |address| data.iter().any(|range| range.contains(&address));
-        let views = self.views.iter();
-        views
-            .filter(|(_, (address, ..))| within(*address))
-            .map(|(name, _)| super::placeholder(name))
-            .collect()
+    /// The addresses it views data at whose type it does not know.
+    pub(in crate::render) fn viewed(&self) -> impl Iterator<Item = u64> {
+        self.views.values().map(|(address, ..)| *address)
     }
 
     /// The records its declarations hold by value.
@@ -104,6 +100,98 @@ struct Written {
     value: String,
 }
 
+/// The data of a program as every function of it declares them: by what all of them do with
+/// it, whichever are printed.
+pub struct Data {
+    base: Arc<Base>,
+    accesses: Arc<DataAccesses>,
+    /// The data that addresses outside them are written as distances from, which are right only
+    /// where the data are in the binary.
+    measured: BTreeSet<u64>,
+    /// The size of each datum declared with the type the debug information gives it, and a
+    /// function that knows it.
+    typed: BTreeMap<u64, (u64, u64)>,
+    /// In order, each with its first address and the one after its last.
+    groups: Vec<(Range<u64>, Group)>,
+}
+
+impl Data {
+    #[must_use]
+    pub fn of(symbols: &super::super::Symbols, accesses: &Arc<DataAccesses>) -> Self {
+        let base = symbols.globals();
+        let known = accesses.typed.iter();
+        let declared: BTreeMap<u64, (u64, u64)> = known
+            .filter(|(start, (ty, size, _))| {
+                base.declares(**start, ty, *size, accesses.pointer, |_| None)
+            })
+            .map(|(start, (_, size, function))| (*start, (*size, *function)))
+            .collect();
+        let measured: BTreeSet<u64> = (accesses.distances.iter())
+            .filter(|distance| {
+                let code = symbols.code_address(distance.address);
+                !symbols.functions.contains_key(&code)
+            })
+            .map(|distance| distance.start)
+            .collect();
+        let taken = measured.iter().map(|start| Access {
+            address: *start,
+            form: Form::Taken,
+            array: None,
+        });
+        let symbols: BTreeSet<u64> = base.names.keys().copied().collect();
+        let views = (accesses.accesses.iter().copied())
+            .chain(taken)
+            .filter(|access| !base.is_typed(access.address))
+            .map(|access| {
+                let view = View::of(access.form);
+                // What is copied or filled at once may be several data with names of their own.
+                let next = symbols.range(access.address.saturating_add(1)..).next();
+                let room = next.map_or(u64::MAX, |next| next - access.address);
+                let array = access.array.map(|bytes| bytes.min(room));
+                let array = array.filter(|bytes| *bytes == 0 || *bytes > view.width());
+                ((access.address, view.key()), (view, array))
+            })
+            .collect();
+        let groups = groups(&base, &|start| base.is_typed(start), &|_| true, &views)
+            .into_iter()
+            .map(|group| {
+                let first = group.base.min(group.views[0].0);
+                let last = group.views.iter().map(|(address, view, array)| {
+                    address.saturating_add(view.width().max(array.unwrap_or(0)))
+                });
+                (first..last.fold(first + 1, u64::max), group)
+            })
+            .collect();
+        Self {
+            base,
+            accesses: Arc::clone(accesses),
+            measured,
+            typed: declared,
+            groups,
+        }
+    }
+
+    /// Whether it is that of `symbols` and `accesses`.
+    #[must_use]
+    pub fn is_of(&self, symbols: &super::super::Symbols, accesses: &Arc<DataAccesses>) -> bool {
+        Arc::ptr_eq(&self.base, &symbols.globals()) && Arc::ptr_eq(&self.accesses, accesses)
+    }
+
+    /// The function that knows the type of the datum that holds `address`.
+    pub(in crate::render) fn knowing(&self, address: u64) -> Option<u64> {
+        let (start, (size, function)) = self.typed.range(..=address).next_back()?;
+        (address - start < *size).then_some(*function)
+    }
+
+    fn at(&self, address: u64) -> Option<usize> {
+        let after = self
+            .groups
+            .partition_point(|(range, _)| range.start <= address);
+        let at = after.checked_sub(1)?;
+        self.groups[at].0.contains(&address).then_some(at)
+    }
+}
+
 /// Views that overlap, or that read parts of one named datum, from its start.
 struct Group {
     base: u64,
@@ -116,9 +204,6 @@ pub(in crate::render) struct Datum {
     pub(in crate::render) global: Global,
     /// Whether its declaration defines it.
     pub(in crate::render) defined: bool,
-    /// Where what the functions show of it lies, unless a header declares it whatever they
-    /// show.
-    pub(in crate::render) extent: Option<Range<u64>>,
 }
 
 /// The declarations of what several functions name, and how each view is written under
@@ -132,8 +217,12 @@ pub(in crate::render) struct Shared {
 }
 
 impl Shared {
-    /// Those of functions given each with its code.
-    pub(in crate::render) fn of<'u>(functions: impl Iterator<Item = (&'u Uses, &'u str)>) -> Self {
+    /// Those of functions given each with its code, declared as `data` has them where the
+    /// program is known.
+    pub(in crate::render) fn of<'u>(
+        functions: impl Iterator<Item = (&'u Uses, &'u str)>,
+        data: Option<&Data>,
+    ) -> Self {
         let functions: Vec<_> = functions
             .filter(|(uses, _)| !uses.objects.is_empty() || !uses.views.is_empty())
             .collect();
@@ -206,11 +295,14 @@ impl Shared {
                     address: *address,
                 },
                 defined,
-                extent: (object.header.is_none())
-                    .then(|| *address..address.saturating_add(object.size.max(1))),
             });
         }
-        for group in groups(base, &objects, &named, &views) {
+        if let Some(data) = data {
+            shared.declare_as(data, &views);
+            return shared;
+        }
+        let typed = |address: u64| objects.contains_key(&address);
+        for group in groups(base, &typed, &|start| named.contains(&start), &views) {
             let users: BTreeSet<usize> = group
                 .views
                 .iter()
@@ -219,9 +311,47 @@ impl Shared {
                 .collect();
             let users: Vec<_> = users.into_iter().map(|at| functions[at]).collect();
             let name = name(group.base, &users, &mut taken);
-            shared.declare(base, &group, &name, &users);
+            // Read-only data every function reads no further than it is known to reach is
+            // defined, so that the program compiles and runs without the binary.
+            let known = users.iter().map(|(uses, _)| {
+                let tables = uses.tables.iter();
+                tables.filter(|table| table.address == group.base).collect()
+            });
+            let known: Vec<Vec<&ConstantTable>> = known.collect();
+            let views = group
+                .views
+                .iter()
+                .map(|(address, view, _)| (*address, *view));
+            shared.declare(base, &group, &name, &known, views);
         }
         shared
+    }
+
+    /// Declares the data `views` are of as `data` does. What no access shows is bytes.
+    fn declare_as(&mut self, data: &Data, views: &BTreeMap<(u64, u8), (View, Option<u64>)>) {
+        let mut used: BTreeMap<Result<usize, u64>, Vec<(u64, View)>> = BTreeMap::new();
+        for ((address, _), (view, _)) in views {
+            let group = data.at(*address).ok_or(*address);
+            used.entry(group).or_default().push((*address, *view));
+        }
+        for (at, views) in used {
+            let bytes;
+            let group = match at {
+                Ok(at) => &data.groups[at].1,
+                Err(address) => {
+                    bytes = Group {
+                        base: address,
+                        views: vec![(address, View::Address, None)],
+                    };
+                    &bytes
+                }
+            };
+            let known = data.accesses.tables.get(&group.base);
+            let known = known.filter(|_| !data.measured.contains(&group.base));
+            let known = [known.into_iter().collect()];
+            let name = data.base.settled_name(group.base);
+            self.declare(&data.base, group, &name, &known, views.into_iter());
+        }
     }
 
     /// Where the data that a function with `uses` names in `code` stand among those shared.
@@ -236,7 +366,16 @@ impl Shared {
         viewed.chain(objects).collect()
     }
 
-    fn declare(&mut self, base: &Base, group: &Group, name: &str, users: &[(&Uses, &str)]) {
+    /// Declares the datum `group` is of, whose readers each know those `tables` there, and has
+    /// `views` written under that.
+    fn declare(
+        &mut self,
+        base: &Base,
+        group: &Group,
+        name: &str,
+        tables: &[Vec<&ConstantTable>],
+        views: impl Iterator<Item = (u64, View)>,
+    ) {
         let start = group.base;
         let datum = self.data.len();
         let element = group
@@ -245,42 +384,37 @@ impl Shared {
             .map(|(_, view, _)| *view)
             .find(|view| !matches!(view, View::Address))
             .unwrap_or(View::Unsigned(1));
-        let mut primary = match group.views[0].1 {
-            View::Address => View::Unsigned(1),
-            view => view,
-        };
+        let mut widest: Option<View> = None;
         let mut extent = 0;
         let mut array = false;
         for (address, view, indexed) in &group.views {
-            if *address == start && view.width() > primary.width() {
-                primary = *view;
+            let typed = *address == start && !matches!(view, View::Address);
+            if typed && widest.is_none_or(|known| view.width() > known.width()) {
+                widest = Some(*view);
             }
             extent = extent.max((address - start).saturating_add(view.width()));
             array |= indexed.is_some();
         }
-        // A datum read in one width at whole steps is an array of it.
-        let elements = group.views.iter().any(|(address, ..)| *address != start)
+        // What nothing reads at its start is an array of what is read in it, where that is
+        // one width at whole steps.
+        let steps = group.views.iter().any(|(address, ..)| *address != start)
             && group.views.iter().all(|(address, view, _)| {
                 (matches!(view, View::Address) || view.key() == element.key())
                     && (address - start).is_multiple_of(element.width())
             });
-        if elements {
-            primary = element;
-        }
-        array |= extent > primary.width() || elements;
-        // Read-only data every function reads no further than it is known to reach is
-        // defined, so that the program compiles and runs without the binary.
-        let table = users
+        let within = if steps { element } else { View::Unsigned(1) };
+        let mut primary = widest.unwrap_or(within);
+        let elements = steps || extent > primary.width();
+        array |= elements;
+        let fits = |table: &&&ConstantTable| {
+            array
+                && matches!(primary, View::Unsigned(width) if width == table.width)
+                && extent <= u64::from(table.width)
+                && !base.bindings.contains_key(&start)
+        };
+        let table = tables
             .iter()
-            .map(|(uses, _)| {
-                uses.tables.iter().find(|table| {
-                    table.address == start
-                        && array
-                        && matches!(primary, View::Unsigned(width) if width == table.width)
-                        && extent <= u64::from(table.width)
-                        && !base.bindings.contains_key(&start)
-                })
-            })
+            .map(|known| known.iter().find(fits).copied())
             .collect::<Option<Vec<_>>>()
             .and_then(|tables| tables.into_iter().max_by_key(|table| table.values.len()));
         // Reading the bits of a float says less of a datum than reading it as one.
@@ -293,19 +427,16 @@ impl Shared {
         {
             primary = *float;
         }
-        let ty = if extent > primary.width() && !elements {
-            "uint8_t"
-        } else {
-            primary.ty()
-        };
+        let ty = primary.ty();
         let pointer = if array {
             name.to_owned()
         } else {
             format!("(&{name})")
         };
-        for (address, view, _) in &group.views {
+        for (address, view) in views {
             let offset = address - start;
-            let written = if elements {
+            let element = matches!(view, View::Address) || view.key() == primary.key();
+            let written = if elements && element && offset.is_multiple_of(primary.width()) {
                 let index = offset / primary.width();
                 Written {
                     datum,
@@ -332,18 +463,8 @@ impl Shared {
                     pointer,
                 }
             };
-            self.written.insert((*address, view.key()), written);
+            self.written.insert((address, view.key()), written);
         }
-        // All of the named datum it is in: how others show the rest tells whether that
-        // reads as one array.
-        let (first, end) = (base.extents.range(..=start).next_back())
-            .map(|(first, size)| (*first, first + size))
-            .filter(|(_, end)| start < *end)
-            .unwrap_or((start, start));
-        let last = group.views.iter().map(|(address, view, indexed)| {
-            address.saturating_add(view.width().max(indexed.unwrap_or(0)))
-        });
-        let extent = first..last.fold(end, u64::max);
         let global = Global {
             name: name.to_owned(),
             address: start,
@@ -354,7 +475,6 @@ impl Shared {
                 declaration: Definition::object(None, text).into(),
                 global,
                 defined: true,
-                extent: Some(extent),
             });
             return;
         }
@@ -369,7 +489,6 @@ impl Shared {
             declaration: Definition::object(None, text).into(),
             global,
             defined: false,
-            extent: Some(extent),
         });
     }
 
@@ -400,8 +519,8 @@ impl Shared {
 
 fn groups(
     base: &Base,
-    objects: &BTreeMap<u64, &Object>,
-    named: &FxHashSet<u64>,
+    typed: &dyn Fn(u64) -> bool,
+    named: &dyn Fn(u64) -> bool,
     views: &BTreeMap<(u64, u8), (View, Option<u64>)>,
 ) -> Vec<Group> {
     let datum_of = |address: u64, view: View| {
@@ -411,9 +530,9 @@ fn groups(
             .next_back()
             .filter(|(start, size)| {
                 **start != address
-                    && named.contains(start)
+                    && named(**start)
                     && !base.names.contains_key(&address)
-                    && !objects.contains_key(start)
+                    && !typed(**start)
                     && address
                         .checked_add(view.width())
                         .is_some_and(|end| end <= *start + *size)
@@ -534,7 +653,7 @@ mod tests {
 
     fn declarations(functions: &[&Uses]) -> Vec<String> {
         let code = format!("{OPEN}g_b50{CLOSE}[a0]");
-        Shared::of(functions.iter().map(|uses| (*uses, code.as_str())))
+        Shared::of(functions.iter().map(|uses| (*uses, code.as_str())), None)
             .data
             .into_iter()
             .map(|datum| datum.declaration.text().to_owned())
@@ -553,20 +672,29 @@ mod tests {
     }
 
     #[test]
-    fn nothing_is_asked_of_others_about_what_a_header_declares() {
-        let object = |header| Object {
-            name: "stream".to_owned(),
-            ty: Some(CType::pointer_to(CType::Named("FILE".to_owned()))),
-            size: 8,
-            header,
+    fn a_function_that_reads_bytes_writes_them_under_the_words_others_read() {
+        let access = |form, array| Access {
+            address: 0xb50,
+            form,
+            array,
         };
-        let uses = Uses {
-            objects: [(0x10, object(Some("stdio.h"))), (0x20, object(None))].into(),
-            ..Uses::default()
+        let accesses = DataAccesses {
+            pointer: 8,
+            accesses: vec![
+                access(Form::Integer(1), Some(0)),
+                access(Form::Integer(8), None),
+            ],
+            ..DataAccesses::default()
         };
-        let shared = Shared::of([(&uses, "f(stream)")].into_iter());
-        let extents: Vec<_> = shared.data.into_iter().map(|datum| datum.extent).collect();
-        assert_eq!(extents, [None, Some(0x20..0x28)]);
+        let data = Data::of(&super::super::super::Symbols::default(), &accesses.into());
+        let bytes = reader(1, &[]);
+        let code = format!("{OPEN}g_b50{CLOSE}");
+        let shared = Shared::of([(&bytes, code.as_str())].into_iter(), Some(&data));
+        assert_eq!(shared.written(&bytes, &code), "((uint8_t *)g_b50)");
+        assert_eq!(
+            shared.data[0].declaration.text(),
+            "extern uint64_t g_b50[]; /* address: 0xb50 */"
+        );
     }
 
     #[test]
@@ -584,7 +712,7 @@ mod tests {
         );
         let code = format!("*{OPEN}g_b50{CLOSE}");
         for order in [[&bits, &float], [&float, &bits]] {
-            let shared = Shared::of(order.iter().map(|uses| (*uses, code.as_str())));
+            let shared = Shared::of(order.iter().map(|uses| (*uses, code.as_str())), None);
             assert_eq!(shared.written(&float, &code), "g_b50");
             assert_eq!(shared.written(&bits, &code), "*((uint32_t *)&g_b50)");
             assert_eq!(
@@ -644,15 +772,12 @@ mod tests {
                 ..Uses::default()
             };
             let code = format!("*{OPEN}g_2028{CLOSE} = {OPEN}g0{CLOSE}[a0];");
-            let shared = Shared::of([(&uses, code.as_str())].into_iter());
+            let shared = Shared::of([(&uses, code.as_str())].into_iter(), None);
             (shared.written(&uses, &code), shared.data.len())
         };
         assert_eq!(
             written(0x2000..0x2100),
-            (
-                "*((double *)((uint8_t *)g0 + 40)) = ((uint64_t *)g0)[a0];".to_owned(),
-                1
-            )
+            ("*((double *)((uint8_t *)g0 + 40)) = g0[a0];".to_owned(), 1)
         );
         assert_eq!(written(0..0), ("g_2028 = g0[a0];".to_owned(), 2));
     }
@@ -674,12 +799,12 @@ mod tests {
                 ..Uses::default()
             };
             let code = format!("f({OPEN}g_2000{CLOSE}, *{OPEN}g_2004{CLOSE})");
-            Shared::of([(&uses, code.as_str())].into_iter()).written(&uses, &code)
+            Shared::of([(&uses, code.as_str())].into_iter(), None).written(&uses, &code)
         };
         assert_eq!(written(8, 4), "f(g_2000, g_2000[1])");
         assert_eq!(
             written(8, 2),
-            "f(((uint32_t *)g_2000), *((uint16_t *)((uint8_t *)g_2000 + 4)))"
+            "f(g_2000, *((uint16_t *)((uint8_t *)g_2000 + 4)))"
         );
         assert_eq!(written(4, 4), "f(g_2000, g_2004)");
     }

@@ -8,6 +8,7 @@ use vlk_types::types::{CType, Precision};
 
 mod shared;
 
+pub use shared::Data;
 pub(super) use shared::{Shared, Uses};
 
 #[derive(Clone, Copy, Debug)]
@@ -54,6 +55,15 @@ impl View {
                     .ranging(Range::Unsigned(bits))
             }
             Self::Float(precision) => Printed::float(text, precision, precedence),
+        }
+    }
+
+    fn of(form: vlk_analysis::analysis::data_accesses::Form) -> Self {
+        use vlk_analysis::analysis::data_accesses::Form;
+        match form {
+            Form::Taken => Self::Address,
+            Form::Integer(width) => Self::Unsigned(width),
+            Form::Float(precision) => Self::Float(precision),
         }
     }
 
@@ -114,6 +124,8 @@ pub struct Base {
     repeated: FxHashSet<String>,
     /// Those whose name for want of one, by the address, something else has.
     misnamed: FxHashSet<u64>,
+    /// Those that a function is printed by too.
+    also_code: FxHashSet<u64>,
     bindings: FxHashMap<u64, (String, i64)>,
     /// Named data of a known size and no known type: the places inside one
     /// are its parts.
@@ -167,6 +179,12 @@ impl Base {
                 (named != *at).then_some(named)
             })
             .collect();
+        let code = symbols.code_names();
+        let also_code = names
+            .iter()
+            .filter(|(_, name)| code.iter().any(|code| code.contains(name)))
+            .map(|(address, _)| *address)
+            .collect();
         let variables: Vec<_> = symbols
             .library_variables
             .iter()
@@ -217,6 +235,7 @@ impl Base {
             names,
             repeated,
             misnamed,
+            also_code,
             bindings: symbols
                 .import_addends
                 .iter()
@@ -228,6 +247,94 @@ impl Base {
                 })
                 .collect(),
         }
+    }
+}
+
+impl Base {
+    /// What every function calls the datum at `address`: its symbol, or `g_` and the address.
+    /// One that has its name with others has the address after it.
+    fn settled_name(&self, address: u64) -> String {
+        match self.names.get(&address) {
+            None if self.misnamed.contains(&address) => format!("g_{address:x}_{address:x}"),
+            None => format!("g_{address:x}"),
+            Some(name) if self.repeated.contains(name) || self.also_code.contains(&address) => {
+                format!("{name}_{address:x}")
+            }
+            Some(name) => name.clone(),
+        }
+    }
+
+    /// The names of the data at `address`: its own and that of the datum it is part of.
+    pub(super) fn names_at(&self, address: u64) -> impl Iterator<Item = String> {
+        let whole = self.extents.range(..=address).next_back();
+        let whole = whole.filter(|(start, size)| address - **start < **size);
+        let whole = whole
+            .map(|(start, _)| *start)
+            .filter(|start| *start != address);
+        [Some(address), whole]
+            .into_iter()
+            .flatten()
+            .map(|address| self.settled_name(address))
+    }
+
+    /// Whether the datum of `size` bytes at `address` is declared with the type `ty`, which the
+    /// debug information gives it. `layout` has the size of a structure, where that is known.
+    fn declares(
+        &self,
+        address: u64,
+        ty: &CType,
+        size: u64,
+        pointer: u8,
+        layout: impl Fn(&str) -> Option<Option<u64>>,
+    ) -> bool {
+        let named = self
+            .names
+            .get(&address)
+            .is_some_and(|name| !self.repeated.contains(name));
+        if self.headers.contains_key(&address)
+            || !named
+            || !self.linkable.contains(&address)
+            || self.also_code.contains(&address)
+        {
+            return false;
+        }
+        let element = match ty {
+            CType::Array(element) => element.as_ref(),
+            ty => ty,
+        };
+        if element.is_bool() {
+            return false;
+        }
+        let width = match element {
+            ty if let Some(name) = ty.structure() => match layout(name) {
+                Some(size) => size,
+                None => Some(size),
+            },
+            ty if ty.integer().is_some() || ty.is_sse_float() => {
+                let pointed = CType::pointer_to(ty.clone());
+                pointed.pointee_size(pointer).map(u64::from)
+            }
+            CType::Pointer(target) if matches!(**target, CType::Function { .. }) => {
+                Some(u64::from(pointer))
+            }
+            _ => None,
+        };
+        width.filter(|width| *width != 0).is_some_and(|width| {
+            if matches!(ty, CType::Array(_)) {
+                size.is_multiple_of(width)
+            } else {
+                size == width
+            }
+        }) && size != 0
+            && address.checked_add(size).is_some()
+    }
+
+    /// Whether a header or the symbols give the datum that holds `address` a type.
+    fn is_typed(&self, address: u64) -> bool {
+        let mut near = self
+            .sizes
+            .range(address.saturating_sub(self.longest)..=address);
+        near.any(|(start, size)| address - start < *size)
     }
 }
 
@@ -390,9 +497,7 @@ impl<'shared> Globals<'shared> {
             let Some(name) = self.name(address) else {
                 continue;
             };
-            if !self.base.linkable.contains(address)
-                || self.base.repeated.contains(name)
-                || self.used.borrow().names.contains(name)
+            let conflicts = self.used.borrow().names.contains(name)
                 || !ir
                     .types
                     .definitions
@@ -405,38 +510,10 @@ impl<'shared> Globals<'shared> {
                     .any(|(other, other_ty, other_size)| {
                         other == address
                             && (other_ty.unqualified() != ty.unqualified() || other_size != size)
-                    })
-            {
-                continue;
-            }
-            let element = match ty {
-                CType::Array(element) => element.as_ref(),
-                ty => ty,
-            };
-            if element.is_bool() {
-                continue;
-            }
-            let width = match element {
-                ty if let Some(name) = ty.structure() => {
-                    layouts.get(name).map(|layout| layout.size)
-                }
-                ty if ty.integer().is_some() || ty.is_sse_float() => CType::pointer_to(ty.clone())
-                    .pointee_size(vlk_arch::arch::pointer_bytes(ir.isa))
-                    .map(u64::from),
-                CType::Pointer(target) if matches!(**target, CType::Function { .. }) => {
-                    Some(u64::from(vlk_arch::arch::pointer_bytes(ir.isa)))
-                }
-                _ => None,
-            };
-            if let Some(width) = width.filter(|width| *width != 0)
-                && (if matches!(ty, CType::Array(_)) {
-                    size.is_multiple_of(width)
-                } else {
-                    *size == width
-                })
-                && *size != 0
-                && address.checked_add(*size).is_some()
-            {
+                    });
+            let layout = |name: &str| Some(layouts.get(name).map(|layout| layout.size));
+            let pointer = vlk_arch::arch::pointer_bytes(ir.isa);
+            if !conflicts && self.base.declares(*address, ty, *size, pointer, layout) {
                 self.types.insert(*address, ty.clone());
                 self.sizes.insert(*address, *size);
             }
@@ -658,7 +735,7 @@ mod tests {
     /// What declares the data `code` uses, and `code` with it written.
     fn declared(globals: &Globals<'_>, code: &str) -> (String, String) {
         let uses = globals.uses(code);
-        let shared = Shared::of([(&uses, code)].into_iter());
+        let shared = Shared::of([(&uses, code)].into_iter(), None);
         let written = shared.written(&uses, code);
         let declarations: super::super::unit::Definitions = shared
             .data

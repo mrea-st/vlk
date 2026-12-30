@@ -130,6 +130,7 @@ pub struct Summary {
     /// The data it names and the functions it calls, each with the most bytes it reads or
     /// writes there at once.
     named: Box<[(u64, u8)]>,
+    data: super::data_accesses::Own,
 }
 
 impl Summary {
@@ -196,6 +197,11 @@ impl Summary {
             _ => None,
         };
         let named = named(ir, data_ranges, &data_address);
+        let data = if named.iter().any(|(address, _)| data_address(*address)) {
+            super::data_accesses::Own::of(ir, data_ranges, &data_address)
+        } else {
+            super::data_accesses::Own::default()
+        };
         let mut edges = Vec::new();
         let mut seeds = BTreeMap::new();
         let mut seeded = FxHashMap::default();
@@ -368,6 +374,7 @@ impl Summary {
         };
         Summary {
             named,
+            data,
             addr: ir.addr,
             pointer,
             edges: edges.into(),
@@ -978,6 +985,7 @@ pub struct Sharing {
     by_function: BTreeMap<usize, Vec<usize>>,
     /// What the functions name, by address: with how many bytes there and by which of them.
     named: Vec<(u64, u8, u32)>,
+    data: std::sync::Arc<super::data_accesses::DataAccesses>,
 }
 
 /// The most bytes read or written at once.
@@ -1152,12 +1160,21 @@ impl Sharing {
             })
             .collect();
         named.sort_unstable();
+        let data = summaries
+            .iter()
+            .map(|summary| (summary.addr, &summary.data));
         Sharing {
+            data: super::data_accesses::DataAccesses::of(pointer, data).into(),
             addresses: summaries.iter().map(|summary| summary.addr).collect(),
             shared,
             by_function,
             named,
         }
+    }
+
+    /// What the functions do with data at known addresses.
+    pub fn data(&self) -> &std::sync::Arc<super::data_accesses::DataAccesses> {
+        &self.data
     }
 
     /// The functions that call what is in `range`, or name data there.

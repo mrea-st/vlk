@@ -6,6 +6,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::{Binary, Derived};
 use crate::analysis::Analysis;
+use crate::analysis::shared_structures::Sharing;
 use crate::analysis::sharing::{Placed, declared_alone, defined_callees, definition};
 use crate::api_hashes::ApiHash;
 use crate::deadline::passed;
@@ -184,16 +185,14 @@ impl Binary {
         units: &mut [&mut render::Unit],
         deadline: Option<Instant>,
     ) -> Result<()> {
+        let sharing = self.sharing(deadline)?;
+        let data = self.data(&sharing)?;
+        let data = data.as_deref();
         let program: FxHashSet<u64> = self.code_functions().into_iter().collect();
-        let mut known: FxHashSet<u64> = addresses
+        let known: FxHashSet<u64> = addresses
             .iter()
             .map(|addr| self.program.image().code_address(*addr))
             .collect();
-        if program.is_subset(&known) {
-            render::close(units, &[]);
-            return Ok(());
-        }
-        let sharing = self.sharing(deadline)?;
         let symbols = self
             .annotations()?
             .map_or(&self.symbols, |(_, prepared)| &prepared.symbols);
@@ -213,36 +212,33 @@ impl Binary {
                     .chain(callers.into_iter().flatten())
             })
             .collect();
+        related.extend(data.iter().flat_map(|data| render::knowing(units, data)));
         related.retain(|addr| program.contains(addr) && !known.contains(addr));
-        let mut others = Vec::new();
-        loop {
-            known.extend(&related);
-            self.print_unsettled(&related, deadline)?;
-            others.extend(std::mem::take(&mut related));
-            let open: Vec<&render::Unit> = others
-                .iter()
-                .filter_map(|addr| self.derived.unsettled.get(addr)?.as_ref())
-                .collect();
-            let shown = render::shown(units, &open);
-            let users = shown
-                .data
-                .into_iter()
-                .flat_map(|range| sharing.naming(range));
-            related.extend(users);
-            let symbols = self
-                .annotations()?
-                .map_or(&self.symbols, |(_, prepared)| &prepared.symbols);
-            let callees = shown
-                .callees
-                .iter()
-                .flat_map(|name| symbols.addresses(name));
-            related.extend(callees);
-            related.retain(|addr| program.contains(addr) && !known.contains(addr));
-            if related.is_empty() {
-                render::close(units, &open);
-                return Ok(());
-            }
+        self.print_unsettled(&related, deadline)?;
+        let open: Vec<&render::Unit> = related
+            .iter()
+            .filter_map(|addr| self.derived.unsettled.get(addr)?.as_ref())
+            .collect();
+        render::close(units, &open, data);
+        Ok(())
+    }
+
+    /// How the data of the binary are declared, unless what its functions do is unknown.
+    fn data(&mut self, sharing: &Sharing) -> Result<Option<Arc<render::Data>>> {
+        let accesses = sharing.data();
+        if accesses.accesses.is_empty() {
+            return Ok(None);
         }
+        let symbols = self
+            .annotations()?
+            .map_or(&self.symbols, |(_, prepared)| &prepared.symbols);
+        let held = self.derived.data.as_ref();
+        if let Some(data) = held.filter(|data| data.is_of(symbols, accesses)) {
+            return Ok(Some(Arc::clone(data)));
+        }
+        let data = Arc::new(render::Data::of(symbols, accesses));
+        self.derived.data = Some(Arc::clone(&data));
+        Ok(Some(data))
     }
 
     /// Prints the functions at `addresses` for [`Self::close`].
