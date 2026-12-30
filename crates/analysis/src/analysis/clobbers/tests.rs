@@ -328,6 +328,42 @@ fn a_block_taken_page_by_page_keeps_the_saves_above_it() {
     assert!(body(0x1008).contains(RBX));
 }
 
+/// An array that starts at a multiple of 64 takes 64 bytes more than its size.
+#[test]
+fn an_aligned_array_of_unknown_size_keeps_the_saves_above_it() {
+    let add = |a, b| Expr::bin(BinOp::Add, a, Expr::number(b));
+    let aligned = |a| Expr::bin(BinOp::And, add(a, 63), Expr::number(!63));
+    let kept = |size: Expr| {
+        let mut stmts: Vec<_> = push(RBP).into();
+        stmts.push(assign(RBP, reg(RSP)));
+        stmts.extend(push(RBX));
+        stmts.extend([
+            assign(1, size),
+            assign(2, reg(7)),
+            assign(RSP, Expr::bin(BinOp::Sub, reg(RSP), reg(1))),
+            assign(7, aligned(reg(RSP))),
+            Stmt::store(reg(7), reg(0), 8),
+            assign(RSP, Expr::bin(BinOp::Sub, reg(RBP), Expr::number(8))),
+        ]);
+        stmts.extend(pop(RBX));
+        stmts.extend(pop(RBP));
+        stmts.push(ret());
+        let changed = clobbers(&[block(0x1000, stmts)], Convention::SysV, RSP).unwrap();
+        !changed.contains(RBX)
+    };
+    assert!(kept(add(aligned(reg(6)), 64)));
+    assert!(kept(Expr::bin(
+        BinOp::And,
+        add(reg(6), 79),
+        Expr::number(!15)
+    )));
+    assert!(!kept(aligned(reg(6))));
+    let odd = Expr::bin(BinOp::And, add(reg(6), 79), Expr::number(!0x50));
+    assert!(!kept(odd));
+    let less = Expr::bin(BinOp::Sub, reg(6), Expr::number(1));
+    assert!(!kept(add(less, 64)));
+}
+
 #[test]
 fn only_a_store_of_what_its_place_holds_leaves_the_saves() {
     // push rbx; rbp = rsp * rcx, which may be any place in the frame; `between`, which may
@@ -455,11 +491,11 @@ fn a_bound_rises_where_paths_meet_but_not_around_a_loop() {
         state
     };
     let mut met = at(Value::Beneath(-48));
-    assert!(met.join(&at(Value::Beneath(-32)), false));
+    assert!(met.join(&at(Value::Beneath(-32)), false, |_| true));
     assert_eq!(met.register(RSP), Value::Beneath(-32));
-    assert!(!met.join(&at(Value::Beneath(-40)), true));
+    assert!(!met.join(&at(Value::Beneath(-40)), true, |_| true));
     assert_eq!(met.register(RSP), Value::Beneath(-32));
-    assert!(met.join(&at(Value::Beneath(-24)), true));
+    assert!(met.join(&at(Value::Beneath(-24)), true, |_| true));
     assert_eq!(met.register(RSP), Value::Other);
     assert_eq!(met.exposed_below, Some(-32));
 }
@@ -683,6 +719,41 @@ fn a_save_slot_address_held_on_one_way_into_a_join_is_still_written_through() {
             .unwrap()
             .contains(RBX)
     );
+}
+
+/// The end of an object is where the lowest save is, and a callee known to leave the register
+/// alone keeps its address there.
+#[test]
+fn a_save_slot_address_no_code_reads_after_a_join_is_not_written_through() {
+    let end = || Expr::bin(BinOp::Add, reg(RSP), Expr::number(16));
+    let kept = |last: Vec<Stmt>| {
+        let mut entry: Vec<_> = push(RBX).into();
+        entry.extend([
+            assign(RSP, Expr::bin(BinOp::Sub, reg(RSP), Expr::number(16))),
+            assign(6, end()),
+            Stmt::brif(vlk_ir::ir::Cond::Eq, reg(0), Expr::number(0), 0x1020),
+        ]);
+        let mut exit = vec![Stmt::store(reg(7), Expr::number(0), 8)];
+        exit.extend(last);
+        exit.push(assign(RSP, end()));
+        exit.extend(pop(RBX));
+        exit.push(ret());
+        let blocks = vec![
+            block(0x1000, entry),
+            block(0x1010, vec![assign(6, reg(7)), Stmt::branch(0x1020)]),
+            block(0x1020, exit),
+        ];
+        let changed = clobbers(&blocks, Convention::SysV, RSP).unwrap();
+        !changed.contains(RBX)
+    };
+    assert!(kept(Vec::new()));
+    assert!(kept(vec![
+        assign(6, reg(7)),
+        Stmt::store(reg(6), Expr::number(0), 8)
+    ]));
+    assert!(!kept(vec![Stmt::store(reg(6), Expr::number(0), 8)]));
+    // A call may leave the register alone.
+    assert!(!kept(vec![call(), Stmt::store(reg(6), Expr::number(0), 8)]));
 }
 
 #[test]

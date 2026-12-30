@@ -13,6 +13,9 @@ struct three { float a, b, c; };
 struct four { double a, b, c, d; };
 struct large { long long a, b, c; double d; };
 union number { double d; long long l; };
+struct head { unsigned short length; unsigned char key; } __attribute__((packed));
+struct late { unsigned char low; unsigned int high; } __attribute__((packed));
+union when { long long full; struct late late; };
 
 long long triple(long long x) { return x * 3; }
 struct words pair(long long a, long long b) { struct words r = { triple(a), b }; return r; }
@@ -34,6 +37,9 @@ struct four spread(double a) { struct four r = { a, a + 1, a + 2, a + 3 }; retur
 struct large memory(long long a, double d) { struct large r = { a, a + 1, a + 2, d }; return r; }
 union number either(double d) { union number r; r.d = d; return r; }
 struct words last(long long a, long long b, long long c, long long d, long long e, long long f, long long g, long long h, struct words s, int k) { struct words r = { a + b + c + d + e + f + g + h + k, s.a - s.b }; return r; }
+struct head shorter(struct head h, int by) { struct head out = { (unsigned short)(h.length - by), (unsigned char)(h.key + 1) }; return out; }
+struct late postpone(struct late l, int by) { struct late out = { (unsigned char)(l.low + 1), l.high * by }; return out; }
+unsigned int later(int a, union when w) { return w.late.high + w.late.low * a; }
 
 long long use_pair(long long x) { struct words r = pair(x, 5); return r.a * 7 + r.b; }
 long long use_kept(long long x) { struct words r = kept(x, 5); return r.a * 7 + r.b; }
@@ -54,3 +60,6 @@ double use_spread(long long x) { struct four r = spread((double)x); return r.a *
 double use_memory(long long x) { struct large r = memory(x, 2.5); return (double)(r.a * 1000 + r.b * 100 + r.c * 10) + r.d; }
 long long use_either(long long x) { union number r = either((double)x + 0.5); return r.l >> 3; }
 long long use_last(long long x) { struct words s = { x, 77 }; struct words r = last(1, 2, 3, 4, 5, 6, 7, 8, s, 9); return r.a * 7 + r.b; }
+long long use_shorter(long long x) { struct head h = { (unsigned short)(x * 300), (unsigned char)x }; struct head r = shorter(h, 5); return r.length * 7 + r.key; }
+long long use_postpone(long long x) { struct late l = { (unsigned char)x, (unsigned int)(x * 77777) }; struct late r = postpone(l, 3); return r.high * 7LL + r.low; }
+long long use_later(long long x) { union when w = { 0 }; w.late.low = (unsigned char)x; w.late.high = (unsigned int)(x * 99); return later((int)x, w); }

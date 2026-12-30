@@ -4,6 +4,7 @@
 //! This follows addresses itself because it tells how far one only partly known may
 //! reach, where the frame analysis forgets every slot at a store through it.
 
+use std::cell::LazyCell;
 use std::collections::BTreeSet;
 
 use rustc_hash::FxHashMap;
@@ -12,6 +13,7 @@ use vlk_arch::arch::RegisterIndex;
 use super::go_entry::{GOROUTINE, goroutine_slot};
 use super::sorted::Sorted;
 use vlk_ir::ir::frame::{Address, Rules};
+use vlk_ir::ir::visit::{for_each_read, for_each_write, statement_writes_register};
 use vlk_ir::ir::{
     BinOp, Block, Call, Expr, MachineAccess, MachineInstruction, RegRef, Select, Stmt, StmtKind,
 };
@@ -458,8 +460,9 @@ impl State {
     }
 
     /// What holds here or in `other`, which comes `again` when it comes
-    /// back from a block reached through this one, as around a loop.
-    fn join(&mut self, other: &State, again: bool) -> bool {
+    /// back from a block reached through this one, as around a loop. `read` tells
+    /// whether the code from here on reads what a machine register holds.
+    fn join(&mut self, other: &State, again: bool, read: impl Fn(RegisterIndex) -> bool) -> bool {
         let mut changed = false;
         let mut lost = other.lost;
         // A frame address held on one way in only is no longer followed; a
@@ -477,7 +480,19 @@ impl State {
                 continue;
             }
             let joined = if index < MACHINE_REGISTER_COUNT {
-                self.joined(index, held, incoming, again, &mut unfollowed)
+                let mut left = Vec::new();
+                let joined = self.joined(index, held, incoming, again, &mut left);
+                // Often the end of an object, which is where the lowest save is.
+                left.retain(|value| {
+                    matches!(
+                        value,
+                        Value::Frame(_) | Value::Beneath(_) | Value::Tagged(..)
+                    )
+                });
+                if !left.is_empty() && read(index) {
+                    unfollowed.append(&mut left);
+                }
+                joined
             } else {
                 // Flag operands describe comparisons, never addresses used by memory operations.
                 if !vlk_ir::ir::FLAG_OPERANDS.contains(&index)
@@ -718,7 +733,8 @@ impl State {
         }
     }
 
-    fn assign(&mut self, dest: RegRef, value: &Expr) {
+    /// `before` are the statements that come right before this one.
+    fn assign(&mut self, dest: RegRef, value: &Expr, before: &[Stmt]) {
         let computed = if dest.width == 64 && !matches!(value, Expr::Select(_)) {
             self.value(value)
         } else {
@@ -732,6 +748,7 @@ impl State {
                 Expr::Bin {
                     op: BinOp::Sub,
                     lhs,
+                    rhs,
                     ..
                 },
                 Value::Frame(top) | Value::Beneath(top),
@@ -739,7 +756,8 @@ impl State {
                 && !matches!(computed, Value::Frame(_) | Value::Beneath(_))
                 && matches!(lhs.as_ref(), Expr::Reg { index, .. } if *index == self.rules.sp) =>
             {
-                Some(Value::Beneath(top))
+                let least = least_size(before, rhs).unwrap_or(0);
+                Some(Value::Beneath(top.saturating_sub_unsigned(least)))
             }
             (
                 Expr::Bin {
@@ -897,6 +915,74 @@ fn writes_back(stmts: &[Stmt], position: usize) -> bool {
             .is_some_and(|(dest, value)| whole(dest.width) && read_there(value))
 }
 
+/// How many statements before a block is taken from the stack may tell its size.
+const SIZE_REACH: usize = 32;
+
+/// The least that `size`, the size of a block taken from the stack after `before`, can be. It
+/// does not wrap: code that needs an aligned block adds to the size what aligning may skip.
+/// None where something is subtracted.
+fn least_size(before: &[Stmt], size: &Expr) -> Option<u64> {
+    let constant = |expr: &Expr| match expr {
+        Expr::Const(value, _) => Some(*value),
+        _ => None,
+    };
+    match size {
+        Expr::Reg { index, .. } => {
+            let set = before
+                .iter()
+                .rposition(|stmt| statement_writes_register(stmt, *index));
+            match set.map(|at| (at, &before[at].kind)) {
+                Some((at, StmtKind::Assign { value, .. })) => least_size(&before[..at], value),
+                _ => Some(0),
+            }
+        }
+        Expr::Bin { op, lhs, rhs, .. } => match (op, constant(rhs)) {
+            (BinOp::Add, Some(more)) if more < 1 << 31 => {
+                least_size(before, lhs)?.checked_add(more)
+            }
+            (BinOp::Add, Some(_)) | (BinOp::Sub, _) => None,
+            (BinOp::And, Some(mask)) => {
+                let step = u64::from(!(mask as u32)) + 1;
+                let least = least_size(before, lhs)?;
+                Some(if step.is_power_of_two() {
+                    least / step * step
+                } else {
+                    0
+                })
+            }
+            _ => Some(0),
+        },
+        _ => Some(0),
+    }
+}
+
+/// The machine registers whose values as each of `blocks` is entered its code or what comes
+/// after it reads.
+fn read_from(blocks: &[Block]) -> Vec<Registers> {
+    let cfg = vlk_ir::ir::cfg::Cfg::normal(blocks);
+    vlk_ir::ir::cfg::backward(&cfg, &Registers::default(), |block, entering, read| {
+        for next in &cfg.successors[block] {
+            *read = read.union(entering[*next]);
+        }
+        for (position, stmt) in blocks[block].stmts.iter().enumerate().rev() {
+            // The graph follows only the last statement of a block.
+            let early = matches!(
+                stmt.kind,
+                StmtKind::Brif { .. } | StmtKind::BrifFlags { .. }
+            ) && position + 1 < blocks[block].stmts.len();
+            if early || matches!(stmt.kind, StmtKind::Unsupported { .. }) {
+                *read = (0..Registers::LIMIT).collect();
+                continue;
+            }
+            // A call may leave alone what it is said to change.
+            if !matches!(stmt.kind, StmtKind::Call(_)) {
+                for_each_write(stmt, |register| read.remove(register));
+            }
+            for_each_read(stmt, |register| read.insert(register));
+        }
+    })
+}
+
 /// Joins `state`, which leaves the block `from`, into what holds on entry to
 /// the block at `target`, queueing the block when that grows; None when no
 /// block starts there.
@@ -907,10 +993,13 @@ fn enter(
     from: usize,
     target: u64,
     state: &State,
+    read: &LazyCell<Vec<Registers>, impl FnOnce() -> Vec<Registers>>,
 ) -> Option<()> {
     let target = *starts.get(&target)?;
     let grew = match &mut entry_states[target] {
-        Some(known) => known.join(state, target <= from),
+        Some(known) => known.join(state, target <= from, |register| {
+            register >= Registers::LIMIT || read[target].contains(register)
+        }),
         none => {
             *none = Some(state.clone());
             true
@@ -945,6 +1034,7 @@ pub(crate) fn clobbers_knowing(
         narrow: narrow != 0,
     };
     let starts = vlk_ir::ir::cfg::index(blocks);
+    let read = LazyCell::new(|| read_from(blocks));
     let mut entry_states: Vec<Option<State>> = vec![None; blocks.len()];
     entry_states[0] = Some(State::entry(rules, narrow));
     let mut pending = std::collections::BTreeSet::from([0]);
@@ -968,7 +1058,10 @@ pub(crate) fn clobbers_knowing(
                     outputs,
                     ..
                 } => state.run_machine(instruction, inputs, outputs, clobbered),
-                StmtKind::Assign { dest, value, .. } => state.assign(*dest, value),
+                StmtKind::Assign { dest, value, .. } => {
+                    let before = &stmts[position.saturating_sub(SIZE_REACH)..position];
+                    state.assign(*dest, value, before);
+                }
                 // Touching a page of the stack stores what it already holds.
                 StmtKind::Store { .. } if writes_back(stmts, position) => {}
                 StmtKind::Store {
@@ -1026,6 +1119,7 @@ pub(crate) fn clobbers_knowing(
                         index,
                         *target,
                         &state,
+                        &read,
                     )?;
                 }
                 StmtKind::Br { target, .. } => {
@@ -1036,6 +1130,7 @@ pub(crate) fn clobbers_knowing(
                         index,
                         *target,
                         &state,
+                        &read,
                     )?;
                     block_terminated = true;
                     break;
@@ -1050,6 +1145,7 @@ pub(crate) fn clobbers_knowing(
                             index,
                             *target,
                             &state,
+                            &read,
                         )?;
                     }
                     block_terminated = true;
@@ -1092,6 +1188,7 @@ pub(crate) fn clobbers_knowing(
                 index,
                 next.start,
                 &state,
+                &read,
             )?;
         }
     }

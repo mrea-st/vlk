@@ -6,7 +6,7 @@ use vlk::service::Binary;
 
 const SOURCE: &str = include_str!("cases/aggregates32.c");
 
-const FUNCTIONS: [&str; 18] = [
+const FUNCTIONS: [&str; 22] = [
     "pair_sum",
     "brighten",
     "swap",
@@ -25,6 +25,10 @@ const FUNCTIONS: [&str; 18] = [
     "call_all",
     "relay",
     "use_all",
+    "shorter",
+    "postpone",
+    "later",
+    "use_packed",
 ];
 
 /// Passes each function structures built from a few integers and floats
@@ -52,6 +56,12 @@ int main(void) {
         printf("%d %d %d %d %d %d\n", b.v[0], b.v[1], b.v[2], b.v[3], b.v[4], b.v[5]);
         union bits u = { .u = (unsigned)x * 2654435761u };
         printf("%u\n", as_bits(u, i));
+        struct head e = shorter((struct head){ (unsigned short)x, (unsigned char)(x + 5) }, 9);
+        printf("%d %d\n", e.length, e.key);
+        struct late o = postpone((struct late){ (unsigned char)x, x * 12345u }, 3);
+        printf("%d %u\n", o.low, o.high);
+        printf("%u\n", later(x, (union when){ .late = o }));
+        printf("%u\n", use_packed(x));
         union bits f = flip(u);
         printf("%u\n", f.u);
         for (int j = 0; j < 4; j++) {

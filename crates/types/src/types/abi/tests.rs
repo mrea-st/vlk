@@ -688,3 +688,52 @@ fn alignment_alternatives_are_bounded_without_silent_truncation() {
     excessive.alignment = None;
     assert_eq!(alternatives(&excessive), Err(AbiIssue::UnknownLayout));
 }
+
+/// A packed structure among the members of a union leaves the alignment of the union to
+/// the others.
+#[test]
+fn packed_structures_are_placed() {
+    let open = |size, fields| TypeLayout {
+        alignment: None,
+        ..structure(size, 1, fields)
+    };
+    let head = open(3, vec![field(0, integer(2)), field(2, integer(1))]);
+    let late = open(5, vec![field(0, integer(1)), field(1, integer(4))]);
+    let when = TypeLayout {
+        size: 8,
+        alignment: None,
+        kind: LayoutKind::Union(vec![field(0, integer(8)), field(0, late.clone())]),
+        trivial: true,
+    };
+    assert_eq!(canonical(&head).unwrap().alignment, Some(1));
+    assert_eq!(candidates(&late).unwrap(), [canonical(&late).unwrap()]);
+    assert_eq!(candidates(&when).unwrap(), [canonical(&when).unwrap()]);
+    let word = |offset, bytes| (offset, bytes, Integer);
+    for (convention, layout, expected) in [
+        (
+            Convention::Aapcs32,
+            &head,
+            Class::Registers(vec![word(0, 3)]),
+        ),
+        (
+            Convention::Aapcs32,
+            &late,
+            Class::Registers(vec![word(0, 4), word(4, 1)]),
+        ),
+        (Convention::SysV, &head, Class::Registers(vec![word(0, 3)])),
+        (Convention::SysV, &late, Class::Memory),
+        (Convention::Win64, &head, Class::Indirect),
+    ] {
+        assert_eq!(class(&first(convention, layout).unwrap()), expected);
+    }
+    let placed = abi(Convention::Aapcs32).place(&[integer(4), when], None, None);
+    let Passing::Direct(pieces) = &placed.unwrap().arguments[1].passing else {
+        panic!("expected registers")
+    };
+    let registers = Convention::Aapcs32.arguments();
+    let locations: Vec<_> = pieces.iter().map(|piece| piece.location).collect();
+    assert_eq!(
+        locations,
+        [registers[2], registers[3]].map(AbiLocation::Register)
+    );
+}

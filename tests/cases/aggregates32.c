@@ -8,6 +8,9 @@ struct v2 { float x, y; };
 struct v4 { float x, y, z, w; };
 struct d3 { double a, b, c; };
 union bits { float f; unsigned u; };
+struct head { unsigned short length; unsigned char key; } __attribute__((packed));
+struct late { unsigned char low; unsigned int high; } __attribute__((packed));
+union when { long long full; struct late late; };
 
 int pair_sum(struct pair p, int k) { return p.a * 3 + p.b - k; }
 struct rgb brighten(struct rgb c, int by) {
@@ -81,4 +84,21 @@ double use_all(int x, float y) {
     struct pair p = { x, (short)x };
     struct d3 d = { x, y, 2.0 };
     return relay(v, p, d);
+}
+struct head shorter(struct head h, int by) {
+    struct head out = { (unsigned short)(h.length - by), (unsigned char)(h.key + 1) };
+    return out;
+}
+struct late postpone(struct late l, int by) {
+    struct late out = { (unsigned char)(l.low + 1), l.high * by };
+    return out;
+}
+unsigned int later(int a, union when w) { return w.late.high + w.late.low * a; }
+unsigned int use_packed(int x) {
+    struct head h = { (unsigned short)(x * 3), (unsigned char)x };
+    struct head less = shorter(h, 5);
+    struct late l = { (unsigned char)x, x * 77777u };
+    union when w = { 0 };
+    w.late = postpone(l, x + 1);
+    return less.length * 7 + less.key + later(x, w);
 }
