@@ -64,20 +64,22 @@ function firstLineWith(ref, { lines, folds }) {
   return (used < 0 ? lines.findIndex(isIn) : used) + 1;
 }
 
+/** A function without its C. */
+const without = (address, rest) => ({ address, lines: [], folds: [], calls: [], assembly: [], ...rest });
+
 /** Where there is no code to show: the instructions, and the reason in its place. */
-async function without(address, rest) {
-  const assembly = await state.program.assembly(address).catch(() => []);
-  return { address, lines: [], folds: [], calls: [], assembly, ...rest };
-}
-
 export const bodyOf = (address) =>
-  state.program
-    .code(address)
-    .catch(({ message }) => without(address, { lines: [[null, 0, [["c", message]]]] }));
+  state.program.code(address).catch(async ({ message }) => {
+    const assembly = await state.program.assembly(address).catch(() => []);
+    return without(address, { lines: [[null, 0, [["c", message]]]], assembly });
+  });
 
-/** Counts what was asked for, so that a slow answer never replaces a later one. */
-let wanted = 0;
+/** The last stop that was asked for, so that a slow answer never replaces a later one. */
+let wanted = {};
 let writing;
+
+/** What the page shows, or is about to show. */
+const isWanted = (address) => [wanted.address, state.here?.address, state.chosen.ref].includes(address);
 
 /** Puts a program that was just opened on the page, together with its first stop. */
 let present;
@@ -123,15 +125,15 @@ const SOON = 100;
  *   was asked for
  */
 async function show(at, stop, { isNew = false, follows = false, from = document.activeElement } = {}) {
-  const mine = ++wanted;
-  clearTimeout(writing);
   const { address } = stop;
+  const mine = (wanted = { address });
+  clearTimeout(writing);
   const code = address ? bodyOf(address) : null;
   const soon = new Promise((resolve) => setTimeout(resolve, SOON));
   let body = await Promise.race([code, soon]);
   const isLate = body === undefined;
   if (body) await reader.write(body);
-  if (isLate) body = await without(address, { isWaiting: true });
+  if (isLate) body = without(address, { isWaiting: true });
   if (mine !== wanted) return;
   leave();
   if (address) visit(address, follows ? state.here?.address : undefined);
@@ -145,6 +147,7 @@ async function show(at, stop, { isNew = false, follows = false, from = document.
   if (isLate) {
     Object.assign(state, { at, here: body, chosen: {} });
     arrive({ arrived: stop, isElsewhere });
+    showAssembly(body);
     body = await code;
     await reader.write(body);
     if (mine !== wanted) return;
@@ -155,6 +158,12 @@ async function show(at, stop, { isNew = false, follows = false, from = document.
   Object.assign(state, { at, here: body, chosen: stop.chosen });
   write();
   arrive({ arrived: stop, isLate, isElsewhere });
+}
+
+/** The instructions of a function that waits for its C. */
+async function showAssembly(body) {
+  body.assembly = await state.program.assembly(body.address).catch(() => []);
+  if (state.here === body) update();
 }
 
 /**
@@ -192,6 +201,7 @@ addEventListener("popstate", ({ state: entry }) => {
 export async function start(program, makeVisible) {
   const isFirst = !state.program;
   present = makeVisible;
+  program.isWanted = isWanted;
   const at = isFirst ? (history.state?.at ?? 0) : state.at;
   Object.assign(state, { program, here: null, chosen: {}, stops: [], at, visited: [] });
   load();

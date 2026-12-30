@@ -14,8 +14,9 @@ cargo install wasm-bindgen-cli --version 0.2.131 --locked
 node crates/wasm/build.mjs
 ```
 
-`target/wasm` then holds the module and the page of [`web`](../../web), which any static web server
-can serve.
+`target/wasm` then holds the page of [`web`](../../web), which any static web server can serve, and
+`target/wasm-module` the module alone. The files of the page are in a directory named by their version. A
+page that is open when a new version is published goes on where that of its own is still there.
 
 Served over HTTPS or from this computer, the page opens without a network once it has opened a
 program. The browser keeps its files, and takes those of a new version together once the page is
@@ -65,7 +66,7 @@ const code = binary.decompile(address);
 ## Comparing with the native build
 
 ```bash
-node crates/wasm/tests/compare.mjs target/release/vlk target/wasm tests/fixtures/*.o
+node crates/wasm/tests/compare.mjs target/release/vlk target/wasm-module tests/fixtures/*.o
 ```
 
 prints each function of the files whose C is not the same in both. With `--instances 3` that many

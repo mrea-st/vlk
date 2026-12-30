@@ -24,17 +24,20 @@ const test = base.extend({
     await expect.poll(() => fetch(url).then(({ ok }) => ok, () => false)).toBe(true);
     const end = () => (server.kill(), ended);
     /** Publishes a version with its name in two files, or without one of them. */
-    const publish = (name, isWhole = true) => {
+    const publish = (name, { isWhole = true, keepsLast = false } = {}) => {
       let offline = readFileSync(join(BUILT, "offline.js"), "utf8");
-      offline = offline.replace(/VERSION = "\w+"/, `VERSION = "${name}"`);
-      const change = (file, words, changed) => {
-        const before = readFileSync(join(BUILT, file), "utf8");
-        const after = before.replace(words, changed);
+      const [, last] = offline.match(/VERSION = "(\w+)"/);
+      offline = offline.replaceAll(last, name);
+      cpSync(join(BUILT, last), join(root, name), { recursive: true });
+      if (!keepsLast) rmSync(join(root, last), { recursive: true });
+      const change = (from, to, words, changed) => {
+        const before = readFileSync(join(BUILT, from), "utf8");
+        const after = before.replaceAll(last, name).replace(words, changed);
         offline = offline.replace(digest(before), digest(after));
-        if (isWhole || file !== "index.html") writeFileSync(join(root, file), after);
+        if (isWhole || to !== "index.html") writeFileSync(join(root, to), after);
       };
-      change("index.html", "<title>", `<meta name="version" content="${name}" /><title>`);
-      change("worker.js", /^/, `// version ${name}\n`);
+      change("index.html", "index.html", "<title>", `<meta name="version" content="${name}" /><title>`);
+      change(`${last}/worker.js`, `${name}/worker.js`, /^/, `// version ${name}\n`);
       writeFileSync(join(root, "offline.js"), offline);
     };
     await use({ url, end, publish });
@@ -54,7 +57,8 @@ async function visit(page, url) {
 /** The version of the page, and of a file it asks for now. */
 const versions = (page) =>
   page.evaluate(async () => {
-    const worker = await (await fetch("worker.js")).text();
+    const { src } = document.querySelector("script[type=module]");
+    const worker = await (await fetch(new URL("worker.js", src))).text();
     return [document.querySelector("meta[name=version]")?.content, worker.match(/^\/\/ version (\w+)/)?.[1]];
   });
 const kept = (page) =>
@@ -114,6 +118,17 @@ test("a new version replaces all files at once, and none of a page that is open"
     .toEqual([["second", "second"], ["vlk-second"]]);
 });
 
+test("a page keeps to its own files when a version is published before it opens a program", async ({ page, site }) => {
+  await page.goto(site.url);
+  site.publish("second", { keepsLast: true });
+  await openProgram(page);
+  await page.waitForFunction(() => navigator.serviceWorker.controller);
+  expect((await kept(page)).names).toEqual(["vlk-second"]);
+  expect(await versions(page)).toEqual([undefined, undefined]);
+  await openProgram(page);
+  await openFunction(page, "main");
+});
+
 test("a page without one of its files says so", async ({ page, site }) => {
   await page.route("**/notes.js", (route) => route.abort());
   await page.goto(site.url);
@@ -123,7 +138,7 @@ test("a page without one of its files says so", async ({ page, site }) => {
 
 test("a version that is published in part is not taken", async ({ page, site }) => {
   await visit(page, site.url);
-  site.publish("second", false);
+  site.publish("second", { isWhole: false });
   expect(await update(page)).toBe("redundant");
   await site.end();
   await page.reload();

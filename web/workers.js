@@ -1,5 +1,6 @@
 // @ts-check
-// Runs the module in workers. One answers the page. Others find ahead what all functions share, and end.
+// Runs the module in workers. One writes the C, and one answers what needs only the instructions. Others find
+// ahead what all functions share, and end.
 
 /** With more of them, the longest part decides. */
 const MOST = 8;
@@ -11,6 +12,11 @@ const LEAST = 64;
 const PER_MINUTE = 7000;
 /** The share of the work before the step that compares all functions. */
 const APART = 0.4;
+
+/** What needs only the instructions, and never waits for the C of a function. */
+const WITHOUT_C = ["index", "assembly", "users"];
+/** The milliseconds after which it is looked at again whether anybody waits for what is being written. */
+const PATIENCE = 500;
 
 /** The memory of the device in GB, as far as the browser tells it. */
 const MEMORY = /** @type {any} */ (navigator).deviceMemory ?? 8;
@@ -26,7 +32,7 @@ const isTooLarge = (size, functions) => memoryFor(size, functions) > Math.min(ME
 /** Whether the page is to say that the program takes long and much memory. */
 export const isLarge = (size, functions) => memoryFor(size, functions) > 512 << 20;
 
-/** Together the workers take a quarter of the memory. */
+/** The first worker and the helpers together take a quarter of the memory. */
 function helpersFor(size, functions) {
   const fitting = Math.floor((MEMORY * 2 ** 28) / memoryFor(size, functions)) - 1;
   return Math.max(Math.min(navigator.hardwareConcurrency, MOST, fitting, Math.ceil(functions / LEAST)), 1);
@@ -65,7 +71,7 @@ class Instance {
   #waiting = [];
   #ended;
   /** How many of the results of others it was given. */
-  given = 0;
+  #given = { found: 0, analyses: 0 };
 
   constructor(options) {
     this.#start(true);
@@ -96,26 +102,28 @@ class Instance {
     };
   }
 
-  #send(message, moved = []) {
+  #send(message) {
     if (this.#ended) return Promise.reject(this.#ended);
     return new Promise((resolve, reject) => {
       this.#waiting.push({ message, resolve, reject });
-      this.#worker.postMessage(message, moved);
+      this.#worker.postMessage(message);
     });
   }
 
   /**
    * @param {Question} question
    * @param {Uint8Array[]} found
-   * @param {Uint8Array[]} analyses are moved to the worker, and leave the list
+   * @param {Blob[]} analyses
    */
   async ask(question, found, analyses = []) {
     await this.opened;
-    const news = found.slice(this.given);
-    this.given = found.length;
-    const moved = analyses.splice(0);
-    const buffers = moved.map(({ buffer }) => buffer);
-    return this.#send({ ...question, found: news, analyses: moved }, buffers);
+    const given = this.#given;
+    this.#given = { found: found.length, analyses: analyses.length };
+    return this.#send({
+      ...question,
+      found: found.slice(given.found),
+      analyses: analyses.slice(given.analyses),
+    });
   }
 
   end(reason = new DOMException("Stopped", "AbortError")) {
@@ -129,10 +137,13 @@ export class Workers {
   #create;
   #size;
   #first;
+  /** Answers what needs no C. */
+  #second;
   /** @type {Set<Instance>} */
   #helpers = new Set();
   #questions = [];
-  #isAnswering = false;
+  /** The question the first instance is at. */
+  #current;
   #isEnded = false;
   /** Whether the first instance knows all it is to know before the first function is written. */
   #isShared = false;
@@ -140,7 +151,7 @@ export class Workers {
   isAlone = false;
   /** What every instance has to know, in the order it was found. */
   #found = [];
-  /** The analyses the first instance is still to be given, and the bytes there is room for. */
+  /** The analyses for an instance that writes C, and the bytes there is room for. */
   #analyses = [];
   #room = KEPT;
 
@@ -149,6 +160,7 @@ export class Workers {
     this.#create = () => new Instance({ file, arch, isAlone: this.isAlone });
     this.#size = file.size;
     this.#first = this.#create();
+    this.#second = this.#create();
   }
 
   /** @returns {Promise<string[] | undefined>} the architectures to choose from, where there are several */
@@ -158,21 +170,78 @@ export class Workers {
 
   /**
    * An urgent question goes before all others, so that the last thing asked for on the page is next.
+   * @param {() => boolean} isWanted whether anybody still waits for the answer
    * @returns {Promise<any>}
    */
-  ask(name, args = [], isUrgent = false) {
+  ask(name, args = [], isUrgent = false, isWanted = () => true) {
+    const question = { name, args };
+    if (WITHOUT_C.includes(name)) return this.#askSecond(question);
+    return this.#askFirst(question, isUrgent, isWanted);
+  }
+
+  /** Where the second instance cannot be used, the first one answers too. */
+  async #askSecond(question) {
+    const second = this.#second;
+    try {
+      return await second.ask(question, []);
+    } catch (error) {
+      if (!error.broken) throw error;
+      second.end();
+      if (this.#second === second) this.#second = this.#create();
+      return this.#askFirst(question, true);
+    }
+  }
+
+  #askFirst(question, isUrgent, isWanted = () => true) {
     return new Promise((resolve, reject) => {
-      this.#questions[isUrgent ? "unshift" : "push"]({ question: { name, args }, resolve, reject });
-      if (!this.#isAnswering) this.#answer();
+      this.#questions[isUrgent ? "unshift" : "push"]({ question, isWanted, resolve, reject });
+      if (!this.#current) this.#answer();
     });
   }
 
+  /** Looks whether the first instance is at what nobody waits for, while something else is wanted. */
+  async #watch(asked) {
+    while (this.#current === asked) {
+      await new Promise((resolve) => setTimeout(resolve, PATIENCE));
+      const wanted = this.#questions.find(({ isWanted }) => isWanted());
+      if (wanted && this.#current === asked && !asked.isWanted()) await this.#overtake(asked, wanted);
+    }
+  }
+
+  /**
+   * A new instance answers what is wanted, and takes the place of the first one if it is faster. That is not
+   * certain: the first one may be done soon, and has the C of many functions that others need.
+   */
+  async #overtake(asked, wanted) {
+    const isOpen = () => wanted.isWanted() && (this.#current === wanted || this.#questions.includes(wanted));
+    const next = this.#create();
+    this.#helpers.add(next);
+    const timer = setInterval(() => isOpen() || next.end(), PATIENCE);
+    try {
+      await next.ask({ name: "share", args: [] }, this.#found, this.#analyses);
+      wanted.resolve(await next.ask(wanted.question, this.#found, this.#analyses));
+      this.#questions = this.#questions.filter((question) => question !== wanted);
+      if ([asked, wanted].includes(this.#current)) {
+        this.#first.end();
+        this.#first = next;
+      }
+    } catch {
+      // Both together may have been too much for the memory.
+      if (this.#current === asked && isOpen()) this.#restart();
+    }
+    clearInterval(timer);
+    this.#helpers.delete(next);
+    if (this.#first !== next) next.end();
+  }
+
   async #answer() {
-    this.#isAnswering = true;
     while (this.#questions.length) {
       const asked = this.#questions.shift();
-      const { question, resolve, reject, isAgain } = asked;
+      this.#current = asked;
+      this.#watch(asked);
+      const { question, isWanted, resolve, reject, isAgain } = asked;
       try {
+        if (!isWanted()) throw new DOMException("Nobody waits for this", "AbortError");
         const answer = await this.#first.ask(question, this.#found, this.#analyses);
         if (question.name === "share") this.#isShared = true;
         resolve(answer);
@@ -184,14 +253,15 @@ export class Workers {
         if (error.broken) this.#restart();
       }
     }
-    this.#isAnswering = false;
+    this.#current = undefined;
   }
 
   /** The new first instance takes in what all functions share, unless the one before failed at that. */
   #restart() {
     if (this.#isShared) {
       this.#isShared = false;
-      this.#questions.unshift({ question: { name: "share", args: [] }, resolve() {}, reject() {} });
+      const question = { name: "share", args: [] };
+      this.#questions.unshift({ question, isWanted: () => true, resolve() {}, reject() {} });
     } else {
       this.isAlone = true;
       this.#found = [];
@@ -264,7 +334,7 @@ export class Workers {
           (awaited.has(next) ? this.#found : late).push(found);
           if (analyses.length && analyses.length <= this.#room) {
             this.#room -= analyses.length;
-            this.#analyses.push(analyses);
+            this.#analyses.push(new Blob([analyses]));
           }
         } catch (error) {
           if (error.broken && this.#helpers.delete(helper)) {
@@ -289,5 +359,6 @@ export class Workers {
     this.#isEnded = true;
     this.#endHelpers();
     this.#first.end();
+    this.#second.end();
   }
 }

@@ -22,7 +22,7 @@ view(({ opened, changed }) => {
   );
   const sizeOf = (address) => `${Math.round(state.program.things.get(address).size / 1024) || "< 1"} KB`;
   const named = (library) => library || "No library named";
-  const longest = Math.max(...libraries.map(([library]) => named(library).length));
+  const longest = libraries.reduce((most, [library]) => Math.max(most, named(library).length), 0);
   const parts = [
     element("h2", "", name),
     element(

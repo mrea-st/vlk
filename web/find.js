@@ -101,7 +101,7 @@ function linesHere() {
 function noteOf([key, text]) {
   if (key.startsWith(";")) {
     const mark = key.slice(1);
-    const inside = state.program.functionAt(Number(mark.split(".")[0]))?.address;
+    const inside = state.program.functionAt(mark.split(".")[0])?.address;
     return inside ? { kind: "note", text, inside, place: { mark } } : [];
   }
   const [address, variable] = key.split("/");
@@ -131,7 +131,7 @@ function searchAddress(words) {
   const instruction = `0x${words.replace(/^(0x)?0*/, "")}`;
   const thing = state.program.things.get(instruction);
   if (thing) return [thing];
-  const item = state.program.functionAt(Number(instruction));
+  const item = state.program.functionAt(instruction);
   return item && [{ ...item, instruction }];
 }
 

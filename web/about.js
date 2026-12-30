@@ -195,8 +195,9 @@ async function findPlaces() {
     const next = places.inView().find((item) => users.includes(item) && !item.rows);
     if (!next) break;
     const { user } = next;
-    const failed = ({ message }) => [[undefined, [["c", message]]]];
+    const failed = ({ name, message }) => name !== "AbortError" && [[undefined, [["c", message]]]];
     const found = await state.program.places(ref, user).catch(failed);
+    if (!found) break;
     // Rows that appear above the view would move it.
     if (!places.inView().includes(next)) continue;
     next.rows = found.map(([line, tokens]) => ({

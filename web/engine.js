@@ -68,6 +68,8 @@ export class Program {
   /** How much of what the C of every function needs is found, up to 1. */
   progress = 0;
   onprogress = () => {};
+  /** Whether what is on the page still waits for the C that is about an address. */
+  isWanted = (address) => true;
 
   constructor(index, file, workers) {
     this.name = index.name;
@@ -155,9 +157,11 @@ export class Program {
     return this.#ask("places", [address, user]);
   }
 
+  /** @param {string} address of any of its instructions */
   functionAt(address) {
+    const wanted = BigInt(address);
     return this.functions.find(({ address: from, size }) => {
-      const at = address - Number(from);
+      const at = wanted - BigInt(from);
       return at >= 0 && at < size;
     });
   }
@@ -166,7 +170,8 @@ export class Program {
   #ask(name, addresses, isUrgent) {
     const key = [name, ...addresses].join();
     if (!this.#answers.has(key)) {
-      const answer = this.#workers.ask(name, addresses.map(BigInt), isUrgent).then(JSON.parse);
+      const isWanted = () => this.isWanted(addresses[0]);
+      const answer = this.#workers.ask(name, addresses.map(BigInt), isUrgent, isWanted).then(JSON.parse);
       answer.catch(() => this.#answers.delete(key));
       this.#answers.set(key, answer);
     }

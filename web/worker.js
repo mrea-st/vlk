@@ -14,9 +14,9 @@ async function open({ module, file, arch, isAlone }) {
   return undefined;
 }
 
-function answer({ found, analyses, name, args }) {
+async function answer({ found, analyses, name, args }) {
   for (const part of found) binary.addFound(part);
-  for (const part of analyses) binary.addAnalyses(part);
+  for (const part of analyses) binary.addAnalyses(new Uint8Array(await part.arrayBuffer()));
   const result = binary[name](...args);
   if (name === "findPart") {
     const part = { found: result.takeFound(), analyses: result.takeAnalyses() };

@@ -11,7 +11,8 @@ oninstall = (event) => {
 };
 
 // No page has files of the version before any more. The page that registered this one, which came from
-// the network, takes its files from here now too: a newer version then waits for it as for any other.
+// the network, takes its files from here now too: a newer version then waits for it as for any other. Where
+// it is of another version, it asks for other addresses and still gets them from the network.
 onactivate = (event) => {
   const isOld = (name) => name.startsWith("vlk-") && name !== NAME;
   const remove = async () => {

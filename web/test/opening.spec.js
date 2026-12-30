@@ -9,6 +9,7 @@ function watchWorkers() {
   const real = Worker;
   window.running = new Set();
   window.held = [];
+  window.asked = [];
   window.Worker = class extends real {
     constructor(...from) {
       super(...from);
@@ -16,6 +17,7 @@ function watchWorkers() {
       if (window.unstarted-- > 0) queueMicrotask(() => this.dispatchEvent(new Event("error")));
     }
     postMessage(message) {
+      asked.push(message.name);
       if (message.name && message.name === window.breaking?.name && window.breaking.times-- > 0) {
         this.dispatchEvent(new ErrorEvent("error", { message: "out of memory" }));
       } else if (message.name && message.name === window.holding) held.push(() => super.postMessage(message));
@@ -54,7 +56,7 @@ test("a worker that does not start is started once more", async ({ page }) => {
   await unstarted(page, 1);
   await openProgram(page);
   await openFunction(page, "main");
-  await unstarted(page, 2);
+  await unstarted(page, 4);
   await openProgram(page);
   await expect(page.locator("#start p")).toHaveText("A worker could not be started.");
 });
@@ -72,7 +74,7 @@ test("the instructions are there before the C", async ({ page }) => {
   await release(page);
   await expect(line(page, "begin(")).toBeVisible();
   await expect(page.locator("#waiting")).toBeHidden();
-  await expect.poll(() => running(page)).toBe(1);
+  await expect.poll(() => running(page)).toBe(2);
 });
 
 test("the place in the address waits for the C", async ({ page }) => {
@@ -123,7 +125,65 @@ test("a function is tried again in a new worker", async ({ page }) => {
   await breaking(page, "body", 1);
   await openFunction(page, "main");
   await expect(page.locator("#notice")).toBeHidden();
-  await expect.poll(() => running(page)).toBe(1);
+  expect(await page.evaluate(() => asked.filter((name) => name === "share").length)).toBe(2);
+  await expect.poll(() => running(page)).toBe(2);
+});
+
+test("what needs no C does not wait for that of another function", async ({ page }) => {
+  await openProgram(page);
+  await openFunction(page, "report");
+  await hold(page, "body");
+  await find(page, "main");
+  await expect(page.locator("#waiting")).toContainText("Writing this function as C");
+  await find(page, "file_size");
+  await expect(page.locator("#title")).toHaveText("file_size");
+  await expect(page.locator("#assembly .line").first()).toBeVisible();
+  await expect(page.locator("#caller")).toContainText("main");
+});
+
+test("a function that nobody waits for any more is given up", async ({ page }) => {
+  await openProgram(page);
+  await openFunction(page, "report");
+  await hold(page, "body");
+  await find(page, "main");
+  await expect(page.locator("#waiting")).toBeVisible();
+  await page.evaluate(() => (window.holding = undefined));
+  await openFunction(page, "file_size");
+  await openFunction(page, "main");
+  await expect.poll(() => running(page)).toBe(2);
+});
+
+test("a function that nobody waits for any more may still end first", async ({ page }) => {
+  await openProgram(page);
+  await openFunction(page, "report");
+  await hold(page, "body");
+  await find(page, "main");
+  await expect(page.locator("#waiting")).toBeVisible();
+  await hold(page, "share");
+  await find(page, "file_size");
+  await expect.poll(() => page.evaluate(() => held.length)).toBe(2);
+  await page.evaluate(() => held.shift()());
+  await expect(page.locator("#code")).toContainText("file_size(");
+  await expect.poll(() => running(page)).toBe(2);
+});
+
+test("another name is chosen while the uses of one are found", async ({ page }) => {
+  await openProgram(page);
+  await openFunction(page, "report");
+  await hold(page, "places");
+  await find(page, "gettimeofday");
+  await expect(page.locator("#uses .row.heading")).toHaveCount(2);
+  await expect.poll(() => page.evaluate(() => held.length)).toBe(1);
+  await hold(page, "users");
+  await line(page, '"start"').getByText('"start"').click();
+  await expect.poll(() => page.evaluate(() => held.length)).toBe(2);
+  // The page still answers once the places of the first name are there.
+  await page.evaluate(() => {
+    held.shift()();
+    return new Promise((resolve) => setTimeout(resolve, 300));
+  });
+  await release(page);
+  await expect(page.locator("#uses")).toContainText('"start"');
 });
 
 for (const times of [1, 1000]) {
@@ -132,7 +192,7 @@ for (const times of [1, 1000]) {
     await openProgram(page);
     await openFunction(page, "main");
     await expect(page.locator("#notice")).toBeHidden();
-    await expect.poll(() => running(page)).toBe(1);
+    await expect.poll(() => running(page)).toBe(2);
   });
 }
 
@@ -153,7 +213,7 @@ test("a program too large to compare all functions says so before it starts", as
   await expect(page.locator("#notice")).toContainText("not enough memory to compare all functions");
   await release(page);
   await openFunction(page, "main");
-  await expect.poll(() => running(page)).toBe(1);
+  await expect.poll(() => running(page)).toBe(2);
 });
 
 test("a program is shown where the memory is not enough for all functions together", async ({ page }) => {
@@ -168,7 +228,7 @@ test("a program is shown where the memory is not enough for all functions togeth
   await expect(page.locator("#notice")).toContainText("not enough memory to compare all functions");
   await expect(page.locator("#assembly .line").first()).toBeAttached();
   await openFunction(page, "main::add", "main_add");
-  await expect.poll(() => running(page)).toBe(1);
+  await expect.poll(() => running(page)).toBe(2);
 });
 
 test("a file with several programs asks for one", async ({ page }) => {
@@ -248,5 +308,5 @@ test("another file leaves only its own workers", async ({ page }) => {
   await openFunction(page, "main");
   await openProgram(page);
   await openFunction(page, "report");
-  await expect.poll(() => running(page)).toBe(1);
+  await expect.poll(() => running(page)).toBe(2);
 });

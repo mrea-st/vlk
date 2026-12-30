@@ -30,9 +30,10 @@ function showStart({ title, text, busy = false }) {
 }
 
 /** One file can hold the same program for several processors. */
-function chooseProgram(architectures) {
+function chooseProgram(architectures, signal) {
   showStart({ title: "This file holds several programs", text: "Choose the one to open.", busy: true });
-  return new Promise((resolve) => {
+  return new Promise((resolve, reject) => {
+    signal.onabort = () => reject(signal.reason);
     const buttons = architectures.map((name) => {
       const button = element("button", "framed", name.replace("_", "-"));
       button.onclick = () => resolve(name);
@@ -53,7 +54,7 @@ async function openFile(file) {
   const showReading = () =>
     showStart({ title: `Reading ${file?.name ?? "the example"}`, text: "Finding its functions", busy: true });
   const choose = async (architectures) => {
-    const chosen = await chooseProgram(architectures);
+    const chosen = await chooseProgram(architectures, signal);
     showReading();
     return chosen;
   };

@@ -213,6 +213,36 @@ test("an address without a function changes nothing", async ({ page }) => {
   await expect(page.locator("#title")).toHaveText("main");
 });
 
+test("an address within a function is found in a kernel too", async ({ page }) => {
+  // Three functions so near to each other that their addresses are the same as numbers of 53 bits.
+  const base = 0xffffffff81000000n;
+  const header = [0x10102464c457fn, 0n, 0x1003e0002n, base + 0x80n, 64n, 0n, 0x38004000000000n, 0x400001n];
+  const segment = [0x500000001n, 0n, base, base, 0x100n, 0x100n, 0x1000n, 0n];
+  const bytes = Buffer.alloc(0x100, 0xcc);
+  bytes.set(Buffer.from(new BigUint64Array([...header, ...segment]).buffer));
+  bytes.set([0xe8, 0x1b, 0, 0, 0, 0xe8, 0x26, 0, 0, 0, 0xc3], 0x80);
+  bytes.set([0x8d, 0x47, 0x01, 0xc3], 0xa0);
+  bytes.set([0x8d, 0x47, 0x02, 0xc3], 0xb0);
+  await drop(page, "kernel", bytes);
+  await expect(page.locator("#file")).toHaveText("kernel");
+  await find(page, "ffffffff810000b2");
+  await expect(page.locator("#title")).toHaveText("sub_ffffffff810000b0");
+});
+
+test("a program may use any number of libraries", async ({ page }) => {
+  await page.evaluate(() => {
+    const parse = JSON.parse;
+    const libraries = Array.from({ length: 300_000 }, (_, at) => [`library ${at}`, 0, []]);
+    JSON.parse = (text) => {
+      const value = parse(text);
+      return value?.libraries ? { ...value, libraries } : value;
+    };
+  });
+  await openProgram(page, "many");
+  await expect(page.locator("#overview h2")).toHaveText("many");
+  await expect(page.locator("#overview")).toContainText("Show all 300000");
+});
+
 test("the search finds lines of the open function", async ({ page }) => {
   await openFunction(page, "main");
   await page.locator("#query").fill("file_size(");
