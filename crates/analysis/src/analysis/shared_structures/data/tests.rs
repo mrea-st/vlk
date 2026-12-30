@@ -94,6 +94,37 @@ fn data_ends_where_what_its_address_reaches_does() {
 }
 
 #[test]
+fn a_member_only_code_that_names_the_data_reads_is_one_of_an_open_structure() {
+    // What is known of the structure ends at 0x11, which is no multiple of eight.
+    let reader = function(1, &[(0, 4), (0x10, 1)]);
+    let mut writer = user(&[1], &[(8, 8)]);
+    let sharing = sharing(&[&reader, &writer], &|_| Vec::new());
+    sharing.apply(&mut writer);
+    let structure = writer
+        .types
+        .structures
+        .iter()
+        .find(|one| one.fields.len() == 3);
+    let offsets = structure.map(|one| one.fields.iter().map(|(at, _)| *at).collect::<Vec<_>>());
+    assert_eq!(offsets, Some(vec![0, 8, 0x10]));
+}
+
+#[test]
+fn an_index_that_starts_within_a_member_moves_in_other_data() {
+    let reader = function(1, &[(0, 8), (8, 4)]);
+    let writer = user(&[1], &[]);
+    assert_eq!(found(&[&reader, &writer]), [(0, 12)]);
+    for start in [0, 4] {
+        let mut writer = writer.clone();
+        let scaled = Expr::bin(BinOp::Mul, Expr::reg(6, 64), Expr::number(4));
+        let element = Expr::bin(BinOp::Add, Expr::address(DATA + start), scaled);
+        let store = Stmt::store(element, Expr::number(1), 4);
+        writer.code.blocks[0].stmts.push(store);
+        assert_eq!(found(&[&reader, &writer]), []);
+    }
+}
+
+#[test]
 fn data_whose_address_only_a_field_holds_is_what_the_accesses_to_it_fit() {
     let mut reader = function(1, &[(0, 4)]);
     let field = Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::number(8));
@@ -145,4 +176,31 @@ fn data_an_object_of_the_library_is_copied_to_is_one_as_well() {
     assert_eq!(copied(0, 2), [(DATA, 16)]);
     assert_eq!(copied(0, 1), []);
     assert_eq!(copied(8, 2), []);
+}
+
+#[test]
+fn bytes_an_index_moves_between_are_no_words_to_whom_they_are_passed() {
+    let element = |base: Expr, scale: u64| {
+        let index = Expr::bin(BinOp::Shl, Expr::reg(6, 64), Expr::number(scale));
+        Expr::bin(BinOp::Add, base, index)
+    };
+    let mut reader = function(1, &[]);
+    let word = Stmt::store(element(Expr::reg(7, 64), 2), Expr::number(1), 4);
+    reader.code.blocks[0].stmts.push(word);
+    recover(&mut reader);
+    let widths = |scale: u64| {
+        let mut writer = user(&[1], &[]);
+        let store = Stmt::store(
+            element(Expr::address(DATA), scale),
+            Expr::reg(6, 64),
+            1 << scale,
+        );
+        writer.code.blocks[0].stmts.push(store);
+        let sharing = sharing(&[&reader, &writer], &|_| Vec::new());
+        let accesses = sharing.data().accesses.iter();
+        let widths: Vec<_> = accesses.map(|access| access.form.width()).collect();
+        widths
+    };
+    assert_eq!(widths(0), [0, 1]);
+    assert_eq!(widths(3), [0, 4, 8]);
 }

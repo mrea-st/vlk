@@ -557,6 +557,43 @@ fn the_address_of_a_structure_of_data_takes_no_parentheses_as_a_value() {
     assert!(!text.contains("(&g_1000)"), "{text}");
 }
 
+/// Memory at a number the code computed is at an address, so it is the field there; what a
+/// pointer adds to the same number is not.
+#[test]
+fn a_field_of_data_is_named_where_its_address_is_a_number() {
+    let structure = || CType::Named("struct S1".to_owned());
+    let text = |ty: CType, place: Expr| {
+        let mut ir = function(vec![
+            Stmt::store(place, Expr::reg(6, 64), 4),
+            ret(Expr::number(0)),
+        ]);
+        ir.types.structures = vec![Structure {
+            name: "S1".to_owned(),
+            fields: vec![
+                (0, CType::U32),
+                (4, CType::Array(Box::new(CType::U32))),
+                (0x10, CType::U32),
+            ],
+            size: Some(0x14),
+            elements: Vec::new(),
+        }];
+        ir.types.data = vec![(0x1000, ty, 0x50)];
+        let symbols = crate::render::Symbols::default();
+        crate::render::render(&ir, &[], &symbols, &[(0x1000, 0x100)])
+    };
+    for at in [Expr::number, Expr::address] {
+        let one = text(structure(), at(0x1010));
+        assert!(one.contains("g_1000.f_10 = "), "{one}");
+        let inner = text(structure(), at(0x1004));
+        assert!(inner.contains("g_1000.f_4[0] = "), "{inner}");
+        let several = text(CType::Array(Box::new(structure())), at(0x1024));
+        assert!(several.contains("g_1000[1].f_10 = "), "{several}");
+    }
+    let sum = Expr::bin(BinOp::Add, Expr::reg(6, 64), Expr::number(0x1004));
+    let distance = text(structure(), sum);
+    assert!(!distance.contains("f_4"), "{distance}");
+}
+
 /// A member's address names the member and an array's names the array, while
 /// an access there that is not the member's own stays bytes from the
 /// structure's pointer.

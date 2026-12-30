@@ -9,9 +9,9 @@ use vlk_arch::arch::RegisterIndex;
 use vlk_ir::ir::cfg::{Cfg, Liveness};
 use vlk_ir::ir::frame::{displacements, frame_slot};
 use vlk_ir::ir::visit::{
-    address_terms, children, reads_register, scaled, statement_registers, unmasked,
+    address_terms, children, halves, reads_register, scaled, statement_registers, unmasked,
 };
-use vlk_ir::ir::{BinOp, ConstantTable, Expr, FunctionIr, Stmt, StmtKind};
+use vlk_ir::ir::{BinOp, ConstantTable, Expr, FunctionIr, Operation, Stmt, StmtKind};
 use vlk_types::types::{CType, Precision};
 
 use super::shared_structures::data_after;
@@ -300,6 +300,22 @@ fn written_last<'s>(
     None
 }
 
+/// Whether what computes `value` makes it a float. None where that does not tell.
+fn computes_float(value: &Expr) -> Option<Option<Precision>> {
+    match low_word(value).unwrap_or(value) {
+        Expr::Apply { op, .. } if *op != Operation::Undefined => Some(op.result_precision()),
+        Expr::Bin { op, .. } => {
+            // The others move the bits of a float as well.
+            let moves = matches!(
+                op,
+                BinOp::And | BinOp::Or | BinOp::Xor | BinOp::Shl | BinOp::Shr
+            );
+            (!moves).then_some(None)
+        }
+        _ => None,
+    }
+}
+
 /// Whether `stmt`, which writes `register`, leaves a float there. None where it does not tell.
 fn leaves_float(
     ir: &FunctionIr,
@@ -307,18 +323,7 @@ fn leaves_float(
     register: RegisterIndex,
 ) -> Option<Option<Precision>> {
     match &stmt.kind {
-        StmtKind::Assign { value, .. } => match low_word(value).unwrap_or(value) {
-            Expr::Apply { op, .. } => Some(op.result_precision()),
-            Expr::Bin { op, .. } => {
-                // The others move the bits of a float as well.
-                let moves = matches!(
-                    op,
-                    BinOp::And | BinOp::Or | BinOp::Xor | BinOp::Shl | BinOp::Shr
-                );
-                (!moves).then_some(None)
-            }
-            _ => None,
-        },
+        StmtKind::Assign { value, .. } => computes_float(value),
         StmtKind::Call(call) => {
             let mut outputs = call.outputs.iter();
             let output = outputs.find(|output| output.dest.index == register)?;
@@ -396,6 +401,10 @@ fn read_as_integer(stmts: &[Stmt], register: RegisterIndex) -> bool {
                 let integer = op.argument_precision().is_none();
                 args.iter().any(|arg| reads(arg, register, integer))
             }
+            _ if let Some((low, high)) = halves(value) => {
+                reads(low, register, integer) || reads(high, register, integer)
+            }
+            _ if let Some(whole) = low_word(value) => reads(whole, register, integer),
             _ => (children(value).into_iter()).any(|child| reads(child, register, true)),
         }
     }
@@ -707,7 +716,7 @@ impl Own {
                 .map(|place| place.start)
         };
         let copies = copies::copies(ir, &data, &slot);
-        let reaches = copies::reaches(ir, &data);
+        let (reaches, texts) = copies::reaches(ir, &data);
         let mut bytes = Vec::new();
         for (number, block) in ir.code.blocks.iter().enumerate() {
             for (at, stmt) in block.stmts.iter().enumerate() {
@@ -733,12 +742,48 @@ impl Own {
             }
         }
         let cfg = LazyCell::new(|| Cfg::of(ir));
-        let held = |value: &Expr, block, at| match low_word(value).unwrap_or(value) {
+        // None where nothing tells, and a None within where it is no float.
+        let told = |value: &Expr, block, at| match low_word(value).unwrap_or(value) {
             Expr::Reg { index, .. } => written_last(ir, &cfg, block, at, *index)
                 .and_then(|stmt| leaves_float(ir, stmt, *index))
-                .unwrap_or_else(|| types.get(index)?.precision()),
-            Expr::Apply { op, .. } => op.result_precision(),
-            _ => None,
+                .or_else(|| types.get(index)?.precision().map(Some)),
+            _ => computes_float(value),
+        };
+        let on_frame = LazyCell::new(|| {
+            let mut floats: FxHashMap<i64, Option<Precision>> = FxHashMap::default();
+            for (block, stmts) in ir.code.blocks.iter().map(|block| &block.stmts).enumerate() {
+                for (at, stmt) in stmts.iter().enumerate() {
+                    let mut tell = |addr: &Expr, float: Option<Precision>| {
+                        if let Some(slot) = slot(addr, block, at) {
+                            let known = floats.entry(slot).or_insert(float);
+                            *known = known.filter(|_| *known == float);
+                        }
+                    };
+                    match &stmt.kind {
+                        StmtKind::Store { addr, value, width } => {
+                            if let Some(float) = told(value, block, at) {
+                                let whole = |float: &Precision| float.bits() == *width * 8;
+                                tell(addr, float.filter(whole));
+                            }
+                        }
+                        StmtKind::Assign { dest, value } => {
+                            if let Expr::Load { addr, width, .. } = value
+                                && let Some(float) = types.get(&dest.index)
+                                && let Some(float) = float.precision()
+                                && float.bits() == *width * 8
+                            {
+                                tell(addr, Some(float));
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            floats
+        });
+        let held = |value: &Expr, block, at| match value {
+            Expr::Load { addr, .. } => *on_frame.get(&slot(addr, block, at)?)?,
+            _ => told(value, block, at).flatten(),
         };
         let liveness = LazyCell::new(|| Liveness::of(ir));
         let stmts = (0..).zip(&ir.code.blocks).flat_map(|(number, block)| {
@@ -766,6 +811,11 @@ impl Own {
                             found.access_in_part(addr, *width, kept);
                         }
                         _ => found.value(value, &float),
+                    }
+                }
+                StmtKind::Store { addr, .. } if let Some(starts) = texts.get(&(block, at)) => {
+                    if *starts {
+                        found.access(addr, 1, &|| None);
                     }
                 }
                 StmtKind::Store {
@@ -1195,6 +1245,47 @@ mod tests {
     }
 
     #[test]
+    fn a_float_packed_into_a_word_is_read_as_one() {
+        let single = Expr::reg(VARIABLE_BASE, 32);
+        let add = Operation::FloatAdd(Precision::Single);
+        let high = Expr::bin(BinOp::Shl, Expr::reg(5, 64), Expr::number(32));
+        let low = Expr::bin(BinOp::And, single.clone(), Expr::number(0xffff_ffff));
+        let packed = Expr::bin(BinOp::Or, low, high);
+        let undefined = Expr::apply(Operation::Undefined, Vec::new());
+        let stmts = vec![
+            Stmt::store(Expr::address(DATA), undefined, 4),
+            Stmt::assign(
+                RegRef::new(VARIABLE_BASE, 32),
+                Expr::load(Expr::address(DATA), 4),
+            ),
+            Stmt::assign(local(1), packed),
+            Stmt::ret(Expr::apply(add, vec![single.clone(), single])),
+        ];
+        let forms = found(Isa::Arm32, stmts)
+            .into_iter()
+            .map(|(_, form, _)| form);
+        let float = Form::Float(Precision::Single);
+        assert_eq!(forms.collect::<Vec<_>>(), [Form::Integer(4), float]);
+    }
+
+    #[test]
+    fn what_the_frame_holds_as_a_float_is_stored_as_one() {
+        let sp = vlk_arch::arch::stack_pointer(Isa::Arm32);
+        let slot = || Expr::bin(BinOp::Sub, Expr::reg(sp, 64), Expr::number(8));
+        let add = Operation::FloatAdd(Precision::Single);
+        let sum = Expr::apply(add, vec![Expr::reg(5, 32), Expr::reg(6, 32)]);
+        let difference = Expr::bin(BinOp::Sub, Expr::reg(5, 32), Expr::reg(6, 32));
+        let copied = |held: Vec<Expr>| {
+            let held = held.into_iter().map(|value| Stmt::store(slot(), value, 4));
+            let copy = Stmt::store(Expr::address(DATA), Expr::load(slot(), 4), 4);
+            found(Isa::Arm32, held.chain([copy]).collect())[0].1
+        };
+        let float = Form::Float(Precision::Single);
+        assert_eq!(copied(vec![Expr::number(0), sum.clone()]), float);
+        assert_eq!(copied(vec![difference, sum]), Form::Integer(4));
+    }
+
+    #[test]
     fn a_number_is_an_address_where_memory_is_accessed() {
         let store = Stmt::store(Expr::number(DATA), Expr::number(DATA + 8), 4);
         assert_eq!(
@@ -1306,6 +1397,12 @@ mod tests {
         let text =
             text.map(|(at, text, width)| Stmt::store(address(at), Expr::number(text), width));
         assert_eq!(extents(text.to_vec(), &[4]), [(0, 6)]);
+        let characters = [(DATA, Form::Integer(1), None)];
+        assert_eq!(found(Isa::X86_64, text.to_vec()), characters);
+        let text = [(6, 0, 1), (0, 0x6463_6261, 4), (4, 0x6665, 2)];
+        let text =
+            text.map(|(at, text, width)| Stmt::store(address(at), Expr::number(text), width));
+        assert_eq!(extents(text.to_vec(), &[]), [(0, 7)]);
     }
 
     #[test]

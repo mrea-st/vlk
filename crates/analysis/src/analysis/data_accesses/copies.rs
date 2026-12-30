@@ -1,7 +1,7 @@
 //! What a function copies or fills word by word: between data and its frame, and how far in
 //! the data.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
 use rustc_hash::FxHashMap;
@@ -136,14 +136,21 @@ pub(super) fn filled(fill: &[(u64, u8)], starts: &[u64]) -> Vec<(u64, u64)> {
     several.map(|(from, to, _)| (from, to)).collect()
 }
 
-/// Those of `ir`, where `data` gives the place in the data an address names.
-pub(super) fn reaches(ir: &FunctionIr, data: &dyn Fn(&Expr) -> Option<u64>) -> Reaches {
+/// Those of `ir`, where `data` gives the place in the data an address names, and the stores that
+/// write parts of a text, each by its block and its place there, with whether its start is one.
+pub(super) fn reaches(
+    ir: &FunctionIr,
+    data: &dyn Fn(&Expr) -> Option<u64>,
+) -> (Reaches, FxHashMap<(usize, usize), bool>) {
     let mut reaches = Reaches::default();
-    for block in &ir.code.blocks {
+    let mut texts = FxHashMap::default();
+    for (number, block) in ir.code.blocks.iter().enumerate() {
         moved(&block.stmts, data, &mut reaches.copied);
-        stored(&block.stmts, ir.big_endian, data, &mut reaches);
+        let written = stored(&block.stmts, ir.big_endian, data, &mut reaches);
+        let written = written.into_iter();
+        texts.extend(written.map(|(at, starts)| ((number, at), starts)));
     }
-    reaches
+    (reaches, texts)
 }
 
 /// An address as a sum: what is no constant, and the constant.
@@ -271,16 +278,17 @@ fn moved(stmts: &[Stmt], data: &dyn Fn(&Expr) -> Option<u64>, copied: &mut Vec<(
 }
 
 /// The constants that statements store one after another, where they are one byte repeated or
-/// text to its end.
+/// text to its end. Gives which of `stmts` store text, and whether its start.
 fn stored(
     stmts: &[Stmt],
     big_endian: bool,
     data: &dyn Fn(&Expr) -> Option<u64>,
     reaches: &mut Reaches,
-) {
+) -> BTreeMap<usize, bool> {
+    let mut texts = BTreeMap::new();
     let mut text = Run::default();
     let mut filling = None;
-    for stmt in stmts {
+    for (at, stmt) in stmts.iter().enumerate() {
         let constant = match &stmt.kind {
             StmtKind::Store {
                 addr,
@@ -305,41 +313,41 @@ fn stored(
             _ => {}
         }
         filling = byte;
-        if !text.meets(start, width) {
-            text = Run::default();
-        }
-        text.bytes.extend((start..).zip(bytes));
-        text.stores += 1;
-        if let Some(reach) = text.text() {
+        let bytes = bytes.into_iter().map(|byte| (byte, at));
+        text.0.extend((start..).zip(bytes));
+        if let Some((reach, stores)) = text.text(start) {
             reaches.copied.push(reach);
+            let (_, first) = text.0[&reach.0];
+            texts.extend(stores.into_iter().map(|store| (store, store == first)));
         }
     }
     reaches.filled.retain(|fill| fill.len() > 1);
+    texts
 }
 
-/// Bytes that stores write without a gap.
+/// The bytes that stores one after another write, each with the last store of it.
 #[derive(Default)]
-struct Run {
-    bytes: BTreeMap<u64, u8>,
-    stores: usize,
-}
+struct Run(BTreeMap<u64, (u8, usize)>);
 
 impl Run {
-    fn meets(&self, start: u64, width: u8) -> bool {
-        let ends = (self.bytes.first_key_value()).zip(self.bytes.last_key_value());
-        ends.is_none_or(|((first, _), (last, _))| {
-            start <= last.saturating_add(1) && start.saturating_add(width.into()) >= *first
-        })
-    }
-
-    /// Where it starts and how many bytes it is, if several stores write a text to its end.
-    fn text(&self) -> Option<(u64, u64)> {
-        let (start, _) = self.bytes.first_key_value()?;
-        let mut bytes = self.bytes.values().rev();
-        let is_text = self.stores > 1
-            && self.bytes.len() >= 4
-            && bytes.next() == Some(&0)
-            && bytes.all(|byte| matches!(byte, b'\t' | 0x20..0x7f));
-        is_text.then_some((*start, self.bytes.len() as u64))
+    /// Where the text is and how many bytes it takes that what is stored at `address` completes,
+    /// and the stores of it, if several write it to its end and nothing right beside it.
+    fn text(&self, address: u64) -> Option<((u64, u64), BTreeSet<usize>)> {
+        let is_text = |byte: u8| matches!(byte, b'\t' | 0x20..0x7f);
+        let after = (address..).zip(self.0.range(address..));
+        let mut after = after.take_while(|(next, (at, _))| next == *at);
+        let (end, _) = after.find(|(_, (_, (byte, _)))| !is_text(*byte))?;
+        let mut stores = BTreeSet::new();
+        let mut start = end;
+        while let Some((byte, store)) = self.0.get(&start) {
+            if !is_text(*byte) && (start != end || *byte != 0) {
+                return None;
+            }
+            stores.insert(*store);
+            start = start.checked_sub(1)?;
+        }
+        let bytes = end - start;
+        let is_whole = stores.len() > 1 && bytes >= 4 && !self.0.contains_key(&(end + 1));
+        is_whole.then_some(((start + 1, bytes), stores))
     }
 }

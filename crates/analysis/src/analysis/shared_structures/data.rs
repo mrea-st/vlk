@@ -267,6 +267,16 @@ fn pointed(
                     .iter()
                     .take_while(|access| access.address == start)
                     .any(|access| access.bytes() != 0);
+                // Another way to read what an index moves in by less than such a value.
+                let is_finer = |access: &Access| {
+                    access.array.is_some()
+                        && access.step == access.bytes()
+                        && access.step < form.width().into()
+                };
+                let mut at_start = there.iter().take_while(|access| access.address == start);
+                if is_array && at_start.any(is_finer) {
+                    continue;
+                }
                 if step.is_none() && (is_array || !is_read && form.width() == 1) {
                     found.values.push(Access {
                         address: start,
@@ -329,7 +339,7 @@ fn pointed(
 
 /// The members that `accesses`, each at its distance from the start of an element of `size`
 /// bytes, show of it.
-fn members(accesses: &[(u64, &Access)], size: u64, pointer: u8) -> Option<Layout> {
+fn members(accesses: &[(u64, &Access)], size: u64) -> Option<Layout> {
     let mut fields: BTreeMap<(u64, u8), bool> = BTreeMap::new();
     let mut indexed = Vec::new();
     for (offset, access) in accesses {
@@ -349,8 +359,7 @@ fn members(accesses: &[(u64, &Access)], size: u64, pointer: u8) -> Option<Layout
     }
     let arrays = place_members(&indexed, &mut fields);
     let fields = settle(&fields)?;
-    let layout = Layout { fields, arrays };
-    layout.placed(Some(size), pointer).then_some(layout)
+    Some(Layout { fields, arrays })
 }
 
 /// Those of the program that are structures, in order, and where each datum starts of which
@@ -395,11 +404,11 @@ pub(super) fn structured(
             .iter()
             .any(|other| other.crosses(span))
     };
-    // An index inside it that moves between values narrower than its member there is one of
+    // An index inside it that moves between values narrower than the member it is in is one of
     // other data.
     let holds_other_values = |span: &Span| {
         let layout = &classes[span.class.expect("the span of a structure")].layout;
-        let from = accesses.partition_point(|access| access.address <= span.bytes.start);
+        let from = accesses.partition_point(|access| access.address < span.bytes.start);
         let to = accesses.partition_point(|access| access.address < span.bytes.end);
         let mut inside = accesses[from..to.max(from)].iter();
         inside.any(|access| {
@@ -407,7 +416,8 @@ pub(super) fn structured(
             access.array.is_some()
                 && access.step == access.bytes()
                 && layout.fields.iter().any(|(start, ty)| {
-                    *start == offset && ty.size(pointer).map_or(0, u64::from) > access.step
+                    let width = ty.size(pointer).map_or(0, u64::from);
+                    width > access.step && (*start..start + width).contains(&offset)
                 })
         })
     };
@@ -491,7 +501,7 @@ fn datum(
         let element = span.bytes.end - span.bytes.start;
         let known = &mut classes[class];
         for one in placed(element) {
-            if let Some(shown) = members(&[one], element, pointer)
+            if let Some(shown) = members(&[one], element)
                 && let Some(merged) = known.layout.merged(&shown, known.size, pointer)
             {
                 known.layout = Rc::new(merged);
@@ -504,7 +514,10 @@ fn datum(
         None => (size, false),
     };
     let within = placed(element);
-    let layout = members(&within, element, pointer)?;
+    let layout = members(&within, element)?;
+    if !layout.placed(Some(element), pointer) {
+        return None;
+    }
     let members = layout.members(pointer);
     // One value alone is what is there, or fills each element.
     let starts = layout.fields.first().is_none_or(|(offset, _)| *offset == 0);

@@ -394,12 +394,14 @@ fn array_member(addr: &Expr, width: u8, ctx: &Ctx<'_>) -> Option<Place> {
     }
     let mut terms = Vec::new();
     sum_terms(addr, false, &mut terms);
+    let is_whole = terms.len() == 1;
     let mut base: Option<(&Expr, String)> = None;
     let mut constant: i64 = 0;
     let mut indexes: Vec<(Expr, u64)> = Vec::new();
     for (term, negative) in terms {
         if base.is_none()
             && !negative
+            && (is_whole || term.place().is_some())
             && let Some((_, offset, structure)) = data_structure(term, ctx)
             && ctx.array_members.contains_key(&structure)
         {
@@ -510,10 +512,14 @@ fn array_member(addr: &Expr, width: u8, ctx: &Ctx<'_>) -> Option<Place> {
     place.scalar(u64::from(width))
 }
 
-/// The datum the address `expr` is in where that is a structure or an array of them: its start,
-/// how far into it the address is, and the structure.
+/// The datum the constant address `expr` is in where that is a structure or an array of them:
+/// its start, how far into it the address is, and the structure. A number the code computed is
+/// an address where memory is accessed there, but one term of a sum may be a distance.
 pub(super) fn data_structure(expr: &Expr, ctx: &Ctx<'_>) -> Option<(u64, u64, String)> {
-    let (start, offset) = ctx.globals.containing(expr.place()?)?;
+    let Expr::Const(address, _) = expr else {
+        return None;
+    };
+    let (start, offset) = ctx.globals.containing(*address)?;
     let target = ctx.globals.target(start)?;
     Some((start, offset, target.structure()?.to_owned()))
 }
