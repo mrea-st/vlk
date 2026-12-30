@@ -2357,3 +2357,31 @@ fn a_call_ends_where_its_library_function_reads_no_more() {
         );
     }
 }
+
+/// A program at a fixed address calls the functions of its libraries through stubs that jump
+/// through slots of their own, which relocations fill.
+#[test]
+fn calls_through_the_stubs_of_mips_programs_at_a_fixed_address_have_names() {
+    let library = "int outside(int value) { return value; }\nint other(void) { return 1; }\n";
+    let program = "int outside(int value);\nint other(void);\n\
+                   void __start(void) { outside(other() + 1); }\n";
+    for target in ["mips-unknown-linux-gnu", "mipsel-unknown-linux-gnu"] {
+        let flag = format!("--target={target}");
+        let object = |name: &str, pic: &str, source: &str| {
+            common::compiler::object_file(name, &[&flag, "-O1", pic], source)
+        };
+        let (Some(library), Some(program)) = (
+            object("stub-library", "-fPIC", library),
+            object("stub-program", "-fno-pic", program),
+        ) else {
+            continue;
+        };
+        let library = common::compiler::link("stub-library", &["-shared"], &[&library]);
+        let image = common::compiler::link("stub-program", &[], &[&program, &library]);
+        let mut binary = vlk::service::Binary::open(&image).expect("the linked program");
+        let start = binary.find("__start").expect("the entry").addr;
+        let code = binary.decompile(start, None).expect("pseudo-C");
+        assert!(code.contains("outside("), "{target}: {code}");
+        assert!(code.contains("other()"), "{target}: {code}");
+    }
+}

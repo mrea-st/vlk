@@ -7,10 +7,10 @@ use std::ops::Range;
 use object::read::{
     File as ObjFile, Object, ObjectSection, ObjectSegment, ObjectSymbol, ObjectSymbolTable,
 };
-use object::{RelocationTarget, SymbolIndex};
+use object::{RelocationFlags, RelocationTarget, SymbolIndex};
 
 use super::discover::{Decode, Transfer, sweep};
-use super::relocate::{indirect, placed_at_load, thread};
+use super::relocate::{fills_slot, indirect, placed_at_load, thread};
 
 /// Whether a section holds linkage stubs, whose code no prologue scan
 /// should split.
@@ -119,8 +119,18 @@ pub(super) fn mips_local_entries(file: &ObjFile) -> Option<std::ops::Range<u64>>
 
 /// The MIPS global offset table has no relocations: its dynamic tags give the number of
 /// local entries and the first dynamic symbol with an entry, and the rest pair off in order.
+/// Only the slots of the linkage stubs, which a program at a fixed address has, have some.
 fn mips_imports(file: &ObjFile) -> FxHashMap<u64, String> {
-    let mut imports = FxHashMap::default();
+    let mut imports = named_slots(file, true).unwrap_or_default();
+    let relocations = file.dynamic_relocations().into_iter().flatten();
+    let linked: FxHashSet<u64> = relocations
+        .filter(|(_, relocation)| {
+            matches!(relocation.flags(), RelocationFlags::Elf { r_type }
+                if fills_slot(file.architecture(), r_type.0))
+        })
+        .map(|(slot, _)| slot)
+        .collect();
+    imports.retain(|slot, _| linked.contains(slot));
     let Some((table, local, first, size)) = mips_table(file) else {
         return imports;
     };
@@ -219,6 +229,9 @@ pub(super) fn stubs(file: &ObjFile, decoder: Option<&dyn Decode>) -> Vec<(u64, S
                     }
                 }
                 continue;
+            }
+            object::Architecture::Mips | object::Architecture::Mips64 => {
+                mips_slots(bytes, section.address(), file.is_little_endian())
             }
             _ => Vec::new(),
         };
@@ -620,6 +633,42 @@ fn riscv_slots(bytes: &[u8], base: u64, wide: bool) -> Vec<(u64, u64)> {
         let page = i64::from((upper & 0xffff_f000) as i32);
         let offset = i64::from(*load as i32 >> 20);
         slots.push((pc, pc.wrapping_add(page.wrapping_add(offset) as u64)));
+    }
+    slots
+}
+
+/// `(stub address, slot)` for each `lui $15, %hi(slot)` followed by the `lw $25, %lo(slot)($15)`
+/// or `ld` and, in either order, the jump to `$25` and the `addiu $24, $15, %lo(slot)`.
+fn mips_slots(bytes: &[u8], base: u64, little_endian: bool) -> Vec<(u64, u64)> {
+    let word = |bytes: &[u8; 4]| {
+        if little_endian {
+            u32::from_le_bytes(*bytes)
+        } else {
+            u32::from_be_bytes(*bytes)
+        }
+    };
+    let words: Vec<u32> = bytes.as_chunks::<4>().0.iter().map(word).collect();
+    let mut slots = Vec::new();
+    for (index, instructions) in words.windows(4).enumerate() {
+        let [upper, load, third, fourth] = *instructions else {
+            continue;
+        };
+        // `jr $25`, which release 6 writes as `jalr $0, $25`.
+        let jumps = |word: u32| matches!(word, 0x0320_0008 | 0x0320_0009);
+        let adds = |word: u32| matches!(word >> 16, 0x25f8 | 0x65f8) && word as u16 == load as u16;
+        if upper >> 16 != 0x3c0f
+            || !matches!(load >> 16, 0x8df9 | 0xddf9)
+            || !(jumps(third) && adds(fourth) || adds(third) && jumps(fourth))
+        {
+            continue;
+        }
+        let high = i64::from((upper << 16) as i32);
+        let slot = high.wrapping_add(i64::from(load as i16)) as u64;
+        let narrow = load >> 16 == 0x8df9;
+        slots.push((
+            base.wrapping_add(index as u64 * 4),
+            if narrow { slot & 0xffff_ffff } else { slot },
+        ));
     }
     slots
 }
@@ -1042,6 +1091,19 @@ mod tests {
         let mut guarded = 0xd503_245f_u32.to_le_bytes().to_vec();
         guarded.extend(code);
         assert_eq!(aarch64_slots(&guarded, 0x1ffc), vec![(0x1ffc, 0x3018)]);
+        // lui t7, 3; lw t9, -0x7cd4(t7); jr t9; addiu t8, t7, -0x7cd4, and with the last two
+        // the other way round.
+        let words = [0x3c0f_0003u32, 0x8df9_832c, 0x0320_0008, 0x25f8_832c];
+        let swapped = [words[0], words[1], words[3], words[2]];
+        for words in [words, swapped] {
+            let little: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+            let big: Vec<u8> = words.iter().flat_map(|word| word.to_be_bytes()).collect();
+            let slot = vec![(0x2_0310, 0x2_832c)];
+            assert_eq!(super::mips_slots(&little, 0x2_0310, true), slot);
+            assert_eq!(super::mips_slots(&big, 0x2_0310, false), slot);
+            assert!(super::mips_slots(&big, 0x2_0310, true).is_empty());
+            assert!(super::mips_slots(&little[..12], 0x2_0310, true).is_empty());
+        }
         let words = [0xe28f_c600u32, 0xe28c_ca01, 0xe5bc_f024];
         let code: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
         for base in [0x1000, u64::from(u32::MAX) - 11] {
