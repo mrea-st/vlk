@@ -313,11 +313,21 @@ document.oncopy = (event) => {
 
 // Writing
 
-/** What is being written is not taken away by C that comes anew. */
-let field, writing;
+/** What is being written is not taken away by C that comes anew, nor the line that is being clicked. */
+let field, writing, pressed;
 reader.free = async () => {
-  while (field?.isConnected) await writing;
+  while (pressed || field?.isConnected) await (pressed?.promise ?? writing);
 };
+code.onpointerdown = ({ button }) => {
+  if (!button) pressed ??= Promise.withResolvers();
+};
+/** The click comes after the release, before anything else. */
+const letGo = () =>
+  setTimeout(() => {
+    pressed?.resolve();
+    pressed = undefined;
+  });
+for (const name of ["pointerup", "pointercancel", "contextmenu"]) addEventListener(name, letGo);
 
 /**
  * A field in the place of the text. Resolves to the new text, or to nothing when it was given up.

@@ -10,10 +10,12 @@ function watchWorkers() {
   window.running = new Set();
   window.held = [];
   window.asked = [];
+  window.answers = 0;
   window.Worker = class extends real {
     constructor(...from) {
       super(...from);
       running.add(this);
+      this.addEventListener("message", () => window.answers++);
       if (window.unstarted-- > 0) queueMicrotask(() => this.dispatchEvent(new Event("error")));
     }
     postMessage(message) {
@@ -125,6 +127,31 @@ test("a function that fails says so, and the others are shown", async ({ page })
   await expect(page.locator("#assembly .line").first()).toBeVisible();
   await openFunction(page, "file_size");
   await openFunction(page, "main");
+});
+
+test("C that is written anew waits until a click has ended", async ({ page }) => {
+  await openProgram(page);
+  await openFunction(page, "main");
+  await line(page, "report(").locator(".call").click();
+  await hold(page, "body");
+  await page.keyboard.press("n");
+  await page.locator("#code .edit").fill("tell");
+  await page.keyboard.press("Enter");
+  await expect.poll(() => page.evaluate(() => held.length)).toBe(1);
+  const call = line(page, "file_size(").locator(".call", { hasText: "file_size" });
+  const before = await call.elementHandle();
+  const isShown = () => before.evaluate((item) => item.isConnected);
+  await call.hover();
+  await page.mouse.down();
+  const answers = await page.evaluate(() => window.answers);
+  await release(page);
+  await expect.poll(() => page.evaluate(() => window.answers)).toBeGreaterThan(answers);
+  await page.waitForTimeout(200);
+  expect(await isShown()).toBe(true);
+  await page.mouse.up();
+  await expect.poll(isShown).toBe(false);
+  await expect(page.locator("#chosen")).toHaveText("file_size");
+  await expect(chosenLine(page)).toContainText("file_size(");
 });
 
 test("a function is tried again in a new worker", async ({ page }) => {

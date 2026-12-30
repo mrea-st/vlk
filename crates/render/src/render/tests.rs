@@ -3227,6 +3227,43 @@ fn a_write_names_the_variable_that_is_printed_for_it() {
 }
 
 #[test]
+fn a_type_for_a_variable_that_is_not_printed_changes_nothing() {
+    let variable = VARIABLE_BASE;
+    let result = vlk_ir::ir::CallOutput {
+        register: 0,
+        dest: RegRef::new(variable, 64),
+    };
+    let call = Stmt {
+        at: Some(4),
+        kind: StmtKind::Call(Box::new(Call {
+            outputs: vec![result],
+            ..Call::to(0x2000, vlk_types::types::Convention::SysV).with_args(Vec::new())
+        })),
+    };
+    let stmts = vec![call, Stmt::ret(Expr::reg(variable, 64))];
+    let mut ir = FunctionIr::single_block(Isa::X86_64, stmts);
+    ir.code.variable_registers.insert(variable, 0);
+    let plain = render(&ir, &[], &Symbols::default(), &[]);
+    assert!(plain.contains("return sub_2000();"), "{plain}");
+    let write = Write {
+        variable,
+        at: Some(4),
+        is_first: true,
+    };
+    let symbols = Symbols {
+        written: vec![Given {
+            number: 5,
+            write,
+            name: None,
+            ty: Some(CType::pointer_to(CType::Named("char".to_owned()))),
+        }],
+        ..Symbols::default()
+    };
+    let unit = render_owned(ir, &[], &FunctionSymbols::new(&symbols), &[], None).unwrap();
+    assert_eq!((unit.code(), &*unit.unprinted), (plain, &[5][..]));
+}
+
+#[test]
 fn constant_table_names_only_rename_global_memory_accesses() {
     let symbols = Symbols {
         constant_names: FxHashMap::from_iter([(0x1000, "aes_sbox".to_owned())]),

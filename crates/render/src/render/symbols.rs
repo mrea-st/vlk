@@ -16,6 +16,9 @@ pub struct FunctionSymbols<'symbols> {
     pub comments: Vec<(u64, String)>,
     /// The instructions of the function, where there are such comments.
     pub instructions: Vec<u64>,
+    /// The entries of `written` whose variables are not in the printed code, so that their
+    /// types take no part in it.
+    pub(super) untyped: Vec<usize>,
 }
 
 impl<'symbols> FunctionSymbols<'symbols> {
@@ -26,6 +29,7 @@ impl<'symbols> FunctionSymbols<'symbols> {
             call_comments: Default::default(),
             comments: Vec::new(),
             instructions: Vec::new(),
+            untyped: Vec::new(),
         }
     }
 }

@@ -114,7 +114,9 @@ impl Annotated {
             {
                 annotated.conflict = Some((other, name.clone()));
             }
-            if let Some(ty) = &given.ty {
+            if let Some(ty) = &given.ty
+                && !symbols.untyped.contains(&given.number)
+            {
                 annotated.types.insert(variable, ty.clone());
             }
         }

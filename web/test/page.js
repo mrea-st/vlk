@@ -15,6 +15,8 @@ export const fixture = (name) => fileURLToPath(new URL(`../../tests/fixtures/${n
  */
 const LEFT = [
   /^Cannot load .* due to access control checks\.$/,
+  // The same where Playwright took what is before the first colon for the name of an error.
+  /^\/\S+ due to access control checks\.$/,
   /^Failed to load resource: WebKit encountered an internal error$/,
   /^Importing a module script failed\.$/,
 ];

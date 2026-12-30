@@ -1572,6 +1572,48 @@ int calls(int x) {{ return further({numbers}8, x) + 1; }}
     }
 }
 
+/// Nor does a text that the bytes of the code look like, at a number that a function passes
+/// before a parameter of its own: it takes that parameter, and its callers pass it.
+#[test]
+fn a_parameter_is_handed_on_after_a_number_that_code_lies_at() {
+    let source = "#include <stdarg.h>
+extern volatile int sink;
+__attribute__((noinline)) int note(int count, ...) {
+    va_list args;
+    va_start(args, count);
+    int sum = 0;
+    if (count) sum = va_arg(args, int);
+    if (count > 1) sum += va_arg(args, int);
+    va_end(args);
+    return sink = sum;
+}
+__attribute__((noinline)) int own(int a, int b) { return note(7, b) + 1; }
+int calls(int x) { return own(1, x) + own(2, 5); }
+";
+    for mode in ["-marm", "-mthumb"] {
+        let options = [
+            "--target=armv7-linux-gnueabihf",
+            mode,
+            "-O2",
+            "-ffreestanding",
+        ];
+        let Some(mut binary) = common::compiler::object("handed-on", &options, source) else {
+            continue;
+        };
+        let mut printed = |name: &str| {
+            let address = binary.find(name).expect("the compiled function").addr;
+            binary.decompile(address, None).expect("pseudo-C")
+        };
+        let own = printed("own");
+        assert!(own.contains("(7, a1)"), "{mode}: {own}");
+        let calls = printed("calls");
+        assert!(
+            calls.contains(", a0)") && calls.contains(", 5)"),
+            "{mode}: {calls}"
+        );
+    }
+}
+
 #[test]
 fn a_list_given_to_an_unknown_function_is_its_only_argument() {
     let source = "int sink(__builtin_va_list *args);

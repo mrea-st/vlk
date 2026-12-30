@@ -94,7 +94,7 @@ pub fn render_owned(
     data_ranges: &[(u64, u64)],
     deadline: Option<Instant>,
 ) -> Result<Unit> {
-    let mut unit = render_unannotated(ir, references, symbols, data_ranges, deadline)?;
+    let mut unit = render_typed(ir, references, symbols, data_ranges, deadline)?;
     // The comments of calls printed as something else follow the function.
     for (call, comments) in &symbols.call_comments {
         if unit.commented.contains(call) {
@@ -105,6 +105,31 @@ pub fn render_owned(
         }
     }
     Ok(unit)
+}
+
+/// The function with the types a project gives its variables. That the code has no variable for
+/// one is known once it is printed, and then it is printed without that type.
+fn render_typed(
+    ir: FunctionIr,
+    references: &[Reference],
+    symbols: &FunctionSymbols<'_>,
+    data_ranges: &[(u64, u64)],
+    deadline: Option<Instant>,
+) -> Result<Unit> {
+    let typed = symbols.written.iter().filter(|given| given.ty.is_some());
+    let mut typed: Vec<usize> = typed.map(|given| given.number).collect();
+    typed.retain(|number| !symbols.untyped.contains(number));
+    if typed.is_empty() {
+        return render_unannotated(ir, references, symbols, data_ranges, deadline);
+    }
+    let unit = render_unannotated(ir.clone(), references, symbols, data_ranges, deadline)?;
+    typed.retain(|number| unit.unprinted.contains(number));
+    if typed.is_empty() {
+        return Ok(unit);
+    }
+    let mut symbols = symbols.clone();
+    symbols.untyped.extend(typed);
+    render_typed(ir, references, &symbols, data_ranges, deadline)
 }
 
 fn render_unannotated(
