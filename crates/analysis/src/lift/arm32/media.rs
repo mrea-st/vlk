@@ -608,26 +608,42 @@ fn q_in_status() -> Expr {
     Expr::bin(BinOp::Shl, q, Expr::number(27))
 }
 
-/// The flags that have a slot of their own: the slot, their bits of the status register and
-/// their value there.
-pub(super) const HELD: [(RegisterIndex, u64, fn() -> Expr); 2] =
-    [(GE, 0xf << 16, ge_in_status), (Q, 1 << 27, q_in_status)];
+/// Flags that have a slot of their own.
+pub(super) struct Held {
+    pub(super) slot: RegisterIndex,
+    /// Their bits of the status register.
+    pub(super) bits: u64,
+    /// Their value there.
+    pub(super) value: fn() -> Expr,
+}
 
-/// Sets the condition and Q flags, the GE flags, or both, from a value written to the
-/// application's status.
-pub(super) fn set_status(lifter: &mut Lifter<'_>, value: &Expr, flags: bool, ge: bool) {
-    if ge {
-        let bits = Expr::bin(
-            BinOp::And,
-            Expr::bin(BinOp::Shr, value.clone(), Expr::number(16)),
-            Expr::number(15),
-        );
-        set_ge(lifter, Expr::apply(Operation::LaneMask(8), vec![bits]));
-    }
-    if flags {
-        set_q(lifter, bit(value, 27));
-        lifter.set_flags(Flags::of_status(value));
-    }
+pub(super) const HELD: [Held; 2] = [
+    Held {
+        slot: GE,
+        bits: 0xf << 16,
+        value: ge_in_status,
+    },
+    Held {
+        slot: Q,
+        bits: 1 << 27,
+        value: q_in_status,
+    },
+];
+
+/// Sets the GE flags from a value written to the status register.
+pub(super) fn set_ge_of_status(lifter: &mut Lifter<'_>, value: &Expr) {
+    let bits = Expr::bin(
+        BinOp::And,
+        Expr::bin(BinOp::Shr, value.clone(), Expr::number(16)),
+        Expr::number(15),
+    );
+    set_ge(lifter, Expr::apply(Operation::LaneMask(8), vec![bits]));
+}
+
+/// Sets the condition and Q flags from a value written to the status register.
+pub(super) fn set_flags_of_status(lifter: &mut Lifter<'_>, value: &Expr) {
+    set_q(lifter, bit(value, 27));
+    lifter.set_flags(Flags::of_status(value));
 }
 
 fn bit(value: &Expr, index: u64) -> Expr {

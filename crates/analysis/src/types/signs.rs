@@ -363,8 +363,9 @@ impl SignEvidence {
     }
 
     /// Notes the registers `expr`, an operand of wrapping arithmetic, reads,
-    /// past the bits a mask below bit 31 takes from one: those are the
-    /// same whatever its sign, and C computes on them without a cast.
+    /// past the bits below bit 31 that a mask or a narrow read takes from
+    /// one: those are the same whatever its sign, and C computes on them
+    /// without a cast.
     fn wrap(&mut self, expr: &vlk_ir::ir::Expr) {
         use vlk_ir::ir::{BinOp, Expr};
         match expr {
@@ -373,6 +374,7 @@ impl SignEvidence {
                 rhs,
                 ..
             } if rhs.known_bits().is_some_and(|mask| mask < 1 << 31) => {}
+            Expr::Reg { width: ..32, .. } => {}
             Expr::Reg { index, .. } => {
                 self.wrapping.insert(*index);
             }

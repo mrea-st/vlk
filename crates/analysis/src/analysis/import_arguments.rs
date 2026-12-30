@@ -2353,6 +2353,13 @@ fn states_in(
     Some(sites.into_iter().map(states).collect())
 }
 
+/// Whether some call of the function at `addr` has something put in `register`, an integer
+/// argument register, for it alone.
+pub(super) fn set_by_some_caller(program: &Program, addr: u64, register: RegisterIndex) -> bool {
+    let callers = crate::lift::transfers::callers(program, addr);
+    written_by(program, &callers, addr, register)
+}
+
 /// Whether one of `callers` writes `register` right before a call of the function at `addr` and
 /// for that alone. The states of all calls of a caller cost much more than what its body shows.
 fn written_by(program: &Program, callers: &[u64], addr: u64, register: RegisterIndex) -> bool {

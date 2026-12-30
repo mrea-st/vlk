@@ -7,6 +7,7 @@ use vlk_arch::arch::RegisterIndex;
 use rustc_hash::{FxHashMap, FxHashSet};
 use vlk_arch::arch::RETURN;
 use vlk_base::target::Isa;
+use vlk_ir::ir::visit::partial_write;
 use vlk_ir::ir::{Block, Call, Expr, Operation, Select, Stmt, StmtKind, is_temp};
 use vlk_loader::loader::Image;
 use vlk_program::program::{BodyShown, Memo, Program, ResultFate as Fate, ResultUse};
@@ -624,33 +625,6 @@ fn value_reads(expr: &Expr, into: &mut FxHashSet<RegisterIndex>) {
 fn partial_write_of(value: &Expr, register: RegisterIndex) -> bool {
     partial_write(value, register)
         .is_some_and(|(_, written)| !vlk_ir::ir::visit::reads_register(written, register))
-}
-
-/// The bits of `register` that `value` keeps, and what it puts into the others.
-pub(crate) fn partial_write(value: &Expr, register: RegisterIndex) -> Option<(u64, &Expr)> {
-    let Expr::Bin {
-        op: vlk_ir::ir::BinOp::Or,
-        lhs,
-        rhs,
-        ..
-    } = value
-    else {
-        return None;
-    };
-    match lhs.as_ref() {
-        Expr::Bin {
-            op: vlk_ir::ir::BinOp::And,
-            lhs: kept,
-            rhs: mask,
-            ..
-        } if matches!(kept.as_ref(), Expr::Reg { index, .. } if *index == register) => {
-            match mask.as_ref() {
-                Expr::Const(mask, _) => Some((*mask, rhs)),
-                _ => None,
-            }
-        }
-        _ => None,
-    }
 }
 
 /// Whether some path returns with the return register holding no value of

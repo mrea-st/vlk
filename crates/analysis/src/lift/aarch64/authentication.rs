@@ -28,7 +28,7 @@ pub(super) fn ends_check(image: &Image, pc: u64) -> bool {
     };
     let register = branch & 0x1f;
     // tbz register, #62
-    if branch & !0x1f == 0xb6f0_0000 | PAST_TRAP / 4 << 5 {
+    if branch & !0x1f == 0xb6f0_0000 | (PAST_TRAP / 4) << 5 {
         if authenticated(-1, register) {
             return true;
         }
@@ -38,10 +38,10 @@ pub(super) fn ends_check(image: &Image, pc: u64) -> bool {
         };
         let pointer = compared >> 5 & 0x1f;
         return compared == 0xca00_0400 | pointer << 16 | pointer << 5 | register
-            && (authenticated(-2, pointer) || key < 2 && pointer == u32::from(LR));
+            && (authenticated(-2, pointer) || key < 2 && pointer == LR);
     }
     // b.eq, after: mov stripped, pointer; xpaci or xpacd stripped; cmp pointer, stripped
-    let Some(compared) = word(-1).filter(|_| branch == 0x5400_0000 | PAST_TRAP / 4 << 5) else {
+    let Some(compared) = word(-1).filter(|_| branch == 0x5400_0000 | (PAST_TRAP / 4) << 5) else {
         return false;
     };
     let (pointer, stripped) = (compared >> 5 & 0x1f, compared >> 16 & 0x1f);
@@ -56,7 +56,5 @@ fn authenticates(word: u32, key: u32, register: u32) -> bool {
     let general = 0xdac1_1000 | key << 10 | register;
     let zero = 0xdac1_33e0 | key << 10 | register;
     let stack = 0xd503_23bf | key << 6;
-    word & !(0x1f << 5) == general
-        || word == zero
-        || key < 2 && register == u32::from(LR) && word == stack
+    word & !(0x1f << 5) == general || word == zero || key < 2 && register == LR && word == stack
 }

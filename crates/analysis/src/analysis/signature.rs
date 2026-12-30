@@ -67,7 +67,7 @@ pub struct Signature {
 /// The new bits of `r = (r & keep) | value`, a write of part of a register
 /// that keeps the rest: the kept bits are no input.
 fn partial_write_source(value: &Expr, dest: RegisterIndex) -> &Expr {
-    super::results::partial_write(value, dest).map_or(value, |(_, written)| written)
+    vlk_ir::ir::visit::partial_write(value, dest).map_or(value, |(_, written)| written)
 }
 
 /// What a scan for the lowest or highest set bit of `x` computes, when

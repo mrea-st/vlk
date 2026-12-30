@@ -328,7 +328,7 @@ fn a_single_written_under_a_condition_leaves_the_other_of_its_register_alone() {
         (
             "loaded",
             "cmp r0, #0; vldr s15, [r1]; it lt; vmovlt.f32 s15, s0; vmov.f32 s0, s15",
-            " a1, float a2) {",
+            "a1, float a2) {",
         ),
         (
             "divided",

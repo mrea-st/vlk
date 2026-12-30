@@ -1914,11 +1914,15 @@ fn arithmetic_wraps_a_register_unless_a_narrow_mask_takes_its_bits() {
     }
     assert_eq!(sign_of_seven(stored(sum(), 2)), (false, true));
     // A byte taken from the register is the same whatever its sign.
-    let byte = Expr::bin(BinOp::And, Expr::reg(7, 32), Expr::number(0xff));
-    assert_eq!(
-        sign_of_seven(returned(Expr::bin(BinOp::Add, byte, Expr::reg(8, 32)))),
-        (false, false)
-    );
+    for byte in [
+        Expr::bin(BinOp::And, Expr::reg(7, 32), Expr::number(0xff)),
+        Expr::reg(7, 8),
+    ] {
+        assert_eq!(
+            sign_of_seven(returned(Expr::bin(BinOp::Add, byte, Expr::reg(8, 32)))),
+            (false, false)
+        );
+    }
     // A shift right takes bits C shifts in unsigned.
     let high = Expr::bin(BinOp::Shr, Expr::reg(7, 32), Expr::number(24));
     assert_eq!(

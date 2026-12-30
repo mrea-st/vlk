@@ -1375,8 +1375,10 @@ fn only_a_whole_authentication_check_loses_its_trap() {
     let trap = |immediate: u32| 0xd420_0000 | immediate << 5;
     let traps = |code: &[u32]| {
         let blocks = lifted(&[code, &[RET]].concat()).code.blocks;
+        let cfg = vlk_ir::ir::cfg::Cfg::normal(&blocks);
         blocks
             .iter()
+            .filter(|block| cfg.reaches(block.start))
             .flat_map(|block| &block.stmts)
             .any(|stmt| matches!(stmt.kind, StmtKind::Trap { .. }))
     };

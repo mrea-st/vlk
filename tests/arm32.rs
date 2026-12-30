@@ -212,7 +212,7 @@ const CASES: &[Case] = &[
         |x| folded(vector(x).wrapping_add(dual(x[0], x[1], false) as u64)),
     ),
     Case::new(
-        "msr APSR_nzcvqg, r0\nmrs r0, APSR\nbic r0, r0, #0x3c0\nbic r0, r0, #0x1f",
+        "msr APSR_nzcvqg, r0\nmrs r0, APSR\nmovw r1, #0\nmovt r1, #0xf80f\nand r0, r0, r1",
         1,
         |x| x[0] & 0xf80f_0000,
     ),
@@ -228,12 +228,12 @@ const CASES: &[Case] = &[
         },
     ),
     Case::new(
-        "mov r2, #0\nmsr APSR_nzcvqg, r2\nqadd r0, r0, r1\nmrs r0, APSR\nbic r0, r0, #0x3c0\nbic r0, r0, #0x1f",
+        "mov r2, #0\nmsr APSR_nzcvqg, r2\nqadd r0, r0, r1\nmrs r0, APSR\nmovw r1, #0\nmovt r1, #0xf80f\nand r0, r0, r1",
         2,
         |x| u32::from((x[0] as i32).checked_add(x[1] as i32).is_none()) << 27,
     ),
     Case::new(
-        "mov r2, #0\nmsr APSR_nzcvqg, r2\nsmlad r2, r0, r1, r1\nmrs r0, APSR\nbic r0, r0, #0x3c0\nbic r0, r0, #0x1f",
+        "mov r2, #0\nmsr APSR_nzcvqg, r2\nsmlad r2, r0, r1, r1\nmrs r0, APSR\nmovw r1, #0\nmovt r1, #0xf80f\nand r0, r0, r1",
         2,
         |x| {
             let total = dual(x[0], x[1], false) + i64::from(x[1] as i32);
@@ -241,7 +241,7 @@ const CASES: &[Case] = &[
         },
     ),
     Case::new(
-        "mov r2, #0\nmsr APSR_nzcvqg, r2\nssat r2, #9, r0\nmrs r0, APSR\nbic r0, r0, #0x3c0\nbic r0, r0, #0x1f",
+        "mov r2, #0\nmsr APSR_nzcvqg, r2\nssat r2, #9, r0\nmrs r0, APSR\nmovw r1, #0\nmovt r1, #0xf80f\nand r0, r0, r1",
         1,
         |x| u32::from(!(-256..=255).contains(&(x[0] as i32))) << 27,
     ),

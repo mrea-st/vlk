@@ -1478,10 +1478,12 @@ FUNCTION wide(int a, int b, int c, int d, int e, long long f, ...) {}
 FUNCTION apart(int a, long long b, ...) {}
 FUNCTION structure(int a, struct three b, int c, int d, int e, ...) {}
 FUNCTION unread(int a, ...) {{ return a * 3; }}
+FUNCTION past(int a, ...) {{ return a * 5; }}
 int calls_full(int value, long long all) {{ return full(3, 12, 13, 14, 15, 16, 17, 18, value, 19, (int)all) + 1; }}
 int calls_wide(int value, long long all) {{ return wide(3, 12, 13, 14, 15, 16, value, 19, (int)all) + 1; }}
 int calls_apart(int value, long long all) {{ return apart(3, 12, value, 19, (int)all) + 1; }}
 int calls_unread(long long all, int value) {{ return unread(12, value, 19, (int)all) + 1; }}
+int calls_past(long long all, int value) {{ return past(9000000, value, 19, (int)all) + 1; }}
 int calls_structure(int value, long long all) {{
     struct three b = {{21, 22, 23}};
     return structure(3, b, 13, 14, 15, value, 19, (int)all) + 1;
@@ -1514,6 +1516,8 @@ int calls_structure(int value, long long all) {{
             ("apart", &["12"]),
             ("structure", &["15"]),
             ("unread", &["12"]),
+            // No text lies there that may be read as a format.
+            ("past", &["9000000"]),
         ] {
             let code = common::printed(&mut binary, &format!("calls_{callee}"));
             let call = code.rsplit_once(&format!("{callee}(")).expect("the call").1;

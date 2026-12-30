@@ -55,7 +55,7 @@ fn accesses_and_calls_stay_where_interrupts_are_masked() {
         &[
             "mrs %0, primask",
             "cpsid i",
-            "+ 1",
+            "++*",
             "g(",
             "msr primask, %0",
             "return",
@@ -103,6 +103,7 @@ fn a_status_read_takes_what_the_code_decides_from_it() {
         "cmp r0, r1\n mrs r0, cpsr\n and r0, r0, #0x40000000\n bx lr",
     );
     in_order(&code, &["return", "a0 == a1"]);
+    assert!(!code.contains("mrs"), "{code}");
     // Before anything decides the flags they are the register's own.
     let code = printed(A_PROFILE, "mrs r0, cpsr\n bx lr");
     assert!(!code.contains("on entry"), "{code}");
@@ -120,12 +121,12 @@ fn a_status_write_is_lifted_where_the_registers_stay_the_same() {
     assert!(!code.contains("unsupported"), "{code}");
     in_order(
         &code,
-        &["mrs %0, apsr", "msr cpsr_c, %0", "+ 1", "msr cpsr_c, %0"],
+        &["mrs %0, apsr", "msr cpsr_c, %0", "++*", "msr cpsr_c, %0"],
     );
     let code = printed(A_PROFILE, "msr cpsr_c, r0\n bx lr");
-    in_order(&code, &["unsupported ARM msr cpsr_c"]);
+    in_order(&code, &["unsupported: ARM msr cpsr_c"]);
     let code = printed(A_PROFILE, "cps #0x13\n mov r0, sp\n bx lr");
-    in_order(&code, &["unsupported ARM cps"]);
+    in_order(&code, &["unsupported: ARM cps"]);
 }
 
 #[test]
@@ -138,13 +139,13 @@ fn a_write_of_the_stack_pointer_is_lifted_where_nothing_reads_it_after() {
         M_PROFILE,
         "msr control, r0\n isb\n push {r1}\n pop {r0}\n bx lr",
     );
-    in_order(&code, &["unsupported ARM msr control"]);
+    in_order(&code, &["unsupported: ARM msr control"]);
 }
 
 #[test]
 fn a_supervisor_call_says_that_its_registers_are_not_known() {
     let code = printed(M_PROFILE, "movs r0, #3\n svc #5\n bx lr");
-    in_order(&code, &["svc #5", "unsupported registers that svc 0x5"]);
+    in_order(&code, &["svc #5", "unsupported: registers that svc 0x5"]);
 }
 
 #[test]

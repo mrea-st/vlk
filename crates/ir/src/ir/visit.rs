@@ -277,6 +277,33 @@ pub fn reads_any(expr: &Expr, wanted: impl Fn(RegisterIndex) -> bool) -> bool {
     found
 }
 
+/// The bits of `register` that `value` keeps, and what it puts into the others.
+pub fn partial_write(value: &Expr, register: RegisterIndex) -> Option<(u64, &Expr)> {
+    let Expr::Bin {
+        op: BinOp::Or,
+        lhs,
+        rhs,
+        ..
+    } = value
+    else {
+        return None;
+    };
+    match lhs.as_ref() {
+        Expr::Bin {
+            op: BinOp::And,
+            lhs: kept,
+            rhs: mask,
+            ..
+        } if matches!(kept.as_ref(), Expr::Reg { index, .. } if *index == register) => {
+            match mask.as_ref() {
+                Expr::Const(mask, _) => Some((*mask, rhs)),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
 pub fn replace_reads(stmt: &mut Stmt, values: &[(RegisterIndex, Expr)]) {
     for operand in stmt.operands_mut() {
         *operand = substitute_values(operand.clone(), values);

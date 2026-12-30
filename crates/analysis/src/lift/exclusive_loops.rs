@@ -540,7 +540,9 @@ fn retries(stmts: &[Stmt], status: RegisterIndex, start: u64) -> bool {
             .zip(values.read(rhs))
             .is_some_and(|(lhs, rhs)| {
                 let (cond, lhs, rhs) = test(*cond, lhs, rhs);
-                cond == Cond::Ne && rhs == Expr::number(0) && *low(&lhs, 1) == Expr::reg(status, 64)
+                cond == Cond::Ne
+                    && rhs == Expr::number(0)
+                    && matches!(low(&lhs, 1), Expr::Reg { index, .. } if *index == status)
             })
 }
 

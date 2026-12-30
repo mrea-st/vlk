@@ -2153,6 +2153,27 @@ fn a_register_a_call_left_changed_is_no_parameter_of_what_only_hands_it_on() {
     }
 }
 
+/// The function called does nothing with either argument. Nothing calls the one that hands its
+/// own on.
+#[test]
+fn an_ignored_argument_is_handed_on_from_the_entry() {
+    let source = "__asm__(\".text; .globl del; .type del, %function; del: ret; .size del, .-del\");\n\
+        void del(void *, unsigned long);\n\
+        extern void *kept;\n\
+        void sets(void) { del(kept, 32); }\n\
+        void hands(void *p) { del(p, 16); }\n";
+    for target in ["x86_64-linux-gnu", "aarch64-linux-gnu"] {
+        let flags = [&*format!("--target={target}"), "-O2"];
+        let Some(mut binary) = common::compiler::object("ignored-handed", &flags, source) else {
+            continue;
+        };
+        let address = binary.find("hands").unwrap().addr;
+        let code = binary.decompile(address, None).unwrap();
+        assert!(code.contains(" a0) {"), "{target}: {code}");
+        assert!(code.contains("del(a0, 16)"), "{target}: {code}");
+    }
+}
+
 /// Of a result of two words the second is left where the next call may take an argument: it is
 /// one of a function that only hands it on, with and without debug information.
 #[test]

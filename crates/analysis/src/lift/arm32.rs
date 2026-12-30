@@ -25,8 +25,8 @@ use instruction::Op;
 
 use super::flags::{Flags, Test};
 use super::{Decoded, Machine, Write};
-use crate::analysis::results::partial_write;
 use vlk_base::target::Isa;
+use vlk_ir::ir::visit::partial_write;
 use vlk_ir::ir::{BinOp, Block, Cond, Expr, ReturnInstruction, Stmt, StmtKind};
 #[cfg(test)]
 use vlk_loader::loader::ArmMode;

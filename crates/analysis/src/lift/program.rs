@@ -33,6 +33,10 @@ pub(crate) trait WholeProgram {
     /// none where that is not known.
     fn set_for_call(&self, caller: u64, callee: u64, at: Option<u64>) -> Option<Registers>;
 
+    /// Whether some call of `callee` has something put in `register`, an integer argument
+    /// register, for it alone.
+    fn set_by_some_caller(&self, callee: u64, register: RegisterIndex) -> bool;
+
     /// Whether the call at `at` of an import passes a value in two integer registers.
     fn passes_pairs(&self, at: Option<u64>) -> bool;
 

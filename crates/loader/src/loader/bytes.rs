@@ -19,6 +19,10 @@ pub struct Bytes {
 enum Storage {
     #[cfg(target_os = "linux")]
     Mapped(Arc<Mmap>),
+    #[expect(
+        clippy::rc_buffer,
+        reason = "a slice would take a second copy of the file to make"
+    )]
     Owned(Arc<Vec<u8>>),
 }
 

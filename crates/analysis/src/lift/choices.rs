@@ -5,13 +5,11 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use vlk_arch::arch::RegisterIndex;
 use vlk_ir::ir::cfg::{Cfg, Lists};
 use vlk_ir::ir::visit::{
-    collect_reads, for_each_write, low_word, reads_memory, reads_register,
+    collect_reads, for_each_write, low_word, partial_write, reads_memory, reads_register,
     statement_reads_register, statement_writes_register, substitute_values, unsupported_reads,
 };
 use vlk_ir::ir::{BinOp, Block, Cond, Expr, Operation, RegRef, Select, Stmt, StmtKind, is_temp};
 use vlk_types::types::Convention;
-
-use crate::analysis::results::partial_write;
 
 /// The stack pointer of 32-bit ARM.
 const STACK: RegisterIndex = 13;

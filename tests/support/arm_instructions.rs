@@ -8,7 +8,7 @@ use std::fmt::Write as _;
 use vlk_arch::arch::RegisterIndex;
 
 use vlk::eval;
-use vlk::ir::StmtKind;
+use vlk::ir::{MachineInstruction, StmtKind};
 use vlk::service::Binary;
 
 pub struct Case {
@@ -100,6 +100,15 @@ pub fn linked<'a>(
     Binary::open(&image).expect("the linked cases open")
 }
 
+/// What a read of the status register gives: every bit set, so that the flags the code
+/// decides are seen to come from it and the others to count for nothing.
+fn status(instruction: MachineInstruction, _: &[u64]) -> Result<Vec<u64>, &'static str> {
+    match instruction {
+        MachineInstruction::ArmSpecial { write: false, .. } => Ok(vec![0xffff_ffff]),
+        _ => Err("another machine instruction"),
+    }
+}
+
 /// Requires the interpreter to give what each case expects for each of its
 /// `inputs`.
 pub fn interpret(
@@ -144,7 +153,7 @@ pub fn interpret(
                 registers: &registers,
                 ..Default::default()
             };
-            let result = eval::run(&ir, &setup);
+            let result = eval::run_with_machine(&ir, &setup, &status);
             let nan = |bits: u32| f32::from_bits(bits).is_nan();
             assert!(
                 matches!(result, eval::Outcome::Return { value, .. } if value as u32 == expected

@@ -1452,15 +1452,20 @@ pub(crate) fn unread_arguments<'a>(
 
 /// Passes 0 for each argument that the callee of `call` does not read, where its register
 /// is not set for the call and holds no parameter that the function hands on: a compiler
-/// need not set it for a callee it knows.
+/// need not set it for a callee it knows. Where another call sets it, the compiler did not
+/// leave it out, and what the function was entered with is handed on.
 fn drop_unset(summaries: Summaries<'_>, call: &mut Stmt, held: &Held, handed: &Handed<'_>) {
+    let callee = call.call().and_then(|call| call.target);
+    let set_elsewhere =
+        |register| callee.is_some_and(|callee| handed.program.set_by_some_caller(callee, register));
     let passed = |argument: &Unread| {
         let register = argument.register;
         held.set.contains(register)
             || (argument.declared && held.written.contains(register))
             || (held.entered.contains(register)
                 && (argument.single || !held.singles.contains(register))
-                && handed.parameter(register, held) == Some(true))
+                && (handed.parameter(register, held))
+                    .unwrap_or_else(|| !argument.declared && set_elsewhere(register)))
     };
     let unset: Vec<usize> = unread_arguments(handed.program.image(), summaries, call)
         .filter(|argument| !passed(argument))
@@ -1841,7 +1846,11 @@ fn count_further(
     }
     let aligned = convention.splits_wide_arguments() && !convention.apcs(image.float_abi);
     let words = FurtherWords::of(registers, named, held, aligned);
-    let further = registers.get(named..words.end).unwrap_or_default();
+    let further = if convention.further_on_stack() {
+        &[]
+    } else {
+        registers.get(named..words.end).unwrap_or_default()
+    };
     let set = last_set(further);
     // Nothing tells whether a parameter still in the next register is passed on.
     let in_place = |register: &RegisterIndex| {

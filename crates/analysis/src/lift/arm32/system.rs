@@ -117,24 +117,26 @@ impl Lifter<'_> {
         let (decided, flags) = self.out.status_flags(self.image.isa);
         let known = media::HELD
             .iter()
-            .fold(decided, |known, (_, bits, _)| known | bits);
+            .fold(decided, |known, held| known | held.bits);
         let others = Expr::bin(BinOp::And, read, Expr::number(!known & WORD));
         media::HELD
             .iter()
-            .map(|(_, _, value)| value())
+            .map(|held| (held.value)())
             .chain([flags])
             .fold(others, |status, flags| Expr::bin(BinOp::Or, status, flags))
     }
 
-    /// Writes `register`, and the slots of the flags it holds.
+    /// Writes `register`, and the slots of the flags it holds. A write of nothing but flags
+    /// is one of the slots alone.
     pub(super) fn write_special(&mut self, register: Special, value: &Expr) {
         let (written, flags, ge) = match register {
             Special::Status { saved, fields } => {
                 let written = (0..4)
                     .filter(|byte| fields >> byte & 1 != 0)
                     .fold(0, |mask, byte| mask | 0xff << (8 * byte));
+                let only_flags = !saved && fields & 3 == 0;
                 (
-                    written,
+                    if only_flags { 0 } else { written },
                     !saved && fields & 8 != 0,
                     !saved && fields & 4 != 0,
                 )
@@ -142,16 +144,23 @@ impl Lifter<'_> {
             Special::System {
                 number: 0..=3,
                 mask,
-            } => (WORD, mask & 2 != 0, mask & 1 != 0),
+            } => (0, mask & 2 != 0, mask & 1 != 0),
             _ => (WORD, false, false),
         };
-        let instruction = MachineInstruction::ArmSpecial {
-            register,
-            write: true,
-        };
-        let input = Expr::bin(BinOp::And, value.clone(), Expr::number(written));
-        let [] = self.machine(instruction, vec![input], 32);
-        media::set_status(self, value, flags, ge);
+        if written != 0 {
+            let instruction = MachineInstruction::ArmSpecial {
+                register,
+                write: true,
+            };
+            let input = Expr::bin(BinOp::And, value.clone(), Expr::number(written));
+            let [] = self.machine(instruction, vec![input], 32);
+        }
+        if ge {
+            media::set_ge_of_status(self, value);
+        }
+        if flags {
+            media::set_flags_of_status(self, value);
+        }
     }
 
     /// The words of a doubleword in memory order from its value, or back.
@@ -538,8 +547,8 @@ pub(super) fn flags_on_entry(blocks: &mut [Block]) {
                 entered.insert(at, *written);
             }
             for_each_write(stmt, |register| {
-                for (written, (slot, ..)) in written.iter_mut().zip(media::HELD) {
-                    *written |= register == slot;
+                for (written, held) in written.iter_mut().zip(media::HELD) {
+                    *written |= register == held.slot;
                 }
             });
         },
@@ -565,9 +574,9 @@ pub(super) fn flags_on_entry(blocks: &mut [Block]) {
         else {
             continue;
         };
-        for ((_, bits, held), written) in media::HELD.into_iter().zip(written) {
+        for (held, written) in media::HELD.into_iter().zip(written) {
             if !written {
-                read_instead(value, &read, bits, &held());
+                read_instead(value, &read, held.bits, &(held.value)());
             }
         }
     }

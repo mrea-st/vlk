@@ -132,7 +132,7 @@ fn drop_self_copies_unchecked(ir: &mut FunctionIr) {
     }
 }
 
-/// Drops the reads of a floating-point status or control register that the passes
+/// Drops the reads of a status or control register that the passes
 /// before left unread.
 pub fn drop_unread_state(ir: &mut FunctionIr) {
     if ir
@@ -159,14 +159,15 @@ pub fn drop_unset(ir: &mut FunctionIr) {
     });
 }
 
-/// Whether `stmt` only reads a floating-point status or control register, which changes
-/// nothing.
+/// Whether `stmt` only reads a status or control register, which changes nothing.
 fn reads_state(stmt: &Stmt) -> bool {
-    use vlk_ir::ir::MachineInstruction::{ArmFloatStatus, X87Word};
+    use vlk_ir::ir::MachineInstruction::{ArmFloatStatus, ArmSpecial, X87Word};
     matches!(
         &stmt.kind,
         StmtKind::Machine {
-            instruction: ArmFloatStatus { write: false } | X87Word { .. },
+            instruction: ArmFloatStatus { write: false }
+                | ArmSpecial { write: false, .. }
+                | X87Word { .. },
             ..
         }
     )
