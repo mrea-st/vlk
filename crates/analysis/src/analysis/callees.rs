@@ -108,6 +108,7 @@ pub(super) fn record(ir: &mut FunctionIr, program: &Program) {
                 };
                 import_arguments::takes_further(program, target).then(|| vec![first])
             });
+            callee.returns = declared_variadic_result(image, target);
             callee.untyped = calls::untyped_parameters(image, target);
             callee.wide = calls::wide_parameters(program, target, &summary);
         }
@@ -118,6 +119,14 @@ pub(super) fn record(ir: &mut FunctionIr, program: &Program) {
     callees.retain(|_, callee| *callee != Callee::default());
     ir.calls.callees = callees;
     define_composites(ir, program);
+}
+
+/// The integer or pointer that the variadic function at `target` is declared to return, or
+/// nothing: its definition is no declaration of what each call passes.
+fn declared_variadic_result(image: &vlk_loader::loader::Image, target: u64) -> Option<CType> {
+    let types = dwarf::function_types(image, target).filter(|types| types.variadic)?;
+    crate::conventions::declared::result_type(&types)
+        .filter(|ty| *ty == CType::Void || ty.is_pointer() || ty.integer().is_some())
 }
 
 /// The type of the float a function returns. One of the image with a known prototype is

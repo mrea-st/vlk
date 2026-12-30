@@ -3,7 +3,7 @@ use super::own::Access;
 use super::*;
 use vlk_arch::arch::RegisterIndex;
 use vlk_base::target::Isa;
-use vlk_ir::ir::{BinOp, RegRef};
+use vlk_ir::ir::{BinOp, Cond, RegRef};
 
 const ISA: Isa = Isa::Arm32;
 
@@ -326,8 +326,10 @@ fn doubles_past_the_registers_are_read_whole() {
             doubles_follow: doubles,
             registers_left: false,
             undecided: false,
-            further_on_stack: false,
+            may_go_on: false,
             formatted: false,
+            last_left: false,
+            aligns: false,
         };
         let passed = super::passed(&code, &setup, entry, call, Some(&shown));
         let widths = passed.places.iter().map(|(_, width)| *width);
@@ -337,4 +339,29 @@ fn doubles_past_the_registers_are_read_whole() {
     let stored = [(0, 4), (4, 4), (8, 8)];
     assert_eq!(widths(&stored, true), [8, 8]);
     assert_eq!(widths(&stored, false), [4, 4, 8]);
+
+    // Where the stack pointer is unknown, or some way to the call stores a word, one may follow.
+    let more = |setup: Setup, state: &State| super::passed(&code, &setup, state, call, None).more;
+    assert!(!more(Setup::default(), entry));
+    let on_some_way = [Address::stack(first)].into_iter().collect();
+    let some = Setup {
+        on_some_way,
+        ..Setup::default()
+    };
+    assert!(more(some, entry));
+    let sp = vlk_arch::arch::stack_pointer(Isa::PowerPc);
+    let lower = Expr::bin(BinOp::Sub, Expr::reg(sp, 64), Expr::number(16));
+    let start = |start: u64, stmts: Vec<Stmt>| Block { start, stmts };
+    let blocks = vec![
+        start(
+            0,
+            vec![Stmt::brif(Cond::Eq, Expr::reg(3, 64), Expr::number(0), 8)],
+        ),
+        start(4, vec![set(sp, lower)]),
+        start(8, vec![Stmt::trap()]),
+    ];
+    let joined = FunctionIr::new(ir.isa, ir.declaration.convention, blocks);
+    let frame = Frame::of(&joined);
+    let unknown = frame.entry(2).expect("a block both ways lead to");
+    assert!(more(Setup::default(), unknown));
 }

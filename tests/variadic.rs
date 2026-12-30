@@ -1085,6 +1085,121 @@ struct words handed(int count, ...) {
     }
 }
 
+/// Registers that a function saves for a list of its own hold nothing it could pass on in place.
+#[test]
+fn a_list_of_the_caller_adds_no_argument_to_a_call() {
+    let source = "__attribute__((noinline)) int sum(int count, ...) {
+    __builtin_va_list args;
+    __builtin_va_start(args, count);
+    int total = 0;
+    while (count--) total += __builtin_va_arg(args, int);
+    __builtin_va_end(args);
+    return total;
+}
+int relay(int at, ...) {
+    __builtin_va_list args;
+    __builtin_va_start(args, at);
+    int one = at == 1 ? __builtin_va_arg(args, int) : 0;
+    __builtin_va_end(args);
+    return sum(1, one) + 1;
+}
+int given(int first, int second, int third) { return sum(first, second) + third; }
+";
+    for target in ["x86_64-linux-gnu", "aarch64-linux-gnu"] {
+        let target = format!("--target={target}");
+        let flags = [target.as_str(), "-O2", "-fno-pic"];
+        let Some(mut binary) = common::compiler::object("own-list", &flags, source) else {
+            continue;
+        };
+        for (function, passed, open) in [("relay", 2, false), ("given", 3, true)] {
+            let code = common::printed(&mut binary, function);
+            let call = code.rsplit_once("sum(").expect("the call").1;
+            let (arguments, _) = call.split_once(')').expect("the end of the call");
+            assert_eq!(arguments.split(", ").count(), passed, "{target}: {code}");
+            let noted = code.contains("/* unknown call arguments */");
+            assert_eq!(noted, open, "{target}: {code}");
+        }
+    }
+}
+
+/// Two registers or two words of the stack pass one value of 64 bits, and the register left out
+/// before them none. Where that may hold a value as well, the call says so.
+#[test]
+fn calls_of_a_variadic_function_pass_and_return_values_of_two_words() {
+    let source = "void outside(void);
+int state;
+__attribute__((noinline)) void other(void) { outside(); state = 1; }
+__attribute__((noinline)) long long sum(int count, ...) {
+    __builtin_va_list args;
+    __builtin_va_start(args, count);
+    long long total = 0;
+    while (count--) total += __builtin_va_arg(args, long long);
+    __builtin_va_end(args);
+    return total;
+}
+long long loaded(long long *from) { other(); return sum(1, *from); }
+long long last(int *from, long long *wide) { other(); return sum(from[0], from[1], from[2], *wide); }
+void kept(long long *to) { other(); *to = sum(1, to[1]) + 1; }
+long long given(long long value) { return sum(1, value); }
+long long behind(int count, long long value) { return sum(count, count, value); }
+int outside_sum(int count, ...);
+int handed(long long *from) { other(); return outside_sum(1, *from); }
+int stored(int *from, long long *wide) {
+    other();
+    return outside_sum(from[0], from[1], from[2], *wide);
+}
+";
+    for target in [
+        "armv7-unknown-linux-gnueabihf",
+        "mipsel-unknown-linux-gnu",
+        "powerpc-unknown-linux-gnu",
+        "riscv32-unknown-linux-gnu",
+        "i686-unknown-linux-gnu",
+    ] {
+        let flag = format!("--target={target}");
+        let flags = [flag.as_str(), "-O2", "-g", "-fno-pic"];
+        let Some(mut binary) = common::compiler::object("two-words", &flags, source) else {
+            continue;
+        };
+        let stacked = target.starts_with("i686");
+        for (function, arguments) in [
+            ("loaded", 2),
+            ("last", 4),
+            ("kept", 2),
+            ("given", 2),
+            ("handed", 2),
+            ("stored", 4),
+        ] {
+            let address = binary.find(function).expect("the compiled function").addr;
+            let code = binary.decompile(address, None).expect("pseudo-C");
+            assert!(
+                !code.contains("also returned by the call"),
+                "{target}: {code}"
+            );
+            let open = code.contains("/* unknown call arguments */");
+            let outside = matches!(function, "handed" | "stored");
+            // Only a variadic function aligns two words for RISC-V, and this one may not be. The
+            // calls set different registers, which for PowerPC leaves open what each passes.
+            let either =
+                outside && (target.starts_with("riscv32") || target.starts_with("powerpc"));
+            let expected = (function == "given" || either) && !stacked;
+            assert_eq!(open, expected, "{target}: {code}");
+            if open || stacked {
+                continue;
+            }
+            assert!(!code.contains("undefined"), "{target}: {code}");
+            let call = code.rsplit_once("sum(").expect("the call").1;
+            let (passed, _) = call.split_once(';').expect("the end of the call");
+            assert_eq!(passed.split(", ").count(), arguments, "{target}: {code}");
+        }
+        let behind = binary.find("behind").expect("the compiled function").addr;
+        let code = binary.decompile(behind, None).expect("pseudo-C");
+        let call = code.rsplit_once("sum(").expect("the call").1;
+        let open = code.contains("/* unknown call arguments */");
+        assert!(open || call.contains("value"), "{target}: {code}");
+    }
+}
+
 /// A function that gives its list to one nothing declares passes no saved register with it.
 /// It gives the address where it goes on with the list.
 #[test]

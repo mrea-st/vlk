@@ -288,13 +288,19 @@ pub(crate) fn doubles_in_registers(
 pub(super) fn call(program: &Program, caller: u64, target: Option<u64>, stmt: &mut Stmt) -> bool {
     let image = program.image();
     let Some(target) = target else { return false };
-    if image
-        .platform_abi()
-        .is_ok_and(|abi| abi.convention.splits_wide_arguments())
-        && let Some(types) = function_types(program, target)
-        && crate::conventions::declared::has_aggregate(&types)
+    if let Some(types) = function_types(program, target)
+        && (types.variadic || crate::conventions::declared::has_aggregate(&types))
     {
-        return composite_call(image, target, &types, stmt);
+        if image
+            .platform_abi()
+            .is_ok_and(|abi| abi.convention.splits_wide_arguments())
+        {
+            return composite_call(image, target, &types, stmt);
+        }
+        if types.variadic && types.ret.as_ref().is_some_and(wide) {
+            logical_result(stmt, 64);
+            return true;
+        }
     }
     let own = crate::analysis::import_arguments::declared_by_call(program, stmt);
     let inferred = types(program, target).map(|(params, ret)| (params, Some(ret)));

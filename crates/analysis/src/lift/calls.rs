@@ -8,7 +8,7 @@ use vlk_arch::arch::x86::X87_RESULT;
 use vlk_base::target::{Format, Isa};
 use vlk_ir::ir::{BinOp, Call, CallOutput, Expr, RegRef, Stmt, StmtKind, Table, Via};
 use vlk_loader::loader::{Image, pe::Guard};
-use vlk_program::program::{Arguments, Source, Summary};
+use vlk_program::program::{Arguments, Returned, Source, Summary};
 use vlk_types::types::abi::{LayoutKind, TypeLayout};
 use vlk_types::types::{
     Abi, AbiLocation, CType, CallKind, Convention, Passing, Precision, RegisterClass, Registers,
@@ -550,7 +550,7 @@ pub(super) fn count_formats(
     {
         return;
     }
-    let holds = Held::before_calls(program, summaries, convention, blocks);
+    let holds = Held::before_calls(program, summaries, convention, blocks, extra_targets);
     // Only a format, the slot a call goes through and further arguments ask for constants.
     let asks: Vec<bool> = blocks
         .iter()
@@ -614,7 +614,7 @@ pub(super) fn count_formats(
                 calls.push(((index, position), call));
             }
             if let Some(held) = &mut held {
-                held.pass(stmt, counts);
+                held.pass(stmt, counts, program, summaries);
             }
             note_loaded(&mut loaded, stmt, |_, expr| {
                 super::constants::value(&known, expr, image, rules).map(|(value, _)| value)
@@ -1041,6 +1041,8 @@ struct Held {
     singles: Registers,
     /// The low byte of the register [`counts_floats_in`] names.
     count: Option<u8>,
+    /// What a call left changed, with no result there.
+    lost: Registers,
 }
 
 /// Where a call of a variadic function tells how many floating-point registers it
@@ -1095,6 +1097,27 @@ pub(crate) fn first_part(addr: &Expr) -> Option<RegisterIndex> {
     }
 }
 
+/// The registers that may hold a result of `call`.
+fn results_of(image: &Image, summaries: Summaries<'_>, call: &Call) -> Registers {
+    let returned = call.target.map(|target| {
+        vlk_loader::loader::dwarf::function_types(image, target)
+            .and_then(|types| {
+                types
+                    .ret
+                    .as_ref()
+                    .map(crate::conventions::declared::of_type)
+            })
+            .unwrap_or_else(|| summaries(target).returned)
+    });
+    let count = match returned.unwrap_or_default() {
+        Returned::Never | Returned::Nothing => 0,
+        Returned::Pointer | Returned::Integer(..=4) => 1,
+        Returned::Integer(_) | Returned::Unknown => call.outputs.len(),
+    };
+    let results = call.outputs.iter().take(count);
+    results.map(|output| output.register).collect()
+}
+
 /// What the blocks start with.
 struct Holds {
     entries: Vec<Held>,
@@ -1103,9 +1126,34 @@ struct Holds {
 }
 
 impl Held {
-    fn pass(&mut self, stmt: &Stmt, counts: Option<RegisterIndex>) {
-        if matches!(stmt.call(), Some(Call { kind, .. }) if *kind != CallKind::Syscall) {
-            *self = Self::default();
+    /// What it and `other` hold alike.
+    fn join(self, other: Self) -> Self {
+        Self {
+            written: self.written.intersection(other.written),
+            set: self.set.intersection(other.set),
+            constant: self.constant.intersection(other.constant),
+            entered: self.entered.intersection(other.entered),
+            own: Registers::default(),
+            singles: Registers::default(),
+            count: self.count.filter(|count| other.count == Some(*count)),
+            lost: self.lost.intersection(other.lost),
+        }
+    }
+
+    fn pass(
+        &mut self,
+        stmt: &Stmt,
+        counts: Option<RegisterIndex>,
+        program: &vlk_program::program::Program,
+        summaries: Summaries<'_>,
+    ) {
+        if let Some(call) = stmt.call().filter(|call| call.kind != CallKind::Syscall) {
+            let changed = call.convention.clobbered_by(call.clobbers);
+            let results = results_of(program.image(), summaries, call);
+            *self = Self {
+                lost: self.lost.union(changed).difference(results),
+                ..Self::default()
+            };
             return;
         }
         let mut read = rustc_hash::FxHashSet::default();
@@ -1134,6 +1182,7 @@ impl Held {
             self.constant.remove(register);
             self.entered.remove(register);
             self.own.remove(register);
+            self.lost.remove(register);
             if Some(register) == counts {
                 self.count = counted;
             }
@@ -1154,6 +1203,7 @@ impl Held {
         summaries: Summaries<'_>,
         convention: Convention,
         blocks: &[vlk_ir::ir::Block],
+        extra_targets: &rustc_hash::FxHashSet<u64>,
     ) -> Option<Holds> {
         let image = program.image();
         let settles = |stmt: &Stmt| {
@@ -1165,17 +1215,19 @@ impl Held {
             .map(|block| block.stmts.iter().any(settles))
             .collect();
         settles.contains(&true).then(|| Holds {
-            entries: Self::at_entries(program, summaries, convention, blocks),
+            entries: Self::at_entries(program, summaries, convention, blocks, extra_targets),
             settles,
         })
     }
 
-    /// What each block starts with. A block no path reaches holds nothing.
+    /// What each block starts with. A block no path reaches holds nothing. The jumps to those
+    /// at `extra_targets` that are no landing pads do not show where they lead.
     fn at_entries(
         program: &vlk_program::program::Program,
         summaries: Summaries<'_>,
         convention: Convention,
         blocks: &[vlk_ir::ir::Block],
+        extra_targets: &rustc_hash::FxHashSet<u64>,
     ) -> Vec<Self> {
         use vlk_ir::ir::cfg;
         let counts = counts_floats_in(convention);
@@ -1189,29 +1241,43 @@ impl Held {
             ..Self::default()
         };
         let mut analysis = cfg::analysis(
-            |held: &mut Self, _, stmt| held.pass(stmt, counts),
-            |known, other| {
-                let joined = Self {
-                    written: known.written.intersection(other.written),
-                    set: known.set.intersection(other.set),
-                    constant: known.constant.intersection(other.constant),
-                    entered: known.entered.intersection(other.entered),
-                    own: Registers::default(),
-                    singles: Registers::default(),
-                    count: known.count.filter(|count| other.count == Some(*count)),
-                };
-                cfg::replace(known, joined)
-            },
+            |held: &mut Self, _, stmt| held.pass(stmt, counts, program, summaries),
+            |known, other| cfg::replace(known, known.join(*other)),
         );
-        let mut entries: Vec<Self> = cfg::forward(
-            &mut analysis,
-            blocks,
-            &cfg::Cfg::normal(blocks),
-            [(0, entered)],
-        )
-        .into_iter()
-        .map(Option::unwrap_or_default)
-        .collect();
+        let pads = &program.image().landing_pads;
+        let graph = cfg::Cfg::normal(blocks);
+        let mut entries = cfg::forward(&mut analysis, blocks, &graph, [(0, entered)]);
+        let is_case = |block: &vlk_ir::ir::Block| {
+            extra_targets.contains(&block.start) && !pads.contains_key(&block.start)
+        };
+        let cases: Vec<usize> = (0..blocks.len())
+            .filter(|index| is_case(&blocks[*index]))
+            .collect();
+        let mut jumped = None;
+        while !cases.is_empty() {
+            let left = (blocks.iter().zip(&entries))
+                .filter(|(block, _)| {
+                    matches!(block.stmts.last(), Some(stmt) if matches!(stmt.kind, StmtKind::BrIndirect { .. }))
+                })
+                .filter_map(|(block, held)| {
+                    let mut held = (*held)?;
+                    for stmt in &block.stmts {
+                        held.pass(stmt, counts, program, summaries);
+                    }
+                    Some(held)
+                })
+                .reduce(Self::join);
+            if left == jumped {
+                break;
+            }
+            jumped = left;
+            let starts = cases.iter().filter_map(|case| Some((*case, left?)));
+            let starts = starts.chain([(0, entered)]);
+            entries = cfg::forward(&mut analysis, blocks, &graph, starts);
+        }
+        let mut entries: Vec<Self> = (entries.into_iter())
+            .map(Option::unwrap_or_default)
+            .collect();
         let own = own_arguments(program, summaries, convention, blocks, &entries);
         let singles = crate::lift::convention::declared_singles(program, blocks[0].start);
         for held in &mut entries {
@@ -1239,7 +1305,8 @@ pub(crate) fn count_further_arguments(
     convention: Convention,
     blocks: &mut [vlk_ir::ir::Block],
 ) {
-    if let Some(holds) = Held::before_calls(program, summaries, convention, blocks) {
+    let holds = Held::before_calls(program, summaries, convention, blocks, &Default::default());
+    if let Some(holds) = holds {
         let handed = Handed::new(program, blocks);
         let counts = counts_floats_in(convention);
         let mut calls = Vec::new();
@@ -1274,7 +1341,7 @@ fn settle_arguments(
                 });
                 calls.push(((index, position), call));
             }
-            held.pass(stmt, counts);
+            held.pass(stmt, counts, handed.program, summaries);
             stored.pass(stmt, |expr| match expr {
                 Expr::Const(value, _) => Some(*value),
                 Expr::Reg { index, .. } => constants.get(index).copied(),
@@ -1377,7 +1444,9 @@ fn drop_unset(summaries: Summaries<'_>, call: &mut Stmt, held: &Held, handed: &H
 }
 
 /// The argument registers of the function's own parameters: up to the last
-/// one its declaration names or its code uses as it was entered with.
+/// one its declaration names or its code uses as it was entered with. Storing
+/// the last of them all is no use alone: that saves the arguments of a list, or
+/// only aligns the stack.
 fn own_arguments(
     program: &vlk_program::program::Program,
     summaries: Summaries<'_>,
@@ -1389,6 +1458,7 @@ fn own_arguments(
     let mut own = program
         .declared_registers(blocks[0].start)
         .unwrap_or_default();
+    let mut stored = Registers::default();
     for (block, held) in blocks.iter().zip(entries) {
         let mut held = *held;
         for stmt in &block.stmts {
@@ -1402,16 +1472,37 @@ fn own_arguments(
                 });
             }
             let mut read = read.intersection(held.entered);
+            if let StmtKind::Store {
+                value: Expr::Reg { index, .. },
+                addr,
+                ..
+            } = &stmt.kind
+                && read.contains(*index)
+                && !vlk_ir::ir::visit::reads_register(addr, *index)
+            {
+                stored.insert(*index);
+                read.remove(*index);
+            }
             if !read.is_empty() {
                 for argument in unread_arguments(image, summaries, stmt) {
                     read.remove(argument.register);
                 }
                 own = own.union(read);
             }
-            held.pass(stmt, None);
+            held.pass(stmt, None, program, summaries);
         }
     }
     let registers = convention.arguments();
+    let stored = stored.difference(own);
+    own = own.union(match registers.last() {
+        Some(last) if stored.contains(*last) => {
+            let parameters = program.register_parameters(blocks[0].start, blocks);
+            let known = parameters.iter().filter(|(_, parameter)| **parameter);
+            let known: Registers = known.map(|(register, _)| *register).collect();
+            stored.intersection(known)
+        }
+        _ => stored,
+    });
     let count = registers
         .iter()
         .rposition(|register| own.contains(*register))
@@ -1496,8 +1587,8 @@ pub(crate) fn places_taken(
 /// A register is set for the call where it is written after the call before
 /// and nothing else reads that value. One before it that is not set is passed
 /// too: it holds a parameter of the caller already, or is left out before a
-/// value of two registers. A caller that sets none of the further ones may
-/// pass on its own parameters, as [`Handed`] tells.
+/// value of two registers, as [`FurtherWords`] tells. A caller that sets none of
+/// the further ones may pass on its own parameters, as [`Handed`] tells.
 fn count_further(
     summaries: Summaries<'_>,
     call: &mut Stmt,
@@ -1662,13 +1753,21 @@ fn count_further(
             return;
         }
     }
+    let aligned = convention.splits_wide_arguments() && !convention.apcs(image.float_abi);
+    let words = FurtherWords::of(registers, named, held, aligned);
+    let further = registers.get(named..words.end).unwrap_or_default();
+    let set = last_set(further);
+    // Nothing tells whether a parameter still in the next register is passed on.
+    let in_place = |register: &RegisterIndex| {
+        held.entered.contains(*register) && handed.parameter(*register, held) == Some(true)
+    };
+    *undecided |= words.open || set != 0 && further.get(set).is_some_and(in_place);
     let mut hand_on = |registers: &[RegisterIndex], all: bool| {
         let (count, certain) = handed.count(registers, held, all);
         *undecided |= !certain;
         count
     };
-    let further = registers.get(named..).unwrap_or_default();
-    let count = match last_set(further) {
+    let count = match set {
         0 => {
             let last_named = registers.get(named - 1);
             let untouched = last_named.is_some_and(|last| held.entered.contains(*last));
@@ -1677,7 +1776,9 @@ fn count_further(
         set => set,
     };
     let stacked = named.saturating_sub(registers.len());
-    *args = arguments(*kind, *convention, image.isa, Some(named + count), stacked);
+    let high_first = crate::conventions::words::high_first(image);
+    *args = arguments(*kind, *convention, image.isa, Some(named + count), stacked)
+        .map(|args| words.join(args, high_first));
     if convention.counts_floats_apart() {
         let first = named.min(registers.len());
         let listed = args.as_ref().map_or(0, Vec::len);
@@ -1699,6 +1800,67 @@ fn count_further(
     }
     if let Some(args) = args {
         args.extend(address);
+    }
+}
+
+/// The registers past the first `named` where a call lists further arguments.
+struct FurtherWords {
+    /// Where they end: every path to a call sets what it passes, so that nothing comes after a
+    /// register another call left changed.
+    end: usize,
+    /// Those left out before a value of two registers, which starts at an even one: a bit each.
+    skipped: u16,
+    /// Whether one that is not set for the call alone may be left out so as well, or be passed
+    /// as the last.
+    open: bool,
+}
+
+impl FurtherWords {
+    fn of(registers: &[RegisterIndex], named: usize, held: &Held, aligned: bool) -> Self {
+        let mut words = Self {
+            end: named,
+            skipped: 0,
+            open: false,
+        };
+        while let Some(register) = registers.get(words.end) {
+            let pair = registers.get(words.end + 1..words.end + 3);
+            let before_pair = aligned
+                && !words.end.is_multiple_of(2)
+                && pair.is_some_and(|pair| pair.iter().all(|word| held.set.contains(*word)));
+            if !held.lost.contains(*register) {
+                words.open |= before_pair && !held.set.contains(*register);
+                words.end += 1;
+            } else if before_pair {
+                words.skipped |= 1 << words.end;
+                words.end += 3;
+            } else {
+                let is = |set: Registers| move |word: &RegisterIndex| set.contains(*word);
+                let cut = registers[words.end..].iter().any(is(held.set));
+                let last = registers[named..words.end].last();
+                words.open |= cut && last.is_some_and(is(held.written.difference(held.set)));
+                break;
+            }
+        }
+        words
+    }
+
+    /// Joins the registers of `args` that hold one value, and drops those left out before it.
+    fn join(&self, args: Vec<Expr>, high_first: bool) -> Vec<Expr> {
+        let mut words = args.into_iter().enumerate();
+        let mut joined = Vec::new();
+        while let Some((word, value)) = words.next() {
+            if self.skipped >> word & 1 == 0 {
+                joined.push(value);
+            } else if let (Some((_, first)), Some((_, second))) = (words.next(), words.next()) {
+                let [low, high] = if high_first {
+                    [second, first]
+                } else {
+                    [first, second]
+                };
+                joined.push(crate::conventions::words::join(low, high));
+            }
+        }
+        joined
     }
 }
 

@@ -1517,19 +1517,28 @@ fn a_double_returned_in_two_registers_is_copied_to_two() {
     }
 }
 
-/// What a call leaves in the register before an aligned double contradicts no other call.
+/// What a call leaves on every path in the register before an aligned value of two words
+/// contradicts no other call.
 #[test]
-fn a_changed_register_before_a_double_is_no_contradiction() {
+fn a_changed_register_before_two_words_is_no_contradiction() {
     use Register::{Entered, Given, Lost, Set};
-    let mut call = site([Set, Lost, Set, Set], [Entered; 3]);
     let count = |site: &Site| super::count([site.integers.as_slice()].into_iter());
-    call.doubles.pass_over(&mut call.integers);
+    let mut call = site([Set, Lost, Set, Set], [Entered; 3]);
+    // Another path sets it.
+    call.doubles.pass_over(&mut call.integers, 0b10);
     assert_eq!((call.integers[1], count(&call)), (Lost, None));
-    call.doubles.moved = 0b100;
-    call.doubles.pass_over(&mut call.integers);
-    assert_eq!((call.integers[1], count(&call)), (Given, Some(4)));
-    let (paired, open) = super::pairs::paired(&call, Convention::Aapcs32, true);
-    assert_eq!((paired.skipped, paired.doubles, open), (0b10, 0b100, 0));
+    for (moved, integers, doubles) in [(0b100, 0, 0b100), (0, 0b100, 0)] {
+        let mut call = site([Set, Lost, Set, Set], [Entered; 3]);
+        call.doubles.moved = moved;
+        call.doubles.pass_over(&mut call.integers, 0);
+        assert_eq!((call.integers[1], count(&call)), (Given, Some(4)));
+        let (paired, open) = super::pairs::paired(&call, Convention::Aapcs32, true);
+        assert_eq!((paired.skipped, open), (0b10, 0));
+        assert_eq!((paired.integers, paired.doubles), (integers, doubles));
+    }
+    let mut odd = site([Set, Set, Lost, Set], [Entered; 3]);
+    odd.doubles.pass_over(&mut odd.integers, 0);
+    assert_eq!((odd.integers[2], count(&odd)), (Lost, None));
 }
 
 #[test]

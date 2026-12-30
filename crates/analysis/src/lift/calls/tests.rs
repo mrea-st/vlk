@@ -719,12 +719,13 @@ fn a_call_with_further_arguments_passes_what_its_caller_sets_or_was_entered_with
         )
     };
     let other = || bare(CallKind::Invoke, &program, Some(0x3000));
-    let count = |blocks: Vec<Vec<Stmt>>| {
+    let start = |index: usize| START + 0x10 * index as u64;
+    let count_with = |blocks: Vec<Vec<Stmt>>, cases: &[usize]| {
         let mut blocks: Vec<_> = blocks
             .into_iter()
             .enumerate()
             .map(|(index, stmts)| vlk_ir::ir::Block {
-                start: START + 0x10 * index as u64,
+                start: start(index),
                 stmts,
             })
             .collect();
@@ -740,7 +741,7 @@ fn a_call_with_further_arguments_passes_what_its_caller_sets_or_was_entered_with
             &summaries,
             Convention::SysV,
             &Rules::default(),
-            &Default::default(),
+            &cases.iter().map(|case| start(*case)).collect(),
             &mut blocks,
         );
         blocks
@@ -760,6 +761,7 @@ fn a_call_with_further_arguments_passes_what_its_caller_sets_or_was_entered_with
                 _ => None,
             })
     };
+    let count = |blocks| count_with(blocks, &[]);
     // f(a0, a1, 1): no more than it sets, here or on every path before.
     assert_eq!(count(vec![vec![set(2), further()]]), Some((3, false)));
     assert_eq!(count(vec![vec![set(2)], vec![further()]]), Some((3, false)));
@@ -781,6 +783,50 @@ fn a_call_with_further_arguments_passes_what_its_caller_sets_or_was_entered_with
         count(vec![vec![other()], vec![further()]]),
         Some((2, false))
     );
+    // The cases of a jump table start with what the jump leaves.
+    let to = |kind| Stmt { at: None, kind };
+    let jump = || {
+        let target = Expr::reg(vlk_arch::arch::RETURN, 64);
+        to(StmtKind::BrIndirect { target })
+    };
+    let end = || to(StmtKind::Br { target: start(3) });
+    let cases = |before: Vec<Stmt>, first: Vec<Stmt>, second: Vec<Stmt>| {
+        let first = first.into_iter().chain([end()]).collect();
+        let before = before.into_iter().chain([jump()]).collect();
+        count_with(vec![before, first, second, vec![further()]], &[1, 2])
+    };
+    assert_eq!(cases(vec![], vec![set(2)], vec![set(2)]), Some((3, false)));
+    assert_eq!(cases(vec![set(2)], vec![], vec![]), Some((3, false)));
+    assert_eq!(cases(vec![], vec![], vec![]), Some((6, true)));
+    assert_eq!(cases(vec![other()], vec![set(2)], vec![]), Some((2, false)));
+}
+
+#[test]
+fn the_further_arguments_end_before_what_a_call_left_or_skip_it_for_a_pair() {
+    let registers = Convention::Aapcs32.arguments();
+    let words = |set: &[usize], written: &[usize], lost: &[usize], aligned: bool| {
+        let of = |positions: &[usize]| positions.iter().map(|at| registers[*at]).collect();
+        let held = super::Held {
+            set: of(set),
+            written: of(written),
+            lost: of(lost),
+            ..Default::default()
+        };
+        let words = super::FurtherWords::of(registers, 1, &held, aligned);
+        (words.end, words.skipped, words.open)
+    };
+    // f(1, x) with x in r2 and r3.
+    assert_eq!(words(&[2, 3], &[2, 3], &[1], true), (4, 0b10, false));
+    // Nothing is passed behind r1 where values are not aligned or r3 is not set.
+    assert_eq!(words(&[2, 3], &[2, 3], &[1], false), (1, 0, false));
+    assert_eq!(words(&[2], &[2], &[1, 3], true), (1, 0, false));
+    assert_eq!(words(&[1, 3], &[1, 3], &[2], true), (2, 0, false));
+    // r1 may be an argument, or be left out.
+    assert_eq!(words(&[2, 3], &[2, 3], &[], true), (4, 0, true));
+    assert_eq!(words(&[2, 3], &[1, 2, 3], &[], true), (4, 0, true));
+    assert_eq!(words(&[1, 2, 3], &[1, 2, 3], &[], true), (4, 0, false));
+    // r1 is read for something else as well, and r3 belongs to no argument.
+    assert_eq!(words(&[3], &[1, 3], &[2], true), (2, 0, true));
 }
 
 #[test]

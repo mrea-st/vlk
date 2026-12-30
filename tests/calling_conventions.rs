@@ -496,17 +496,12 @@ const IMPORT_GAPS: &[(&str, &str)] = &[
     ("between i386-linux-gnu", TWO_WORDS),
     ("constants i386-linux-gnu", TWO_WORDS),
     ("handed i386-linux-gnu", TWO_WORDS),
-    ("between mips-linux-gnu", THIRD_DOUBLE),
-    ("between mipsel-linux-gnu", THIRD_DOUBLE),
     ("beside mips-linux-gnu", SPLIT_DOUBLE),
     ("beside mipsel-linux-gnu", SPLIT_DOUBLE),
-    ("constants mips-linux-gnu", SPLIT_DOUBLE),
-    ("constants mipsel-linux-gnu", SPLIT_DOUBLE),
     ("kept mips-linux-gnu", SPLIT_DOUBLE),
     ("kept mipsel-linux-gnu", SPLIT_DOUBLE),
 ];
 const TWO_WORDS: &str = "a constant double is stored as two words, passed as two arguments";
-const THIRD_DOUBLE: &str = "the third double, on the stack under o32, is left out without a note";
 const SPLIT_DOUBLE: &str =
     "a double after an integer goes in two general registers under o32, printed as two arguments";
 
@@ -1732,13 +1727,14 @@ fn a_register_arm_code_hands_on_is_its_parameter() {
     assert_eq!(arguments.len(), 2, "{code}");
 }
 
-/// An argument on the stack comes after those in all the registers, one of which may only
-/// align another.
+/// An argument on the stack comes after those in all the registers. The last of them only
+/// aligns the double after it in `handed`, which a comment leaves open: the code is the same
+/// where a fourth word is passed in it.
 #[test]
 fn an_argument_on_the_stack_follows_every_register() {
     let target = "armv7-linux-gnueabi";
     let (arguments, noted, code) = arguments_of(target, &[], PASSED_ON, "handed", "three");
-    assert!(!noted, "{code}");
+    assert!(noted, "{code}");
     // Some compilers store the constant as two words and leave one of them in the register.
     let words = [
         "(uint32_t)a0",

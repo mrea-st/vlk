@@ -59,10 +59,15 @@ struct Shown {
     registers_left: bool,
     /// Whether registers may hold more than the call names.
     undecided: bool,
-    /// Whether the callee is variadic and finds every further argument on the stack.
-    further_on_stack: bool,
+    /// Whether the callee is or may be variadic, so that a further argument may come after these.
+    may_go_on: bool,
     /// Whether a format told the arguments.
     formatted: bool,
+    /// Whether only the last register is not named: it is left out where a value of two words
+    /// follows on the stack.
+    last_left: bool,
+    /// Whether the last register may be left out so, whether or not the call names it.
+    aligns: bool,
 }
 
 /// The arguments a call passes on the stack past its registers.
@@ -73,8 +78,27 @@ pub(super) struct Passed {
     /// Whether all of them are known to be arguments: the last may be a
     /// variable of the caller.
     pub(super) certain: bool,
-    /// Whether some way to the call stores another one, which the others do not.
+    /// Whether another one may follow: some way to the call stores one, which the others do not,
+    /// or nothing tells where the stack pointer is.
     pub(super) more: bool,
+    /// Whether the last argument register holds only what the call before left there.
+    last_unset: bool,
+    /// Whether it is written for nothing but the call.
+    last_set: bool,
+}
+
+impl Passed {
+    /// Whether the first two words may be one value.
+    fn starts_with_pair(&self) -> bool {
+        matches!(self.places[..], [(0, 8), ..] | [(0, 4), (4, 4), ..])
+    }
+
+    /// Makes one value of the first two words.
+    fn pair_first(&mut self) {
+        if let [(0, 4), (4, 4), ..] = self.places[..] {
+            self.places.splice(..2, [(0, 8)]);
+        }
+    }
 }
 
 /// What calls pass on the stack, by their address and the start of their block: copies of a
@@ -247,21 +271,32 @@ fn shown(program: &Program, stmt: &Stmt, stores_extended: bool) -> Option<Shown>
     let import = callee.filter(|callee| !further && import_arguments::undeclared(image, *callee));
     let undeclared = import.is_some();
     let paired = import_arguments::paired_of(program, stmt).unwrap_or_default();
+    // Of a variadic function the last tells: one before it may be left out to align a value.
+    let tells = |at: usize| !further || at + 1 == registers.len();
     let taken: Vec<RegisterIndex> = (registers.iter().enumerate())
-        .filter(|(at, _)| !paired.skips(*at))
+        .filter(|(at, _)| !paired.skips(*at) && tells(*at))
         .map(|(_, register)| *register)
         .collect();
+    let aligns = (further || undeclared)
+        && convention.splits_wide_arguments()
+        && pairs_aligned(*convention)
+        && registers.len().is_multiple_of(2);
     let integers = full(args, &taken)
         || import_arguments::floats_fill_places(program, stmt, import)
         || pointer && convention.counts_floats_with_integers() && args.len() >= registers.len();
+    let last_left = aligns
+        && !integers
+        && (registers.len().checked_sub(2)).is_some_and(|last| full(args, &registers[last..=last]));
     let doubles = convention.counts_floats_apart() && full(args, floats);
     let stacked = convention.further_on_stack();
     // One nothing declares may be variadic.
     let may_take_further = !further && stacked && !registers.is_empty() && (undeclared || pointer);
     let more = if further {
-        integers || doubles || stacked
+        integers || doubles || stacked || last_left
     } else {
-        (integers || doubles || stores_extended) && !registers.is_empty() && (undeclared || pointer)
+        (integers || doubles || last_left || stores_extended)
+            && !registers.is_empty()
+            && (undeclared || pointer)
             || may_take_further
     };
     if !more {
@@ -301,9 +336,11 @@ fn shown(program: &Program, stmt: &Stmt, stores_extended: bool) -> Option<Shown>
             && !integers
             && import_arguments::may_pass_more(program, stmt).is_some(),
         doubles_follow: doubles && !integers && !(further && stacked),
-        registers_left: !further && !may_take_further && !integers && !doubles,
-        further_on_stack: (further || may_take_further) && stacked,
+        registers_left: !further && !may_take_further && !integers && !doubles && !last_left,
+        may_go_on: further || may_take_further,
         formatted: *formatted,
+        last_left,
+        aligns,
     })
 }
 
@@ -607,7 +644,7 @@ pub(super) fn decide(ir: &mut FunctionIr, program: Option<&Program>) -> PassedAt
     };
     let found = stored(&code, program, &shown_calls);
     let mut left = PassedAt::default();
-    for (place, passed) in found {
+    for (place, mut passed) in found {
         let start = ir.code.blocks[place.block].start;
         let stmt = &mut ir.code.blocks[place.block].stmts[place.position];
         let (Some(at), StmtKind::Call(call)) = (stmt.at, &mut stmt.kind) else {
@@ -631,6 +668,18 @@ pub(super) fn decide(ir: &mut FunctionIr, program: Option<&Program>) -> PassedAt
         }
         let word = i64::from(vlk_arch::arch::pointer_bytes(ir.isa));
         let listed = |(at, _): &&(i64, u8)| *at < shown.listed as i64 * word;
+        let pair = shown.aligns && passed.starts_with_pair();
+        if shown.last_left {
+            if !pair {
+                continue;
+            }
+            passed.pair_first();
+        }
+        let certain = if shown.last_left {
+            passed.last_unset
+        } else {
+            passed.last_set
+        };
         let mut stacked = passed.loads(ir.isa, call);
         stacked.drain(..passed.places.iter().take_while(listed).count());
         if shown.registers_left {
@@ -656,8 +705,17 @@ pub(super) fn decide(ir: &mut FunctionIr, program: Option<&Program>) -> PassedAt
                 .chain(address)
                 .collect(),
         );
-        call.undecided |=
-            !passed.certain || shown.undecided || shown.further_on_stack && passed.more;
+        call.undecided |= !passed.certain
+            || shown.undecided
+            || shown.may_go_on && passed.more
+            || pair && !certain;
+    }
+    // No path is known to lead to the rest.
+    for (place, shown) in shown_calls {
+        let stmt = &mut ir.code.blocks[place.block].stmts[place.position];
+        if let Some(call) = stmt.call_mut() {
+            call.undecided |= shown.may_go_on && !shown.formatted;
+        }
     }
     left
 }
@@ -700,8 +758,10 @@ pub(crate) fn place_stacked(
                     undecided: false,
                     doubles_follow: false,
                     registers_left: false,
-                    further_on_stack: false,
+                    may_go_on: false,
                     formatted: false,
+                    last_left: false,
+                    aligns: false,
                 };
                 least.insert(Place { block, position }, shown);
             }
@@ -865,17 +925,21 @@ fn passed(
     Setup {
         stored,
         on_some_way,
-        ..
+        leftover,
+        set,
     }: &Setup,
     state: &State,
     call: &Call,
     shown: Option<&Shown>,
 ) -> Passed {
     let isa = code.isa;
+    let last = call.convention.arguments().last();
     let none = Passed {
         places: Vec::new(),
         certain: true,
         more: false,
+        last_unset: last.is_some_and(|last| leftover.contains(*last)),
+        last_set: last.is_some_and(|last| set.contains(*last)),
     };
     let (least, doubles) = shown.map_or((0, false), |shown| (shown.words, shown.doubles_follow));
     let sp = state
@@ -979,7 +1043,7 @@ fn passed(
             at = next;
         } else {
             found.certain &= replaced.is_none_or(|replaced| at <= replaced);
-            found.more = merged || place(at).is_some_and(|place| on_some_way.contains(&place));
+            found.more = merged || place(at).is_none_or(|place| on_some_way.contains(&place));
             return found;
         }
         pair = doubles;

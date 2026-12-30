@@ -1793,8 +1793,13 @@ fn all(program: &Program) -> ImportArguments {
             .iter()
             .enumerate()
             .map(|(place, site)| match own.get(place) {
-                Some(own) if count_floats(own) == 0 => pairs::paired(site, convention, aligned),
-                _ => Default::default(),
+                Some(own) if count_floats(own) != 0 => Default::default(),
+                Some(_) => pairs::paired(site, convention, aligned),
+                // What they pass is not told together, and so listed as it is.
+                None => {
+                    let (paired, open) = pairs::paired(site, convention, aligned);
+                    (Paired::default(), open | paired.skipped)
+                }
             })
             .collect();
         let others = (paired.iter()).fold(0, |all, (paired, open)| all | paired.skipped | open);
@@ -1844,7 +1849,10 @@ fn all(program: &Program) -> ImportArguments {
                     None => open(),
                 };
                 let (paired, open) = paired[place];
-                let known = own.map_or(0, |own| own.counted(convention));
+                let known = match own {
+                    Some(own) => own.counted(convention),
+                    None => counts[place].map_or(0, |count| count.known),
+                };
                 let unknown = open != 0
                     || paired == Paired::default() && pairs::may_leave_out(site, known, others);
                 let unknown = unknown || counts[place].is_some_and(|count| count.open);
@@ -3684,8 +3692,8 @@ fn sites_of(
                         shown[word..word + 2].fill(Register::Set);
                     }
                 }
-                if !convention.apcs(image.float_abi) {
-                    doubles.pass_over(&mut shown[..integers.len()]);
+                if convention.splits_wide_arguments() && !convention.apcs(image.float_abi) {
+                    doubles.pass_over(&mut shown[..integers.len()], values.lost_on_some);
                 }
                 if let Some(block) = blocks.get(at.0) {
                     let (words, floats) = shown.split_at_mut(integers.len());

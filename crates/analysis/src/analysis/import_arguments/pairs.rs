@@ -27,11 +27,12 @@ pub(super) struct Doubles {
 }
 
 impl Doubles {
-    /// Tells of a word that a call left changed, where a double starts at the even one after
-    /// it, that it passes nothing: it does not contradict the calls that pass something there.
-    pub(super) fn pass_over(&mut self, words: &mut [Register]) {
+    /// Tells of a word that a call left changed on every path, where a value of two words starts
+    /// at the even one after it, that it passes nothing: it does not contradict the calls that
+    /// pass something there. `on_some` has those left so on one path only.
+    pub(super) fn pass_over(&mut self, words: &mut [Register], on_some: u16) {
         for word in (1..words.len().saturating_sub(2)).step_by(2) {
-            if self.moved >> (word + 1) & 1 != 0
+            if on_some >> word & 1 == 0
                 && words[word..word + 3] == [Register::Lost, Register::Set, Register::Set]
             {
                 words[word] = Register::Given;
@@ -381,16 +382,24 @@ pub(super) fn paired(site: &Site, convention: Convention, aligned: bool) -> (Pai
             && site.integers[word + 1..word + 3] == [Register::Set; 2];
         let double = has(site.doubles.moved | site.doubles.constant, word + 1);
         let returned = has(site.doubles.left, word);
+        // What a call left there on every path passes nothing.
+        let empty = match state {
+            Register::Lost => !has(site.values.lost_on_some, word),
+            Register::Given => true,
+            _ => false,
+        };
         // What the call did not set may be there for another use of the function, unless that
         // is a parameter with none.
-        let left = !matches!(state, Register::Set | Register::Lost)
-            && !returned
-            && site.unused >> word & 1 == 0;
+        let left = state != Register::Set && !empty && !returned && site.unused >> word & 1 == 0;
         open |= u16::from(before_two && left) << word;
         let nothing = returned || matches!(state, Register::Entered | Register::Lost);
         if before_two && double && nothing {
             paired.skipped |= 1 << word;
             paired.doubles |= 1 << (word + 1);
+            word += 3;
+        } else if before_two && empty {
+            paired.skipped |= 1 << word;
+            paired.integers |= 1 << (word + 1);
             word += 3;
         } else if word + 1 < count && has(site.doubles.moved, word) {
             paired.doubles |= 1 << word;
