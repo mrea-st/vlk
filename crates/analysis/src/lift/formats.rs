@@ -294,7 +294,7 @@ mod tests {
     fn set(value: u64) -> Stmt {
         Stmt::assign(
             RegRef::new(Convention::O32.arguments()[0], 64),
-            Expr::number(value),
+            Expr::address(value),
         )
     }
 
@@ -383,11 +383,11 @@ mod tests {
         let up = |by: u64| Expr::bin(BinOp::Add, sp.clone(), Expr::number(by));
         let mut split = blocks(&program, START, START + 5);
         for (block, format) in [(1, START), (2, START + 5)] {
-            split[block].stmts[0] = Stmt::store(up(16), Expr::number(format), 4);
+            split[block].stmts[0] = Stmt::store(up(16), Expr::address(format), 4);
         }
         // One of them stores it before it moves the stack pointer.
         let lower = Expr::bin(BinOp::Sub, sp.clone(), Expr::number(8));
-        split[1].stmts[0] = Stmt::store(up(8), Expr::number(START), 4);
+        split[1].stmts[0] = Stmt::store(up(8), Expr::address(START), 4);
         split[1].stmts.insert(
             1,
             Stmt::assign(

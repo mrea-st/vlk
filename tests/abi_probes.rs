@@ -151,20 +151,12 @@ pub const TARGETS: &[Target] = &[
 
 /// Cases vlk does not get right: the probe, the target, the cases and the
 /// reason. One that comes right fails its test until its line is removed.
-const KNOWN: &[(&str, &[&str], &[&str], &str)] = &[
-    (
-        "unread registers",
-        &["x86_64"],
-        &["call"],
-        "the arguments on the stack are taken for a structure passed by value, whose code is the same",
-    ),
-    (
-        "further",
-        &["i386"],
-        &["many -O2"],
-        "two integers stored at once are passed as one, which only an i386 callee reads as two",
-    ),
-];
+const KNOWN: &[(&str, &[&str], &[&str], &str)] = &[(
+    "unread registers",
+    &["x86_64"],
+    &["call"],
+    "the arguments on the stack are taken for a structure passed by value, whose code is the same",
+)];
 
 /// A case of a probe on a target, and what went wrong in it.
 type Outcome = (&'static str, &'static str, Result<(), String>);

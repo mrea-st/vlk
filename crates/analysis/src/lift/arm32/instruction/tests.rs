@@ -256,6 +256,7 @@ const MISSING: &[Settled] = &[
     a32(0x0ff0_00f0, 0x0160_0070, "SMC"),
     a32(0x0f7f_00f0, 0x014f_00d0, "LDRD from a literal"),
     a32(0x0fe0_0000, 0x0c40_0000, "MCRR of one register twice"),
+    a32(0xfff1_fe20, 0xf100_0000, "CPS"),
     a32(0xfd70_f000, 0xf550_f000, "PLD"),
     a32(0xfd70_f000, 0xf510_f000, "PLDW"),
     a32(0xfd70_f000, 0xf450_f000, "PLI"),
@@ -702,6 +703,18 @@ fn a_special_register_has_a_name_or_the_encoding_is_none() {
         ([0xf3ef, 0x8308], "mrs r3, msp"),
     ] {
         assert_eq!(thumb(&halves, false).unwrap().text(0), text);
+    }
+}
+
+#[test]
+fn arm_code_changes_the_state_of_the_processor() {
+    for (word, text) in [
+        (0xf102_0013, "cps 0x13"),
+        (0xf10e_0093, "cpsid i, 0x13"),
+        (0xf108_0080, "cpsie i"),
+        (0xf101_0200, "setend be"),
+    ] {
+        assert_eq!(arm(word).unwrap().text(0), text);
     }
 }
 

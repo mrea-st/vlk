@@ -350,6 +350,8 @@ impl Values {
 struct Loop {
     load: (usize, usize),
     store: (usize, usize),
+    /// The block that follows once the store succeeded.
+    next: usize,
     width: u8,
     acquire: bool,
     release: bool,
@@ -397,14 +399,21 @@ impl Loop {
             match &stmts[position] {
                 stmt if is_exclusive(stmt) => break position,
                 Stmt {
-                    kind: StmtKind::Brif { cond, lhs, rhs, .. },
+                    kind: StmtKind::Brif { .. },
                     ..
                 } if block == first => {
-                    exit = Some((*cond, values.read(lhs), values.read(rhs)));
+                    let leaves = Branch::ending(blocks, block)?;
+                    exit = Some((
+                        leaves.cond,
+                        values.read(leaves.lhs),
+                        values.read(leaves.rhs),
+                    ));
                     // The code after the branch is reached from it alone.
-                    block += 1;
+                    let own = usize::from(leaves.next != block + 1);
+                    block = leaves.next;
                     from = 0;
-                    if entered.contains_key(&blocks.get(block)?.start) {
+                    let entries = entered.get(&blocks.get(block)?.start);
+                    if entries.copied().unwrap_or_default() != own {
                         return None;
                     }
                 }
@@ -430,11 +439,14 @@ impl Loop {
         let ([target, value], [status]) = (inputs.as_slice(), outputs.as_slice()) else {
             return None;
         };
+        let again = Branch::ending(blocks, block)?;
+        let between = &stmts[position + 1..stmts.len() - 1];
         if stored != width
             || values.read(target)? != *address
             || values.0.contains_key(&loaded.index)
             || count_register(address, loaded.index) != 0
-            || !retries(&stmts[position + 1..], status.index, start.start)
+            || again.target != start.start
+            || !again.on_failure(between, status.index)
         {
             return None;
         }
@@ -446,6 +458,7 @@ impl Loop {
         Some(Self {
             load: (first, at),
             store: (block, position),
+            next: again.next,
             width: *width,
             acquire: *acquire,
             release: *release,
@@ -475,6 +488,7 @@ impl Loop {
             }],
         );
         let (block, at) = self.store;
+        let past = (self.next != block + 1).then(|| Stmt::branch(blocks[self.next].start));
         let stmts = &mut blocks[block].stmts;
         stmts[at] = Stmt::assign(
             RegRef {
@@ -484,6 +498,7 @@ impl Loop {
             Expr::number(0),
         );
         stmts.pop();
+        stmts.extend(past);
         let (block, at) = self.load;
         let stmts = &mut blocks[block].stmts;
         let origin = stmts[at].at;
@@ -512,38 +527,65 @@ fn is_exclusive(stmt: &Stmt) -> bool {
     )
 }
 
-/// Whether the block ends, after `stmts`, by going back to `start` where the status is
-/// not zero.
-fn retries(stmts: &[Stmt], status: RegisterIndex, start: u64) -> bool {
-    let mut values = Values::default();
-    let Some((
-        Stmt {
-            kind:
-                StmtKind::Brif {
-                    cond,
-                    lhs,
-                    rhs,
-                    target,
-                    ..
-                },
+/// The conditional branch a block ends in.
+struct Branch<'a> {
+    cond: Cond,
+    lhs: &'a Expr,
+    rhs: &'a Expr,
+    target: u64,
+    /// The block that follows where it is not taken.
+    next: usize,
+}
+
+impl<'a> Branch<'a> {
+    /// The branch of `blocks[at]`. One past a block that only branches elsewhere is the
+    /// opposite branch to there, as 32-bit ARM code lifts.
+    fn ending(blocks: &'a [Block], at: usize) -> Option<Self> {
+        let StmtKind::Brif {
+            cond,
+            lhs,
+            rhs,
+            target,
             ..
-        },
-        between,
-    )) = stmts.split_last()
-    else {
-        return false;
-    };
-    *target == start
-        && between.iter().all(|stmt| values.follow(stmt).is_some())
-        && values
-            .read(lhs)
-            .zip(values.read(rhs))
-            .is_some_and(|(lhs, rhs)| {
-                let (cond, lhs, rhs) = test(*cond, lhs, rhs);
-                cond == Cond::Ne
-                    && rhs == Expr::number(0)
-                    && matches!(low(&lhs, 1), Expr::Reg { index, .. } if *index == status)
-            })
+        } = &blocks[at].stmts.last()?.kind
+        else {
+            return None;
+        };
+        let (cond, target, next) = match &blocks[at + 1..] {
+            [passed, after, ..] if after.start == *target => match passed.stmts.as_slice() {
+                [
+                    Stmt {
+                        kind: StmtKind::Br { target, .. },
+                        ..
+                    },
+                ] => (cond.invert(), *target, at + 2),
+                _ => (*cond, *target, at + 1),
+            },
+            _ => (*cond, *target, at + 1),
+        };
+        Some(Self {
+            cond,
+            lhs,
+            rhs,
+            target,
+            next,
+        })
+    }
+
+    /// Whether it is taken, after the statements `between`, where the status is not zero.
+    fn on_failure(&self, between: &[Stmt], status: RegisterIndex) -> bool {
+        let mut values = Values::default();
+        between.iter().all(|stmt| values.follow(stmt).is_some())
+            && values
+                .read(self.lhs)
+                .zip(values.read(self.rhs))
+                .is_some_and(|(lhs, rhs)| {
+                    let (cond, lhs, rhs) = test(self.cond, lhs, rhs);
+                    cond == Cond::Ne
+                        && rhs == Expr::number(0)
+                        && matches!(low(&lhs, 1), Expr::Reg { index, .. } if *index == status)
+                })
+    }
 }
 
 /// The comparison that decides a test of its truth value against zero.

@@ -618,7 +618,12 @@ fn a_call_passes_two_words_as_the_value_they_are_the_halves_of() {
     if !vlk_smt::smt::z3_available("product validation") {
         return;
     }
-    let value = || Expr::reg(4, 64);
+    // A register of the machine holds one word.
+    let whole = RegRef {
+        index: vlk_ir::ir::VARIABLE_BASE,
+        width: 64,
+    };
+    let value = || Expr::reg(whole.index, 64);
     let low = || Expr::bin(BinOp::And, value(), Expr::number(0xffff_ffff));
     let high = || Expr::bin(BinOp::Shr, value(), Expr::number(32));
     let arm = (vlk_base::target::Isa::Arm32, Convention::Aapcs32);
@@ -630,7 +635,8 @@ fn a_call_passes_two_words_as_the_value_they_are_the_halves_of() {
                 ..Call::to(0x1000, convention)
             };
             let call = Stmt::from(call).with_origin(Some(0x10));
-            FunctionIr::single_block(isa, vec![call, Stmt::ret(Expr::number(0))])
+            let set = Stmt::assign(whole, Expr::load(Expr::reg(4, 64), 8));
+            FunctionIr::single_block(isa, vec![set, call, Stmt::ret(Expr::number(0))])
         };
         let (before, after) = (of(before), of(after));
         let pair = WordPair { first, left_out };

@@ -513,7 +513,8 @@ impl Shared {
     /// `code`, the function that has `uses`, with its places written.
     pub(in crate::render) fn written(&self, uses: &Uses, code: &str) -> String {
         let mut parts = code.split(OPEN);
-        let mut output = parts.next().unwrap_or("").to_owned();
+        let mut output = String::with_capacity(code.len());
+        output.push_str(parts.next().unwrap_or(""));
         for part in parts {
             let Some((name, rest)) = part.split_once(CLOSE) else {
                 output.push_str(part);

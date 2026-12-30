@@ -2,13 +2,14 @@
 
 use vlk_arch::arch::RegisterIndex;
 use vlk_base::target::{FloatAbi, Format, Isa};
-use vlk_ir::ir::{BinOp, Expr};
 use vlk_loader::loader::Image;
 use vlk_types::types::abi::{LayoutKind, TypeLayout};
 use vlk_types::types::{
     Abi, AbiLocation, AbiPiece, CType, Convention, Passing, Precision, RegisterClass, SignatureAbi,
     ValueAbi,
 };
+
+pub(crate) use vlk_ir::ir::semantics::{join, word};
 
 /// The integer whose bits carry a value of `ty` where the convention does
 /// not pass it in a float register, and `ty` itself otherwise.
@@ -121,19 +122,6 @@ pub(crate) fn pair_starts(isa: Isa, convention: Convention, floats: FloatAbi) ->
         Isa::RiscV32 => 0x5555_5555_5555_55ff,
         _ => 0x5555_5555_5555_5555,
     }
-}
-
-/// How many words `args` take where each value of two starts at an even one. A constant
-/// counts as one word, as it does not tell its width.
-pub fn aligned_words(args: &[Expr]) -> usize {
-    let widths = rustc_hash::FxHashMap::default();
-    args.iter().fold(0, |words, arg| {
-        if vlk_ir::ir::semantics::value_width_in(arg, &widths) > 32 {
-            words.next_multiple_of(2) + 2
-        } else {
-            words + 1
-        }
-    })
 }
 
 /// Whether an i386 function may take only the address of its result off the stack, as
@@ -384,20 +372,6 @@ pub(crate) fn result_pair(isa: Isa, high_first: bool) -> (RegisterIndex, Registe
         (_, true) => (1, 0),
         (_, false) => (0, 1),
     }
-}
-
-/// The low 32 bits of `value`.
-pub(crate) fn word(value: Expr) -> Expr {
-    Expr::bin(BinOp::And, value, Expr::number(0xffff_ffff))
-}
-
-/// The value of 64 bits whose words are the low 32 bits of `low` and of `high`.
-pub fn join(low: Expr, high: Expr) -> Expr {
-    Expr::bin(
-        BinOp::Or,
-        word(low),
-        Expr::bin(BinOp::Shl, word(high), Expr::number(32)),
-    )
 }
 
 #[cfg(test)]

@@ -602,7 +602,7 @@ impl Words<'_> {
                 pair.left_out && pair.first > end && !self.is_parameter(&args[pair.first - 1]);
             if self.reads_only(&value, held) {
                 // Only the words before the pair tell the checker that it is aligned.
-                let shown = crate::conventions::words::aligned_words(&args[..pair.first]) % 2 == 0;
+                let shown = vlk_ir::ir::semantics::aligned_words(&args[..pair.first]) % 2 == 0;
                 open |= left_out;
                 let left_out = left_out && shown;
                 found.push((WordPair { left_out, ..*pair }, value));

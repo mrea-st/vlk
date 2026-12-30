@@ -246,11 +246,12 @@ fn an_element_whose_size_depends_on_the_target_has_none_on_32_bits() {
 
 #[test]
 fn an_integer_of_16_bytes_has_the_name_compilers_give_it() {
-    let wide = CType::int(16, false);
+    let integer = |signed| CType::Int { bytes: 16, signed };
+    let wide = integer(false);
     assert_eq!(wide.to_string(), "unsigned __int128");
     let pointer = CType::pointer_to(wide);
     assert_eq!(pointer.to_string(), "unsigned __int128 *");
-    assert_eq!(CType::int(16, true).to_string(), "__int128");
+    assert_eq!(integer(true).to_string(), "__int128");
 }
 
 #[test]

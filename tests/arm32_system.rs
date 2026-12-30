@@ -181,6 +181,13 @@ fn exclusive_loops_are_atomic_operations() {
         "1: ldrexb r3, [r0]\n strexb r2, r1, [r0]\n cmp r2, #0\n bne 1b\n mov r0, r3\n bx lr",
     );
     in_order(&code, &["__atomic_exchange"]);
+    let code = printed(
+        M_PROFILE,
+        "1: ldrex r3, [r0]\n cmp r3, r1\n bne 2f\n strex r12, r2, [r0]\n cmp r12, #0\n bne 1b\n\
+         2: mov r0, r3\n bx lr",
+    );
+    in_order(&code, &["__atomic_compare_exchange_n("]);
+    assert!(!code.contains("__atomic_load_n"), "{code}");
 }
 
 /// Its result is zero where it stored.

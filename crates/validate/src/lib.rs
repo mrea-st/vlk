@@ -1081,7 +1081,7 @@ fn may_leave_out(convention: vlk_types::types::Convention, args: &[Expr], first:
     let Some(before) = args.get(..first).filter(|_| aligns) else {
         return false;
     };
-    let start = vlk_analysis::conventions::words::aligned_words(before);
+    let start = vlk_ir::ir::semantics::aligned_words(before);
     start >= 2 && start.is_multiple_of(2) && start <= convention.arguments().len()
 }
 
@@ -1109,9 +1109,9 @@ fn join_arguments(before: &mut FunctionIr, joined: &BTreeMap<(u64, u64), Vec<Wor
                     continue;
                 };
                 let value = if high_first {
-                    vlk_analysis::conventions::words::join(second, first)
+                    vlk_ir::ir::semantics::join(second, first)
                 } else {
-                    vlk_analysis::conventions::words::join(first, second)
+                    vlk_ir::ir::semantics::join(first, second)
                 };
                 let start = pair.first - usize::from(pair.left_out);
                 args.splice(start..pair.first + 2, [value]);

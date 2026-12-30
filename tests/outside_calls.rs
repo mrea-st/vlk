@@ -2174,6 +2174,17 @@ fn an_ignored_argument_is_handed_on_from_the_entry() {
     }
 }
 
+/// The helper that reports an index out of range takes it in the first register and the length
+/// in the third. Nothing is passed in the second, which some calls of it set.
+#[test]
+fn a_register_between_the_arguments_of_a_go_helper_is_not_handed_on() {
+    let mut binary = vlk::service::Binary::open(&common::fixtures_dir().join("go_probe")).unwrap();
+    let address = binary.find("internal/abi.(*Kind).String").unwrap().addr;
+    let code = binary.decompile(address, None).unwrap();
+    assert!(code.contains("runtime_panicIndex("), "{code}");
+    assert!(!code.contains("undefined"), "{code}");
+}
+
 /// Of a result of two words the second is left where the next call may take an argument: it is
 /// one of a function that only hands it on, with and without debug information.
 #[test]

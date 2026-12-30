@@ -1453,9 +1453,13 @@ pub(crate) fn unread_arguments<'a>(
 /// Passes 0 for each argument that the callee of `call` does not read, where its register
 /// is not set for the call and holds no parameter that the function hands on: a compiler
 /// need not set it for a callee it knows. Where another call sets it, the compiler did not
-/// leave it out, and what the function was entered with is handed on.
+/// leave it out, and what the function was entered with is handed on. The helpers of Go take
+/// their arguments in registers of their own choice, and a register between them holds none.
 fn drop_unset(summaries: Summaries<'_>, call: &mut Stmt, held: &Held, handed: &Handed<'_>) {
-    let callee = call.call().and_then(|call| call.target);
+    let callee = call
+        .call()
+        .filter(|call| !call.convention.go_registers())
+        .and_then(|call| call.target);
     let set_elsewhere =
         |register| callee.is_some_and(|callee| handed.program.set_by_some_caller(callee, register));
     let passed = |argument: &Unread| {

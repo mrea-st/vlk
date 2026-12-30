@@ -2051,11 +2051,17 @@ pub(super) fn ignored_parameter(program: &Program, addr: u64, register: Register
             })
         })
     };
-    written.contains(&true)
-        && callers
-            .iter()
-            .zip(&written)
-            .all(|(caller, written)| *written || in_place(*caller))
+    if !written.contains(&true) {
+        return false;
+    }
+    let mut others = callers
+        .iter()
+        .zip(&written)
+        .filter(|(_, written)| !**written)
+        .map(|(caller, _)| *caller)
+        .peekable();
+    // A call that gives a count of vector registers may pass fewer arguments than another.
+    others.peek().is_none() || !ignores_further(program, addr) && others.all(in_place)
 }
 
 /// Whether the function at `addr` reads no argument register and its calls give a count of

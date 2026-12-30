@@ -198,6 +198,33 @@ pub fn value_width_in(expr: &Expr, known: &FxHashMap<RegisterIndex, u32>) -> u32
     }
 }
 
+/// How many words `args` take where each value of two starts at an even one. A constant
+/// counts as one word, as it does not tell its width.
+pub fn aligned_words(args: &[Expr]) -> usize {
+    let widths = FxHashMap::default();
+    args.iter().fold(0, |words, arg| {
+        if value_width_in(arg, &widths) > 32 {
+            words.next_multiple_of(2) + 2
+        } else {
+            words + 1
+        }
+    })
+}
+
+/// The low 32 bits of `value`.
+pub fn word(value: Expr) -> Expr {
+    Expr::bin(BinOp::And, value, Expr::number(0xffff_ffff))
+}
+
+/// The value of 64 bits whose words are the low 32 bits of `low` and of `high`.
+pub fn join(low: Expr, high: Expr) -> Expr {
+    Expr::bin(
+        BinOp::Or,
+        word(low),
+        Expr::bin(BinOp::Shl, word(high), Expr::number(32)),
+    )
+}
+
 pub fn operand_width(lhs: &Expr, rhs: &Expr) -> u32 {
     match width(lhs).max(width(rhs)) {
         0 => 64,

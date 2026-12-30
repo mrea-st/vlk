@@ -577,7 +577,7 @@ fn unconditional(word: u32) -> Option<Op> {
     };
     let n = register(word, 16);
     match word >> 24 & 15 {
-        0b0000 => return privileged(word),
+        0b0001 => return privileged(word),
         0b0101 if word & 0x0fff_ff00 == 0x057f_f000 => {
             let option = (word & 15) as u8;
             return match word >> 4 & 15 {
