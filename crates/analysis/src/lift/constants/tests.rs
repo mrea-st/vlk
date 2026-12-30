@@ -2,7 +2,7 @@ use crate::testing::assign;
 use rustc_hash::FxHashSet;
 use vlk_arch::arch::RegisterIndex;
 
-use super::{Facts, Known, Rules, apply, entries};
+use super::{Facts, Known, Rules, apply, entries, entries_with_cases};
 use crate::lift::calls::bare;
 use vlk_arch::arch::mips32::{FP, GP, SP};
 use vlk_base::target::Isa;
@@ -424,6 +424,35 @@ fn a_fixed_register_reloaded_after_the_cases_of_a_switch_is_kept_in_them() {
             Some(0x5a_4c90),
             "{start:x}"
         );
+    }
+}
+
+#[test]
+fn the_cases_of_a_switch_begin_with_what_its_jump_leaves() {
+    let (image, rules) = (image(), rules());
+    // A loop around a switch: the second block jumps, and each case leads back to it.
+    let through = Stmt {
+        at: None,
+        kind: vlk_ir::ir::StmtKind::BrIndirect {
+            target: Expr::reg(9, 64),
+        },
+    };
+    let blocks = vec![
+        block(
+            0x1000,
+            vec![assign(S0, Expr::number(5)), assign(2, Expr::number(6))],
+        ),
+        block(0x1010, vec![assign(3, Expr::number(7)), through]),
+        block(0x1020, vec![jump(0x1010)]),
+        block(0x1030, vec![assign(2, Expr::reg(9, 64)), jump(0x1010)]),
+    ];
+    let cases = FxHashSet::from_iter([0x1020, 0x1030]);
+    let begins = entries_with_cases(&image, &blocks, &cases, &rules);
+    for case in &cases {
+        let known = |register| begins[case].registers.get(&register).map(|known| known.0);
+        assert_eq!(known(S0), Some(5));
+        assert_eq!(known(3), Some(7));
+        assert_eq!(known(2), None);
     }
 }
 

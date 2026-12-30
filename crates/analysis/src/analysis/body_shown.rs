@@ -64,6 +64,7 @@ fn shown(program: &Program, addr: u64, blocks: &[Block]) -> BodyShown {
         callees: callees(image, addr, blocks),
         read,
         written,
+        first: super::results::left_alone::entered_first(image, addr, blocks),
         leaves_second,
         floats: super::results::registers::floats_shown(image, addr, blocks, written),
         untouched: super::results::kept::untouched(image, addr, blocks),

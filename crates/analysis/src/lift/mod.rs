@@ -10,6 +10,7 @@ mod atomic_tests;
 mod build;
 mod calls;
 mod carry;
+mod choices;
 pub mod constant_data;
 mod constants;
 mod exclusive_loops;

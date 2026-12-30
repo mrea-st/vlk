@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use vlk_types::types::Precision;
 
 use super::memo::{Memo, whole};
-use super::{Arguments, BodyShown, Lifts, ParameterKinds, Summary, pairs32};
+use super::{Arguments, BodyShown, FirstRegister, Lifts, ParameterKinds, Summary, pairs32};
 
 /// The bits observed of what each callee returns, for two ways the function's own is read.
 pub type ObservedResults = FxHashMap<u64, [u64; 2]>;
@@ -63,6 +63,9 @@ pub struct Facts {
     pub loops: Memo<u64, bool>,
     /// Whether some caller reads what the function returns.
     pub result_reads: Memo<(u64, RegisterIndex), bool>,
+    /// What each function takes and returns in the register of its first argument and result.
+    #[serde(skip)]
+    pub first_registers: Memo<u64, FirstRegister>,
     /// The bits each function observes of what each callee returns, where all of its own
     /// result is read and where only the bits of the mask are; none where its code does not
     /// tell.

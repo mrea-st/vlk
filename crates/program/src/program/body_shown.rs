@@ -23,9 +23,12 @@ pub struct BodyShown {
     /// Whether it leaves a value in the second integer result register for nothing but its
     /// return, and whether it leaves a constant so.
     pub leaves_second: [bool; 2],
-    /// What it does with the result of each function it calls; none where that depends on a
-    /// function it hands it to.
-    pub results: ByCallee<Option<ResultFate>>,
+    /// What it does with the result of each function it calls, apart from handing it to another
+    /// function, and whether it does that.
+    pub results: ByCallee<(ResultFate, bool)>,
+    /// What it does with the first argument register as it was on entry, where the first
+    /// result comes back in it.
+    pub first: Option<EnteredFirst>,
     /// What it does with the results past the first integer one of the functions it calls,
     /// by their addresses.
     pub further_results: ByCallee<ResultUse>,
@@ -115,9 +118,30 @@ impl Callees {
     }
 }
 
+/// What a function does on its paths with a register as it was on entry.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EnteredFirst {
+    pub used: bool,
+    pub returned: bool,
+    /// The functions it calls while the register still holds that.
+    pub handed: Vec<u64>,
+}
+
+/// What a function takes and returns in the register of its first argument and result.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FirstRegister {
+    /// Neither, although it leaves the register alone.
+    pub nothing: bool,
+    /// Whether a caller computes with what is there after a call.
+    pub read: bool,
+    /// Whether the function takes an argument there.
+    pub taken: bool,
+}
+
 /// What becomes of a value a call leaves in the return register, the most of all paths.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum ResultFate {
+    #[default]
     Unused,
     Returned,
     Read,

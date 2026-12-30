@@ -594,7 +594,7 @@ pub(super) fn count_formats(
         settle_arguments(summaries, holds, &handed, counts, &asks, &mut calls);
     }
     let begins = if asks.contains(&true) {
-        super::constants::entries(image, blocks, extra_targets, rules)
+        super::constants::entries_with_cases(image, blocks, extra_targets, rules)
     } else {
         FxHashMap::default()
     };
@@ -1772,7 +1772,7 @@ fn count_further(
             let count = named.max(known.unwrap_or_else(|| last_set(registers)));
             *args = arguments(*kind, *convention, image.isa, Some(count), 0);
             let known = taken.further.is_none_or(|further| !further.floats);
-            let floats = known.then(|| floats.max(last_set(float_registers)));
+            let floats = known.then_some(floats);
             *floats_named = append_float_arguments(args, *convention, floats);
             if let Some(args) = args {
                 args.extend(address);

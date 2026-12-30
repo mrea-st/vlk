@@ -555,9 +555,14 @@ fn complete_choice(before: &mut [Stmt], write: &Stmt) {
     let Some((register, write)) = chosen(write) else {
         return;
     };
-    let mut compared = FxHashSet::default();
-    vlk_ir::ir::visit::collect_reads(&write.lhs, &mut compared);
-    vlk_ir::ir::visit::collect_reads(&write.rhs, &mut compared);
+    let reads = |lhs: &Expr, rhs: &Expr| {
+        let mut read = FxHashSet::default();
+        vlk_ir::ir::visit::collect_reads(lhs, &mut read);
+        vlk_ir::ir::visit::collect_reads(rhs, &mut read);
+        read
+    };
+    let (mut lhs, mut rhs) = (write.lhs.clone(), write.rhs.clone());
+    let mut compared = reads(&lhs, &rhs);
     if compared.contains(&register) || vlk_ir::ir::visit::reads_register(&write.then, register) {
         return;
     }
@@ -566,14 +571,26 @@ fn complete_choice(before: &mut [Stmt], write: &Stmt) {
             && other == register
         {
             if first.cond == write.cond.invert()
-                && (first.width, &first.lhs, &first.rhs) == (write.width, &write.lhs, &write.rhs)
+                && (first.width, &first.lhs, &first.rhs) == (write.width, &lhs, &rhs)
                 && let StmtKind::Assign { value, .. } = &mut stmt.kind
             {
                 *value = first.then;
             }
             return;
         }
-        if !matches!(stmt.kind, StmtKind::Assign { .. })
+        // Before the flags took a copy of an operand, they read the operand itself.
+        if let StmtKind::Assign { dest, value } = &stmt.kind
+            && vlk_ir::ir::FLAG_OPERANDS.contains(&dest.index)
+            && compared.contains(&dest.index)
+            && !vlk_ir::ir::visit::reads_register(value, register)
+        {
+            let copied = [(dest.index, value.clone())];
+            lhs = vlk_ir::ir::visit::substitute_values(lhs, &copied);
+            rhs = vlk_ir::ir::visit::substitute_values(rhs, &copied);
+            compared = reads(&lhs, &rhs);
+            continue;
+        }
+        if !matches!(stmt.kind, StmtKind::Assign { .. } | StmtKind::Store { .. })
             || vlk_ir::ir::visit::statement_reads_register(stmt, register)
             || vlk_ir::ir::visit::statement_writes_register(stmt, register)
             || (compared.iter())

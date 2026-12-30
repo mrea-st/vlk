@@ -403,26 +403,62 @@ impl Forward for Solve<'_> {
 }
 
 /// What is known where each block begins, with `kept` in every block that lacks it. None
-/// for a block no branch was followed into.
+/// for a block no branch was followed into. With `cases`, those at `extra_targets` that are
+/// no landing pads begin with what every jump to an address the code computes leaves.
 fn solve(
     analysis: &mut Solve<'_>,
     blocks: &[Block],
     cfg: &Cfg,
     extra_targets: &FxHashSet<u64>,
+    cases: bool,
 ) -> Vec<Option<Facts>> {
-    let Solve { rules, kept, .. } = *analysis;
-    let starts = blocks.iter().enumerate().filter_map(|(index, block)| {
-        if index == 0 {
-            let mut entered = Facts::of(&rules.at_entry);
-            entered.stored.clone_from(&kept.stored);
-            Some((index, entered))
-        } else {
-            extra_targets
-                .contains(&block.start)
-                .then(|| (index, kept.clone()))
+    let Solve { image, rules, kept } = *analysis;
+    let mut entered = Facts::of(&rules.at_entry);
+    entered.stored.clone_from(&kept.stored);
+    let jumps = |block: &Block| {
+        let last = block.stmts.last().map(|stmt| &stmt.kind);
+        matches!(last, Some(StmtKind::BrIndirect { .. }))
+    };
+    let cases = cases && blocks.iter().any(jumps);
+    let mut jumped = None;
+    let mut begins = loop {
+        let start = |(index, block): (usize, &Block)| {
+            if index == 0 {
+                return Some((index, entered.clone()));
+            }
+            let case = cases && !image.landing_pads.contains_key(&block.start);
+            let begin = if case { jumped.as_ref() } else { Some(kept) };
+            let begin = begin.filter(|_| extra_targets.contains(&block.start))?;
+            Some((index, begin.clone()))
+        };
+        let begins = forward(
+            analysis,
+            blocks,
+            cfg,
+            blocks.iter().enumerate().filter_map(start),
+        );
+        let left = (blocks.iter().zip(&begins).enumerate())
+            .filter(|(_, (block, _))| cases && jumps(block))
+            .filter_map(|(index, (block, begin))| {
+                let mut known = begin.clone()?;
+                for (position, stmt) in block.stmts.iter().enumerate() {
+                    let at = Place {
+                        block: index,
+                        position,
+                    };
+                    analysis.step(&mut known, at, stmt);
+                }
+                Some(known)
+            })
+            .reduce(|mut known, other| {
+                known.meet(&other);
+                known
+            });
+        if left == jumped {
+            break begins;
         }
-    });
-    let mut begins = forward(analysis, blocks, cfg, starts);
+        jumped = left;
+    };
     for begin in begins.iter_mut().skip(1).flatten() {
         begin.supply(kept);
     }
@@ -439,6 +475,27 @@ pub(super) fn entries(
     extra_targets: &FxHashSet<u64>,
     rules: &Rules,
 ) -> FxHashMap<u64, Facts> {
+    entries_with(image, blocks, extra_targets, rules, false)
+}
+
+/// The same once all blocks are built, where the cases of a switch begin with what the jumps
+/// through its table leave.
+pub(super) fn entries_with_cases(
+    image: &Image,
+    blocks: &[Block],
+    extra_targets: &FxHashSet<u64>,
+    rules: &Rules,
+) -> FxHashMap<u64, Facts> {
+    entries_with(image, blocks, extra_targets, rules, true)
+}
+
+fn entries_with(
+    image: &Image,
+    blocks: &[Block],
+    extra_targets: &FxHashSet<u64>,
+    rules: &Rules,
+    cases: bool,
+) -> FxHashMap<u64, Facts> {
     let mut kept = Facts::inside(rules);
     kept.stored = blocks
         .iter()
@@ -451,7 +508,7 @@ pub(super) fn entries(
         rules,
         kept: &kept,
     };
-    let begins = solve(&mut analysis, blocks, &cfg, extra_targets);
+    let begins = solve(&mut analysis, blocks, &cfg, extra_targets, cases);
     if rules.fixed.is_empty() && !rules.folds {
         return by_start(blocks, begins, &kept);
     }
@@ -520,7 +577,7 @@ pub(super) fn entries(
             rules,
             kept: &kept,
         };
-        solve(&mut analysis, blocks, &cfg, extra_targets)
+        solve(&mut analysis, blocks, &cfg, extra_targets, cases)
     };
     by_start(blocks, begins, &kept)
 }

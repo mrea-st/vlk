@@ -1559,7 +1559,7 @@ fn assert_parameters(target: &str, before: &str, functions: &[(&str, &str, usize
         let code = binary.decompile(address, None).unwrap();
         let line = code
             .lines()
-            .find(|line| line.contains(&format!(" {name}(")));
+            .find(|line| line.ends_with(") {") && line.contains(&format!("{name}(")));
         let list = line.unwrap().split_once('(').unwrap().1;
         let listed = if list.starts_with("void)") {
             0
@@ -1804,17 +1804,151 @@ fn an_unread_result_left_as_it_came_is_no_parameter() {
              moveq r0, r5; movne r0, #1; pop {r4, r5, r6, pc}",
             2,
         ),
+        // The same with other code between the two, which writes a register they compare.
+        ("between", "bx lr", 0),
+        (
+            "apart",
+            "push {r4, r5, r6, lr}; mov r5, r0; mov r4, r1; bl between; ldr r3, =ext; \
+             ldr r6, [r3]; cmp r4, #0; it eq; moveq r0, r5; ldr r4, [r3]; str r6, [r4]; \
+             it ne; movne r0, #1; pop {r4, r5, r6, pc}",
+            2,
+        ),
     ];
-    let callers = "void quiet(void), perhaps(void), handed(int), ignores(int); int same(int); void beside(void), above(void); int chosen(int, int); int ext(int);\n\
+    let callers = "void quiet(void), perhaps(void), handed(int), ignores(int); int same(int); void beside(void), between(void), above(void); int chosen(int, int), apart(int, int); int ext(int);\n\
         void one(int a) { ext(a); quiet(); perhaps(); ignores(1); ext(5); }\n\
         int two(int a) { handed(a); quiet(); perhaps(); ignores(2); return same(a) + 1; }\n\
         int three(int a, int b) { ext(a); beside(); return chosen(a, b) + 1; }\n\
+        int five(int a, int b) { ext(a); between(); return apart(a, b) + 1; }\n\
         void four(int a) { ext(a); above(); }";
     assert_parameters(
         "thumbv7m-none-eabi",
         ".thumb; .syntax unified;",
         &functions,
         callers,
+    );
+}
+
+/// Functions that leave that register alone tell nothing of each other: neither a caller nobody
+/// calls that ends with one, nor a call that finds there what one left. A caller that computes
+/// with it, or whose own callers do, shows a result.
+#[test]
+fn what_functions_leave_of_each_other_is_no_result() {
+    let functions = [
+        (
+            "enter",
+            "push {r4, lr}; ldr r4, =ext; ldr r3, [r4]; cbz r3, 1f; pop {r4, pc}; \
+             1: bl fail; pop {r4, pc}",
+            0,
+        ),
+        (
+            "leave",
+            "push {r4, lr}; ldr r4, =ext; ldr r3, [r4]; cbz r3, 1f; pop {r4, pc}; \
+             1: bl enter; bl fail; pop {r4, pc}",
+            0,
+        ),
+        (
+            "fail",
+            "push {r4, lr}; ldr r4, =ext; ldr r3, [r4]; cbz r3, 1f; pop {r4, pc}; \
+             1: bl leave; pop {r4, pc}",
+            0,
+        ),
+        ("same", "nop; bx lr", 1),
+        ("through", "nop; bx lr", 1),
+    ];
+    let callers = "void enter(void), leave(void); int same(int), through(int), ext(int);\n\
+        void first(int a) { ext(a); enter(); ext(1); leave(); }\n\
+        void second(int a) { ext(a); leave(); }\n\
+        int third(int a) { return same(ext(a)) + 1; }\n\
+        __attribute__((noinline)) int hands(int a) { return through(ext(a)); }\n\
+        int fourth(int a) { return hands(a + 1) + 1; }";
+    assert_parameters(
+        "thumbv7m-none-eabi",
+        ".thumb; .syntax unified;",
+        &functions,
+        callers,
+    );
+}
+
+/// What is known of a function by its name goes before what its callers show, for those that
+/// hand the register on to it too.
+#[test]
+fn a_function_known_by_name_is_not_settled_by_its_callers() {
+    let mut source = String::new();
+    for (name, body) in [
+        (
+            "above",
+            "push {r4, lr}; bl below; movs r0, #7; bl ext; pop {r4, pc}",
+        ),
+        (
+            "on",
+            "push {r4, lr}; bl puts; movs r0, #7; bl ext; pop {r4, pc}",
+        ),
+        ("below", "bx lr"),
+        ("puts", "bx lr"),
+    ] {
+        source += &format!(
+            "__asm__(\".text; .thumb; .syntax unified; .globl {name}; .type {name}, %function; \
+             {name}: {body}; .size {name}, .-{name}\");\n"
+        );
+    }
+    source += "int ext(int); void above(void), on(void);\n\
+        void one(int a) { ext(a); above(); }\n\
+        void two(int a) { ext(a); on(); }";
+    let flags = ["--target=thumbv7m-none-eabi", "-O2"];
+    let Some(mut binary) = common::compiler::object("known-name", &flags, &source) else {
+        return;
+    };
+    for (name, head) in [
+        ("above", "void above(void) {"),
+        ("on", "int32_t on(void) {"),
+    ] {
+        let address = binary.find(name).unwrap().addr;
+        let code = binary.decompile(address, None).unwrap();
+        assert!(code.lines().any(|line| line == head), "{code}");
+    }
+}
+
+/// A register that is written and read under one condition holds nothing the function was given,
+/// and where it was not written, nothing is read. Where the flags are set again or the condition
+/// is the opposite one, it may be an argument.
+#[test]
+fn a_register_written_and_read_under_one_condition_is_no_parameter() {
+    let functions = [
+        (
+            "copies",
+            "lsls r2, r2, #31; itt ne; ldrbne r3, [r1], #1; strbne r3, [r0], #1; \
+             it cs; ldrbcs r12, [r1], #1; it cs; strbcs r12, [r0], #1; bx lr",
+            3,
+        ),
+        (
+            "moved",
+            "cmp r2, #0; it ne; ldrne r3, [r1]; mov r2, #1; str r2, [r1]; \
+             it ne; strne r3, [r0]; bx lr",
+            3,
+        ),
+        (
+            "again",
+            "cmp r2, #0; it ne; ldrne r3, [r1]; subs r2, #1; it ne; strne r3, [r0]; bx lr",
+            4,
+        ),
+        (
+            "opposite",
+            "cmp r2, #0; ite ne; ldrne r3, [r1]; streq r3, [r0]; bx lr",
+            4,
+        ),
+    ];
+    let mut callers = String::from("int ext(int);\n");
+    for (name, _, _) in functions {
+        callers += &format!(
+            "void {name}(char *, char *, int);\n\
+             void calls_{name}(char *a, char *b, int c) {{ ext(c); {name}(a, b, c); }}\n"
+        );
+    }
+    assert_parameters(
+        "thumbv7m-none-eabi",
+        ".thumb; .syntax unified;",
+        &functions,
+        &callers,
     );
 }
 

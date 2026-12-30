@@ -1008,6 +1008,49 @@ fn a_call_of_an_import_passes_at_least_what_every_call_shows() {
     assert_eq!(count(&[0], &[1, 2]), Some(1));
     // One that sets more is counted by what it sets.
     assert_eq!(count(&[0, 2], &[]), None);
+    // Another way may use a float that is set here: what the calls show tells of it.
+    let float = Convention::Aapcs64.float_arguments()[0];
+    assert_eq!(count(&[0, float], &[]), Some(1));
+}
+
+#[test]
+fn a_format_set_before_a_switch_counts_the_arguments_of_a_call_in_a_case() {
+    let mut code = vec![0; 64];
+    code.extend_from_slice(b"%d %d\0");
+    let program = Program::new(Image::from_code(Isa::X86_64, START, code));
+    const KEPT: RegisterIndex = 3;
+    let registers = Convention::SysV.arguments();
+    let blocks = [
+        vec![
+            assign(KEPT, Expr::address(START + 64)),
+            Stmt {
+                at: None,
+                kind: StmtKind::BrIndirect {
+                    target: Expr::reg(vlk_arch::arch::RETURN, 64),
+                },
+            },
+        ],
+        vec![
+            assign(registers[1], Expr::number(1)),
+            assign(registers[0], Expr::reg(KEPT, 64)),
+            bare(CallKind::Invoke, &program, Some(CALLEE)),
+        ],
+    ];
+    let mut blocks = blocks.map(|stmts| vlk_ir::ir::Block {
+        start: START,
+        stmts,
+    });
+    blocks[1].start = START + 0x10;
+    super::count_formats(
+        &program,
+        &|_| further(Convention::SysV, 1, true),
+        Convention::SysV,
+        &Rules::default(),
+        &[START + 0x10].into_iter().collect(),
+        &mut blocks,
+    );
+    let call = blocks[1].stmts[2].call().expect("a call");
+    assert_eq!(call.args.as_ref().map(Vec::len), Some(3));
 }
 
 #[test]

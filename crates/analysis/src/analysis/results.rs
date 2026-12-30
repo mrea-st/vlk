@@ -22,7 +22,8 @@ pub(crate) fn ignored_by_callers(program: &Program, addr: u64) -> bool {
         return false;
     }
     let result = Followed::integer(program.image());
-    !reads(program, addr, result, &mut FxHashSet::default()).0
+    left_alone::passes_nothing(program, addr)
+        || !reads(program, addr, result, &mut FxHashSet::default()).0
 }
 
 /// Whether the known callers of `addr` all leave alone what it returns with in
@@ -253,9 +254,9 @@ pub(super) fn shown_by(image: &Image, blocks: &[Block]) -> BodyShown {
     }
 }
 
-/// What `blocks` do with the result of each function they call; none where that depends on a
-/// function they hand it to.
-fn result_fates(image: &Image, blocks: &[Block]) -> BTreeMap<u64, Option<Fate>> {
+/// What `blocks` do with the result of each function they call, apart from handing it to
+/// another function, and whether they do that.
+fn result_fates(image: &Image, blocks: &[Block]) -> BTreeMap<u64, (Fate, bool)> {
     let result = Followed::integer(image);
     let mut found = BTreeMap::new();
     let mut successors = None;
@@ -268,8 +269,8 @@ fn result_fates(image: &Image, blocks: &[Block]) -> BTreeMap<u64, Option<Fate>> 
             else {
                 continue;
             };
-            let known = found.entry(*target).or_insert(Some(Fate::Unused));
-            if *known == Some(Fate::Read) {
+            let known = found.entry(*target).or_insert((Fate::Unused, false));
+            if known.0 == Fate::Read {
                 continue;
             }
             let successors =
@@ -279,11 +280,7 @@ fn result_fates(image: &Image, blocks: &[Block]) -> BTreeMap<u64, Option<Fate>> 
                 handed = true;
                 Fate::Unused
             });
-            *known = match (fate, *known) {
-                (Fate::Read, _) => Some(Fate::Read),
-                (fate, Some(known)) if !handed => Some(fate.max(known)),
-                _ => None,
-            };
+            *known = (fate.max(known.0), handed || known.1);
         }
     }
     found
@@ -720,7 +717,11 @@ fn reads(
                     .then(|| body_shown::of_code(program, caller))
                     .flatten()
             };
-            let fate_in = |shown: &BodyShown| shown.results.get(addr).copied();
+            // None of it where that depends on a function it hands the result to.
+            let fate_in = |shown: &BodyShown| {
+                let (fate, handed) = shown.results.get(addr).copied()?;
+                Some((fate == Fate::Read || !handed).then_some(fate))
+            };
             if callers()
                 .filter_map(shows)
                 .any(|shown| fate_in(&shown) == Some(Some(Fate::Read)))
@@ -756,15 +757,13 @@ fn reads(
                 // returns a value: an explicit assignment, one its own callers read,
                 // or, without callers, any value its body leaves in the register.
                 // A caller declared to return nothing, or a value of the other kind,
-                // returns no value in the register.
-                let declared_other =
-                    vlk_loader::loader::dwarf::function_types(program.image(), caller)
-                        .and_then(|types| types.ret.clone())
-                        .is_some_and(|ret| {
-                            ret == vlk_types::types::CType::Void
-                                || ret.precision().is_some() == (result.register == RETURN)
-                        });
-                if returned && caller != addr && !declared_other {
+                // returns no value in the register, and neither does one that passes nothing
+                // there.
+                let returns_other = || {
+                    declares_result(program.image(), caller, result.register) == Some(false)
+                        || followed && left_alone::passes_nothing(program, caller)
+                };
+                if returned && caller != addr && !returns_other() {
                     let shown =
                         body_shown::of_code(program, caller).filter(|_| result.register == RETURN);
                     let returns_value = if shown.as_ref().is_some_and(|shown| shown.returns_value) {
@@ -787,6 +786,14 @@ fn reads(
             read |= !called;
             (read, provisional && !read)
         })
+}
+
+/// Whether the debug information declares that the function at `addr` returns a value of the
+/// kind that comes back in `register`; none where it does not tell.
+fn declares_result(image: &Image, addr: u64, register: RegisterIndex) -> Option<bool> {
+    let types = vlk_loader::loader::dwarf::function_types(image, addr)?;
+    let ret = types.ret.clone()?;
+    Some(ret != vlk_types::types::CType::Void && ret.precision().is_some() != (register == RETURN))
 }
 
 /// Whether some known caller of `addr` observes more than the bits `low` of its result,
@@ -1269,6 +1276,7 @@ fn event(
 pub(crate) mod cleared;
 pub(crate) mod kept;
 pub(crate) mod left;
+pub(crate) mod left_alone;
 pub(crate) mod registers;
 pub(crate) use registers::{first_integer_read, float_members, result_registers};
 mod returned;
