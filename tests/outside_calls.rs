@@ -1479,6 +1479,37 @@ fn a_parameter_only_handed_on_through_a_pointer_is_one() {
     }
 }
 
+/// So is what it hands on past the ones it uses itself, whatever other callers leave there, and
+/// where they take every register.
+#[test]
+fn a_parameter_handed_on_past_ones_the_function_uses_is_one() {
+    let source = "struct channel { int magic; struct manager *manager; };\n\
+        struct manager { long (*put)(struct channel *, long, int, void *);\n\
+        long (*old)(struct channel *, long, int, void *); };\n\
+        __attribute__((noinline)) long relay(struct channel *c, long at, int count, void *data) {\n\
+        if (c->magic != 5) return 5;\n\
+        if (c->manager->put) return c->manager->put(c, at, count, data);\n\
+        return at >> 16 ? 6 : c->manager->old(c, at, count, data); }\n\
+        long ext(void);\n\
+        long puts(struct channel *c, void *data) { return relay(c, 7, 1, data) + 1; }\n\
+        long lost(struct channel *c) {\n\
+        return ext() + ((long (*)(struct channel *, long))relay)(c, 9); }\n";
+    for target in [
+        "x86_64-linux-gnu",
+        "aarch64-linux-gnu",
+        "armv7-linux-gnueabihf",
+    ] {
+        let flags = [&*format!("--target={target}"), "-O2"];
+        let Some(mut binary) = common::compiler::object("handed-on-past", &flags, source) else {
+            continue;
+        };
+        let address = binary.find("relay").unwrap().addr;
+        let code = binary.decompile(address, None).unwrap();
+        let calls = code.matches("(a0, a1, a2, a3)").count();
+        assert_eq!(calls, 2, "{target}:\n{code}");
+    }
+}
+
 /// What a call takes from the stack is told from a word that keeps the stack aligned, where
 /// the words are popped before the function goes on, and where the call is laid out before
 /// the code that leads to it.
@@ -1741,8 +1772,9 @@ fn a_register_pushed_for_alignment_is_no_parameter() {
 }
 
 /// A register that each call of a function has something put in for it alone holds a parameter
-/// the function ignores. The lower half of a product is no such thing, nor what one call of
-/// several has there, nor a value a caller keeps there over the call.
+/// the function ignores, also where another caller hands on what it was entered with. The lower
+/// half of a product is no such thing, nor what one call of several has there, nor a value a
+/// caller keeps there over the call.
 #[test]
 fn a_register_each_call_sets_is_a_parameter_the_function_ignores() {
     let functions = [
@@ -1750,14 +1782,17 @@ fn a_register_each_call_sets_is_a_parameter_the_function_ignores() {
         ("once", "adds r0, #2; bx lr", 1),
         ("some", "adds r0, #3; bx lr", 1),
         ("keeps", "adds r0, #4; bx lr", 1),
+        ("placed", "adds r0, #5; bx lr", 2),
         (
             "halves",
             "push {r4, lr}; umull r1, r0, r0, r2; bl once; pop {r4, pc}",
             3,
         ),
     ];
-    let callers = "int ignores(int, int), some(int, int);\n\
+    let callers = "int ignores(int, int), some(int, int), placed(int, int);\n\
         int ext(int);\n\
+        int hands(int a, int b) { return b ? placed(a, b) : 1; }\n\
+        int puts(int a) { return placed(a, 7) + 1; }\n\
         int sets(int a) { return ignores(a, 5) + some(ext(a), 6) + 1; }\n\
         int more(int a) { return ignores(ext(a), a) + 1; }\n\
         int leaves(int a) { return ((int (*)(int))some)(ext(a)) + 1; }\n\

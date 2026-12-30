@@ -37,8 +37,8 @@ pub(in crate::lift) fn decode(
     (guard(decoded), stop)
 }
 
-/// Drops what the words the function itself loads as data decode as where code would run
-/// into them: no instruction does, so the one before does not go on.
+/// Drops what the words the function itself loads as data decode as. Where code would run into
+/// them no instruction does, so the one before does not go on.
 fn end_before_literals(decoded: &mut Vec<Decoded<Step>>) {
     let mut words: FxHashSet<u64> = FxHashSet::default();
     let mut targets: FxHashSet<u64> = FxHashSet::default();
@@ -49,7 +49,7 @@ fn end_before_literals(decoded: &mut Vec<Decoded<Step>>) {
             words.remove(&(step.pc & !3));
         }
         let data = |at: u64| words.contains(&(at & !3));
-        if runs && !entered && (data(step.pc) || data(step.next - 1)) {
+        if !entered && (data(step.pc) || data(step.next - 1)) {
             runs = false;
             return false;
         }
@@ -62,7 +62,7 @@ fn end_before_literals(decoded: &mut Vec<Decoded<Step>>) {
                 ..
             } = &step.instruction
         {
-            words.extend(instruction.literal_word(step.pc));
+            words.extend(instruction.words_beside(step.pc));
             targets.extend(target);
             runs = condition.is_some() || !instruction.ends();
         }

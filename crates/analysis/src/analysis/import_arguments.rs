@@ -2023,24 +2023,39 @@ fn shown_unset(program: &Program, addr: u64, register: RegisterIndex, handed: bo
 }
 
 /// Whether each call of the function at `addr`, whose code does nothing with `register`, has
-/// something put there for it alone. A compiler leaves out what nothing takes, so this is a
-/// parameter the function ignores, unless a caller reads there after the call what the function
-/// leaves alone.
+/// something put there for it alone, or some have and the others still hold there what their
+/// own functions were entered with, which may be handed on. A compiler leaves out what nothing
+/// takes, so this is a parameter the function ignores, unless a caller reads there after the
+/// call what the function leaves alone.
 pub(super) fn ignored_parameter(program: &Program, addr: u64, register: RegisterIndex) -> bool {
     let callers = crate::lift::transfers::callers(program, addr);
     let own = super::body_shown::of(program, addr);
     let changes = own.is_some_and(|own| own.written.contains(register));
+    // Whether every call of a caller has something put there; none where that is no argument.
     let written = |caller: &u64| {
         let registers = crate::lift::convention_of(program, *caller).arguments();
-        let place = registers.iter().position(|each| *each == register);
-        let shown = super::body_shown::of(program, *caller);
-        place.zip(shown).is_some_and(|(place, shown)| {
-            shown.written_for.get(addr).is_some_and(|written| {
-                written.each >> place & 1 != 0 && (changes || written.kept >> place & 1 == 0)
+        let place = registers.iter().position(|each| *each == register)?;
+        let shown = super::body_shown::of(program, *caller)?;
+        let written = shown.written_for.get(addr)?;
+        (changes || written.kept >> place & 1 == 0).then_some(written.each >> place & 1 != 0)
+    };
+    let Some(written) = callers.iter().map(written).collect::<Option<Vec<bool>>>() else {
+        return false;
+    };
+    let in_place = |caller: u64| {
+        let sites = states_in(program, caller, addr, register, false);
+        sites.is_some_and(|sites| {
+            sites.iter().all(|states| {
+                matches!(states.last(), Some(Register::Set | Register::Entered))
+                    && !states.contains(&Register::Lost)
             })
         })
     };
-    !callers.is_empty() && callers.iter().all(written)
+    written.contains(&true)
+        && callers
+            .iter()
+            .zip(&written)
+            .all(|(caller, written)| *written || in_place(*caller))
 }
 
 /// Whether the function at `addr` reads no argument register and its calls give a count of

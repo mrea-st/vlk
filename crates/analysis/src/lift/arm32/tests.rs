@@ -841,6 +841,27 @@ fn code_does_not_run_into_a_word_it_loads() {
     assert_eq!(pcs(&entered), [0, 2, 4, 6]);
 }
 
+/// The words after the code are none of it, whichever registers they are loaded into: 0x3c8efa35
+/// is no instruction.
+#[test]
+fn words_loaded_into_float_registers_are_no_code() {
+    for code in [
+        // vldr s15, [pc, #8]; vmul.f32 s0, s0, s15; bx lr; nop
+        &[
+            0xeddf, 0x7a02, 0xee20, 0x0a27, 0x4770, 0xbf00, 0xfa35, 0x3c8e,
+        ][..],
+        // vldr d7, [pc, #8]; vmul.f64 d0, d0, d7; bx lr; nop
+        &[
+            0xed9f, 0x7b02, 0xee20, 0x0b07, 0x4770, 0xbf00, 0xfa35, 0x3c8e, 0xfa35, 0x3c8e,
+        ],
+    ] {
+        let ir = lifted(halves(code), true);
+        let statements = ir.code.blocks.iter().flat_map(|block| &block.stmts);
+        let unknown = |stmt: &&Stmt| matches!(stmt.kind, StmtKind::Unsupported { .. });
+        assert_eq!(statements.filter(unknown).count(), 0, "{}", ir.render());
+    }
+}
+
 #[test]
 fn vector_and_fixed_point_encodings_print_as_the_assembler() {
     for (word, text) in [

@@ -137,7 +137,16 @@ pub(super) fn count(site: &Site, shown: IntegersShown, fixed: bool) -> Count {
         states[position] == Register::Handed
             && (Values::has(site.unused, position) || Values::has(site.values.led, position))
     };
-    if set == 0 && limit != 0 && !handed(0) {
+    // The last of them, where the callers set one and the function was entered with all before.
+    let last_handed = (0..limit)
+        .rfind(|position| handed(*position))
+        .filter(|last| {
+            let mut before = states[..=*last].iter();
+            set == 0
+                && before.all(|state| *state == Register::Handed)
+                && (0..=*last).any(|position| Values::has(site.unused, position))
+        });
+    if set == 0 && limit != 0 && !handed(0) && last_handed.is_none() {
         if !written(0) {
             found.open |= match states[0] {
                 Register::Lost | Register::Given => false,
@@ -160,6 +169,13 @@ pub(super) fn count(site: &Site, shown: IntegersShown, fixed: bool) -> Count {
         let forwards = set == 0 && site.values.led != 0;
         found.open |= found.known != 0 && handed(found.known) && !forwards;
         found.known += 1;
+    }
+    // Whatever the function does with those before, it hands that one on.
+    if let Some(last) = last_handed.filter(|last| found.known <= *last) {
+        return Count {
+            known: last + 1,
+            open: true,
+        };
     }
     if found.known < limit {
         let next = found.known;

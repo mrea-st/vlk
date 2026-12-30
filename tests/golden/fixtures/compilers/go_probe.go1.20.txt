@@ -1064,7 +1064,7 @@
 /* vlk prelude */
 #include <stdint.h>
 
-struct S380 { uint8_t gap_0x0[0x10]; uint32_t f_10; };
+struct S381 { uint8_t gap_0x0[0x10]; uint32_t f_10; };
 struct S4 {
     uint64_t f_0;
     uint64_t f_8;
@@ -1079,11 +1079,11 @@ struct S4 {
 struct go_string { uint8_t * ptr; int64_t len; };
 struct vlk_results2 { int64_t r0; int64_t r1; };
 
-extern struct S380 type_int; /* address: 0x45d2e0 */
+extern struct S381 type_int; /* address: 0x45d2e0 */
 extern struct S4 type_string; /* address: 0x45d6a0 */
 extern uint8_t g_47c758; /* address: 0x47c758 */
 
-int32_t main_kindName(struct S380 *a0, int64_t a1);
+int32_t main_kindName(struct S381 *a0, int64_t a1);
 int64_t main_add(uint64_t a0, uint64_t a1);
 int64_t main_sumSlice(uint64_t *a0, int64_t a1);
 int64_t runtime_gwrite(int64_t a0, int64_t a1, int64_t a2);
@@ -1154,7 +1154,7 @@ int64_t main_sumSlice(uint64_t *a0, int64_t a1) {
 /* vlk pseudo-C: main.kindName @ 0x458640 */
 /* ref: 0x45d2e0 .rodata */
 /* ref: 0x45d6a0 .rodata */
-int32_t main_kindName(struct S380 *a0, int64_t a1) {
+int32_t main_kindName(struct S381 *a0, int64_t a1) {
     if (a0 == 0) {
         return 0;
     }

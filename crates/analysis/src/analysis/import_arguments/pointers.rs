@@ -19,9 +19,10 @@ use vlk_types::types::Convention;
 use super::counts::{self, Count};
 use super::{
     Register, Site, argument_registers, arguments, drop_lift, float_given, float_registers, given,
-    handing, is_target, last_set, lifted, may_pass, parameters_of, passed_by_each, reads_of,
-    sites_of, through_pointer,
+    handing, is_target, landing_pads, last_set, lifted, may_pass, parameters_of, passed_by_each,
+    reads_of, sites_of, through_pointer,
 };
+use crate::analysis::call_arguments::pass_on_stack;
 use crate::analysis::indirect::{self, Pointer};
 use crate::registers::RegisterSet;
 
@@ -222,6 +223,13 @@ fn find(program: &Program, address: u64) -> FxHashMap<u64, PointerCall> {
     let convention = crate::lift::convention_of(program, address);
     let read = || reads_of(program, address, &blocks);
     let known = LazyCell::new(|| parameters_of(program, address, read()));
+    let stacked = LazyCell::new(|| -> FxHashSet<u64> {
+        let big_endian = image.abi(convention).big_endian;
+        let pads = landing_pads(image, &blocks);
+        let calls = pass_on_stack(image.isa, big_endian, convention, &pads, &blocks);
+        let at = |(block, position): (usize, usize)| blocks[block].stmts[position].at;
+        calls.into_iter().filter_map(at).collect()
+    });
     for (at, sites) in &calls.sites {
         let shown = calls.pointers.get(at).map(|pointer| calls.shown[pointer]);
         let shown = shown.unwrap_or_else(|| counts::shown(sites));
@@ -247,8 +255,8 @@ fn find(program: &Program, address: u64) -> FxHashMap<u64, PointerCall> {
             }
             count = counts::with_unused(site, count, shown);
             // Those on the stack come after every register.
-            let all = count.known == site.integers.len();
-            handed |= !all
+            let more = count.known == site.integers.len() && stacked.contains(at);
+            handed |= !more
                 && site.integers[..count.known]
                     .iter()
                     .any(|state| matches!(state, Register::Handed | Register::Entered));

@@ -199,11 +199,10 @@ fn go_interface_conversions_return_full_pointers_and_copy_values() {
             );
             assert!(code.contains("return v"), "{code}");
             assert!(!code.contains("return (uintptr_t)"), "{code}");
-            // The descriptor of the type, where the function reads more of it than its start.
-            if let Some(start) = code.find("\nstruct ") {
-                let end = code.rfind("\n};\n").expect("its end");
-                structures = code[start..end + 4].to_owned();
-            }
+            // The descriptor of the type, which both take.
+            let start = code.find("\nstruct ").expect("the descriptor");
+            let end = code.rfind("\n};\n").expect("its end");
+            structures = code[start..end + 4].to_owned();
             bodies.push_str(common::body(&code));
         }
         let code = format!(

@@ -495,6 +495,19 @@ impl Instruction {
         }
     }
 
+    /// The addresses of all whole words that a load at `pc` reads from beside the code, into
+    /// whatever registers.
+    pub fn words_beside(&self, pc: u64) -> impl Iterator<Item = u64> + use<> {
+        let bytes = match self.loads() {
+            Some((PC, _, bytes)) => bytes,
+            _ => 0,
+        };
+        let start = self.relative_address(pc);
+        start
+            .into_iter()
+            .flat_map(move |start| (start..start + bytes / 4 * 4).step_by(4))
+    }
+
     /// Where a direct branch or call at `pc` goes.
     pub fn target(&self, pc: u64) -> Option<u64> {
         let (offset, exchange) = match self.op {
