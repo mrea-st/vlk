@@ -185,16 +185,7 @@ int32_t sum9(int32_t a, int32_t b, int32_t c, int32_t d, int32_t e, int32_t f, i
 -- decompile
 /* vlk pseudo-C: call_sum9 @ 0x401540 */
 int32_t call_sum9(int32_t x) {
-    int64_t local_0; /* [sp-18] */
-    int64_t local_1; /* [sp-10] */
-    int64_t local_2; /* [sp-28] */
-    int64_t local_3; /* [sp-20] */
-
-    local_0 = 0x600000005;
-    local_1 = 0x800000007;
-    local_2 = 0x200000001;
-    local_3 = 0x400000003;
-    return sum9(x, *(uint32_t *)&local_2, *(uint32_t *)((uint8_t *)&local_2 + 0x4), *(uint32_t *)&local_3, *(uint32_t *)((uint8_t *)&local_3 + 0x4), *(uint32_t *)&local_0, *(uint32_t *)((uint8_t *)&local_0 + 0x4), *(uint32_t *)&local_1, *(uint32_t *)((uint8_t *)&local_1 + 0x4));
+    return sum9(x, 1, 2, 3, 4, 5, 6, 7, 8);
 }
 
 == 0x401580 sum_varargs

@@ -125,7 +125,7 @@ int sum_varargs(int count, ...) {
 
     count_2 = count;
     total = 0;
-    for (i = 0; i < count; i += 1U) {
+    for (i = 0; i < count; i++) {
         total += (uint32_t)va_arg(varargs, int);
     }
     va_end(varargs);

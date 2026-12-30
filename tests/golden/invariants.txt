@@ -115,6 +115,8 @@ go_probe 0x413060 runtime.gcMarkTermination: prints an undefined value
 go_probe 0x43d6c0 runtime.sysmon: prints an undefined value
 go_probe 0x461e00 runtime.spillArgs: reads r12 without assigning it
 go_probe 0x461ec0 runtime.unspillArgs: reads r12 without assigning it
+go_probe_arm64 0x13ce0 runtime.chansend1: reads x30 without assigning it
+go_probe_arm64 0x15490 runtime.selectnbsend: reads x30 without assigning it
 go_probe_arm64 0x176e0 runtime.panicwrap: reads x30 without assigning it
 go_probe_arm64 0x3c5f0 runtime.goPanicIndex: reads x30 without assigning it
 go_probe_arm64 0x3c690 runtime.goPanicIndexU: reads x30 without assigning it
@@ -129,6 +131,7 @@ go_probe_arm64 0x3cb80 runtime.goPanicSlice3C: reads x30 without assigning it
 go_probe_arm64 0x3cc20 runtime.panicshift: reads x30 without assigning it
 go_probe_arm64 0x6a380 runtime.panicunsafeslicelen: reads x30 without assigning it
 go_probe_arm64 0x6ed30 runtime.entersyscall: reads x30 without assigning it
+go_probe_arm64 0x729c0 runtime.morestack: reads x30 without assigning it
 go_probe_arm64 0x72a50 runtime.spillArgs: reads x20 without assigning it
 go_probe_arm64 0x72aa0 runtime.unspillArgs: reads x20 without assigning it
 go_probe_arm64 0x74cb0 runtime.debugCallV2: reads x30 without assigning it
@@ -137,10 +140,14 @@ go_probe_arm64 0x750d0 runtime.duffcopy: reads x20 without assigning it
 go_probe_arm64 0x750d0 runtime.duffcopy: reads x21 without assigning it
 go_probe_arm64_1_27 0x1b130 internal/strconv.shortFloat[go.shape.float64]: reads x2 without assigning it
 go_probe_arm64_1_27 0x1b3a0 internal/strconv.shortFloat[go.shape.float32]: reads x2 without assigning it
+go_probe_arm64_1_27 0x1f150 runtime.chansend1: reads x30 without assigning it
+go_probe_arm64_1_27 0x20840 runtime.selectnbsend: reads x30 without assigning it
 go_probe_arm64_1_27 0x223c0 runtime.panicwrap: reads x30 without assigning it
 go_probe_arm64_1_27 0x4d260 runtime.panicshift: reads x30 without assigning it
 go_probe_arm64_1_27 0x79700 runtime.panicunsafeslicelen: reads x30 without assigning it
 go_probe_arm64_1_27 0x797a0 runtime.panicunsafeslicenilptr: reads x30 without assigning it
+go_probe_arm64_1_27 0x813f0 runtime.entersyscall: reads x30 without assigning it
+go_probe_arm64_1_27 0x84070 runtime.morestack: reads x30 without assigning it
 go_probe_arm64_1_27 0x84100 runtime.spillArgs: reads x20 without assigning it
 go_probe_arm64_1_27 0x84150 runtime.unspillArgs: reads x20 without assigning it
 go_probe_arm64_1_27 0x85f70 runtime.debugCallV2: reads x30 without assigning it
@@ -149,6 +156,8 @@ go_stripped 0x413060 runtime.gcMarkTermination: prints an undefined value
 go_stripped 0x43d6c0 runtime.sysmon: prints an undefined value
 go_stripped 0x461e00 runtime.spillArgs: reads r12 without assigning it
 go_stripped 0x461ec0 runtime.unspillArgs: reads r12 without assigning it
+go_stripped_arm64 0x13ce0 runtime.chansend1: reads x30 without assigning it
+go_stripped_arm64 0x15490 runtime.selectnbsend: reads x30 without assigning it
 go_stripped_arm64 0x176e0 runtime.panicwrap: reads x30 without assigning it
 go_stripped_arm64 0x3c5f0 runtime.goPanicIndex: reads x30 without assigning it
 go_stripped_arm64 0x3c690 runtime.goPanicIndexU: reads x30 without assigning it
@@ -163,6 +172,7 @@ go_stripped_arm64 0x3cb80 runtime.goPanicSlice3C: reads x30 without assigning it
 go_stripped_arm64 0x3cc20 runtime.panicshift: reads x30 without assigning it
 go_stripped_arm64 0x6a380 runtime.panicunsafeslicelen: reads x30 without assigning it
 go_stripped_arm64 0x6ed30 runtime.entersyscall: reads x30 without assigning it
+go_stripped_arm64 0x729c0 runtime.morestack: reads x30 without assigning it
 go_stripped_arm64 0x72a50 runtime.spillArgs: reads x20 without assigning it
 go_stripped_arm64 0x72aa0 runtime.unspillArgs: reads x20 without assigning it
 go_stripped_arm64 0x74cb0 runtime.debugCallV2: reads x30 without assigning it

@@ -86,9 +86,5 @@ int32_t reg_mod(int32_t a0, int32_t a1) {
 -- decompile
 /* vlk pseudo-C: entry @ 0x90 */
 int64_t entry(void) {
-    int64_t local_0; /* [sp-8] */
-
-    *(uint32_t *)((uint8_t *)&local_0 + 0x4) = 5;
-    *(uint32_t *)&local_0 = 35;
-    return local_0;
+    return 0x500000023;
 }

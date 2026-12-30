@@ -80,7 +80,7 @@ _Noreturn void (_Unwind_Resume)(void *);
 void (__cxa_end_catch)(void);
 void *(__cxa_begin_catch)(void *);
 void *vlk_exception_value(void);
-void sub_201a5a(void);
+void sub_201a5a(int64_t a0, int64_t a1);
 void sub_201b20(int64_t a0);
 void sub_201bc0(int64_t a0);
 /* end vlk prelude */
@@ -114,14 +114,14 @@ void sub_201a44(void) {
 == 0x201a50 -
 -- decompile
 /* vlk pseudo-C: sub_201a50 @ 0x201a50 */
-void sub_201a50(void) {
-    sub_201a5a();
+void sub_201a50(int64_t a0) {
+    sub_201a5a(a0, 16);
 }
 
 == 0x201a5a -
 -- decompile
 /* vlk pseudo-C: sub_201a5a @ 0x201a5a */
-void sub_201a5a(void) {
+void sub_201a5a(int64_t a0, int64_t a1) {
 }
 
 == 0x201a60 -
@@ -164,7 +164,7 @@ uint64_t sub_201a80(uint64_t *a0) {
 /* vlk pseudo-C: sub_201aa0 @ 0x201aa0 */
 int64_t sub_201aa0(void *a0) {
     int64_t v1 = sub_201a80(a0);
-    sub_201a5a();
+    sub_201a5a((uintptr_t)a0, 16);
     return v1;
 }
 
@@ -184,8 +184,8 @@ void sub_201abe(void) {
 == 0x201ac0 -
 -- decompile
 /* vlk pseudo-C: sub_201ac0 @ 0x201ac0 */
-void sub_201ac0(void) {
-    sub_201a5a();
+void sub_201ac0(int64_t a0) {
+    sub_201a5a(a0, 8);
 }
 
 == 0x201ad0 -
@@ -243,7 +243,7 @@ void sub_201b1c(void) {
 -- decompile
 /* vlk pseudo-C: sub_201b20 @ 0x201b20 */
 void sub_201b20(int64_t a0) {
-    sub_201a5a();
+    sub_201a5a(a0, 24);
 }
 
 == 0x201b30 -
@@ -319,7 +319,7 @@ void sub_201bb0(void) {
 -- decompile
 /* vlk pseudo-C: sub_201bc0 @ 0x201bc0 */
 void sub_201bc0(int64_t a0) {
-    sub_201a5a();
+    sub_201a5a(a0, 32);
 }
 
 == 0x201bd0 -

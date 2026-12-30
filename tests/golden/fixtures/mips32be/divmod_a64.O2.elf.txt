@@ -146,9 +146,9 @@ int smod10(int x) {
 long long lmod10(long long x) {
     uint64_t v6;
 
-    uint32_t v3 = ((uint32_t (*)())(uintptr_t)g_30518)((uint32_t)((uint64_t)x >> 32), (uint32_t)x, 0, 10);
-    int32_t v4 = v6; /* also returned by the call */
-    return (uint32_t)v4 | (uint64_t)v3 << 32;
+    uint32_t v1 = ((uint32_t (*)())(uintptr_t)g_30518)((uint32_t)((uint64_t)x >> 32), (uint32_t)x, 0, 10);
+    int32_t v2 = v6; /* also returned by the call */
+    return (uint32_t)v2 | (uint64_t)v1 << 32;
 }
 -- references
 0x30518 .got
@@ -224,9 +224,9 @@ int32_t lnegate(int32_t x) {
 long long lmod3(long long x) {
     uint64_t v6;
 
-    uint32_t v3 = ((uint32_t (*)())(uintptr_t)g_30518)((uint32_t)((uint64_t)x >> 32), (uint32_t)x, 0, 3);
-    int32_t v4 = v6; /* also returned by the call */
-    return (uint32_t)v4 | (uint64_t)v3 << 32;
+    uint32_t v1 = ((uint32_t (*)())(uintptr_t)g_30518)((uint32_t)((uint64_t)x >> 32), (uint32_t)x, 0, 3);
+    int32_t v2 = v6; /* also returned by the call */
+    return (uint32_t)v2 | (uint64_t)v1 << 32;
 }
 -- references
 0x30518 .got
@@ -238,9 +238,9 @@ long long lmod3(long long x) {
 long long ldiv3(long long x) {
     uint64_t v6;
 
-    uint32_t v3 = ((uint32_t (*)())(uintptr_t)g_3051c)((uint32_t)((uint64_t)x >> 32), (uint32_t)x, 0, 3);
-    int32_t v4 = v6; /* also returned by the call */
-    return (uint32_t)v4 | (uint64_t)v3 << 32;
+    uint32_t v1 = ((uint32_t (*)())(uintptr_t)g_3051c)((uint32_t)((uint64_t)x >> 32), (uint32_t)x, 0, 3);
+    int32_t v2 = v6; /* also returned by the call */
+    return (uint32_t)v2 | (uint64_t)v1 << 32;
 }
 -- references
 0x3051c .got
@@ -252,9 +252,9 @@ long long ldiv3(long long x) {
 long long ldiv10(long long x) {
     uint64_t v6;
 
-    uint32_t v3 = ((uint32_t (*)())(uintptr_t)g_3051c)((uint32_t)((uint64_t)x >> 32), (uint32_t)x, 0, 10);
-    int32_t v4 = v6; /* also returned by the call */
-    return (uint32_t)v4 | (uint64_t)v3 << 32;
+    uint32_t v1 = ((uint32_t (*)())(uintptr_t)g_3051c)((uint32_t)((uint64_t)x >> 32), (uint32_t)x, 0, 10);
+    int32_t v2 = v6; /* also returned by the call */
+    return (uint32_t)v2 | (uint64_t)v1 << 32;
 }
 -- references
 0x3051c .got

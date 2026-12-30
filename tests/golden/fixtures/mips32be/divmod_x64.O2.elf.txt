@@ -31,9 +31,9 @@ extern uint32_t g_3048c; /* address: 0x3048c */
 long long l3(long long x) {
     uint64_t v6;
 
-    uint32_t v3 = ((uint32_t (*)())(uintptr_t)g_30488)((uint32_t)((uint64_t)x >> 32), (uint32_t)x, 0, 3);
-    int32_t v4 = v6; /* also returned by the call */
-    return (uint32_t)v4 | (uint64_t)v3 << 32;
+    uint32_t v1 = ((uint32_t (*)())(uintptr_t)g_30488)((uint32_t)((uint64_t)x >> 32), (uint32_t)x, 0, 3);
+    int32_t v2 = v6; /* also returned by the call */
+    return (uint32_t)v2 | (uint64_t)v1 << 32;
 }
 -- references
 0x30488 .got
@@ -45,9 +45,9 @@ long long l3(long long x) {
 long long l10(long long x) {
     uint64_t v6;
 
-    uint32_t v3 = ((uint32_t (*)())(uintptr_t)g_30488)((uint32_t)((uint64_t)x >> 32), (uint32_t)x, 0, 10);
-    int32_t v4 = v6; /* also returned by the call */
-    return (uint32_t)v4 | (uint64_t)v3 << 32;
+    uint32_t v1 = ((uint32_t (*)())(uintptr_t)g_30488)((uint32_t)((uint64_t)x >> 32), (uint32_t)x, 0, 10);
+    int32_t v2 = v6; /* also returned by the call */
+    return (uint32_t)v2 | (uint64_t)v1 << 32;
 }
 -- references
 0x30488 .got
@@ -161,9 +161,9 @@ long long pdiv16l(long long x) {
 long long lmod10x(long long x) {
     uint64_t v6;
 
-    uint32_t v3 = ((uint32_t (*)())(uintptr_t)g_3048c)((uint32_t)((uint64_t)x >> 32), (uint32_t)x, 0, 10);
-    int32_t v4 = v6; /* also returned by the call */
-    return (uint32_t)v4 | (uint64_t)v3 << 32;
+    uint32_t v1 = ((uint32_t (*)())(uintptr_t)g_3048c)((uint32_t)((uint64_t)x >> 32), (uint32_t)x, 0, 10);
+    int32_t v2 = v6; /* also returned by the call */
+    return (uint32_t)v2 | (uint64_t)v1 << 32;
 }
 -- references
 0x3048c .got
