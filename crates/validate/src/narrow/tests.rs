@@ -186,7 +186,7 @@ fn random(numbers: &mut Numbers, script: &mut Script, depth: u32) -> [Term; 2] {
         };
         return [leaf; 2];
     }
-    let [written, defined] = match numbers.below(8) {
+    let [written, defined] = match numbers.below(9) {
         0 => {
             let bits = WIDTHS[numbers.below(WIDTHS.len() as u64) as usize];
             random(numbers, script, depth - 1).map(|value| extracted(&t, value, bits))
@@ -203,8 +203,20 @@ fn random(numbers: &mut Numbers, script: &mut Script, depth: u32) -> [Term; 2] {
             let factor = t.constant(numbers.below(1 << 8) << numbers.below(48));
             values.map(|value| t.apply("bvmul", &[value, factor]))
         }
+        3 => {
+            // The low bits of a value wider than a word, as of a lane chosen from a table.
+            let highs = random(numbers, script, depth - 1);
+            let lows = random(numbers, script, depth - 1);
+            let count = t.number(numbers.below(64).into(), 128);
+            let bits = [8, 16, 32][numbers.below(3) as usize];
+            [0, 1].map(|side| {
+                let table = t.concat(&[highs[side], lows[side]]);
+                let lane = t.extract(t.apply("bvlshr", &[table, count]), bits - 1, 0);
+                t.zero_extend(lane, 64 - bits)
+            })
+        }
         choice => {
-            let op = ["bvadd", "bvsub", "bvand", "bvor", "bvxor"][(choice - 3) as usize];
+            let op = ["bvadd", "bvsub", "bvand", "bvor", "bvxor"][(choice - 4) as usize];
             let [first, first_defined] = random(numbers, script, depth - 1);
             let [second, second_defined] = random(numbers, script, depth - 1);
             [

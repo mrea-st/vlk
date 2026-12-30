@@ -248,12 +248,14 @@ impl Terms {
         (node.sort == Sort::Bits(64)).then(|| u64::try_from(value).expect("64 bits"))
     }
 
-    /// The number of bits and the term that `term` is the low bits of, with zeros above.
+    /// The number of bits and the word that `term` is the low bits of, with zeros above.
     pub fn low_of(&self, term: Term) -> Option<(u32, Term)> {
         let (extension, part) = self.indexed("zero_extend", term)?;
         let (extract, whole) = self.indexed("extract", part)?;
         match (&*extension, &*extract) {
-            (&[above], &[high, 0]) if above > 0 && above + high + 1 == 64 => {
+            (&[above], &[high, 0])
+                if above > 0 && above + high + 1 == 64 && self.sort(whole) == Sort::Bits(64) =>
+            {
                 Some((high + 1, whole))
             }
             _ => None,
