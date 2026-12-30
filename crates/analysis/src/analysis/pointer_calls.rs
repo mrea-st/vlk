@@ -1,5 +1,5 @@
 //! The arguments of calls through pointers whose type the debug information
-//! declares, on the targets that pass a 64-bit value as two words.
+//! declares.
 
 use crate::analysis::word_calls;
 use crate::analysis::word_calls::Declared;
@@ -10,7 +10,7 @@ use rustc_hash::FxHashMap;
 
 use vlk_base::target::Isa;
 use vlk_ir::ir::frame::{Address, Rules};
-use vlk_ir::ir::visit::low_word;
+use vlk_ir::ir::visit::unmasked;
 use vlk_ir::ir::{BinOp, Call, Expr, FunctionIr, Stmt, StmtKind};
 use vlk_loader::loader::Image;
 use vlk_types::types::{CType, CallKind, Convention};
@@ -20,7 +20,11 @@ use vlk_types::types::{CType, CallKind, Convention};
 enum Held {
     /// The address this far from the stack pointer on entry.
     Frame(i64),
+    /// An address in the image, or a number.
+    Constant(u64),
     Typed(CType),
+    /// The address this far into an object of the type, where that is known.
+    Within(CType, Option<i64>),
 }
 
 #[derive(Clone, PartialEq)]
@@ -45,19 +49,22 @@ impl State {
         self.stored.retain(|slot| other.stored.contains(slot));
     }
 
-    fn store(&mut self, address: Option<Held>, width: u8, value: Option<Held>) {
+    fn store(&mut self, address: Option<Held>, width: u8, value: Option<Held>, word: i64) {
         let Some(Held::Frame(slot)) = address else {
             return;
         };
         let end = slot + i64::from(width);
-        self.stack.retain(|at, _| *at + 4 <= slot || *at >= end);
-        if width == 4
+        self.stack.retain(|at, _| *at + word <= slot || *at >= end);
+        if i64::from(width) == word
             && let Some(value) = value
         {
             self.stack.insert(slot, value);
         }
-        self.stored
-            .extend((slot..end).step_by(4).filter(|word| word + 4 <= end));
+        self.stored.extend(
+            (slot..end)
+                .step_by(word as usize)
+                .filter(|at| at + word <= end),
+        );
     }
 }
 
@@ -78,16 +85,35 @@ struct Pointers<'a> {
     /// records one that is not the default.
     unnamed: Convention,
     abi: vlk_base::target::FloatAbi,
+    /// The bytes of an address.
+    word: u8,
+    /// Whether the types of the functions are asked for, not where their arguments go.
+    types_only: bool,
 }
 
 impl Pointers<'_> {
     fn entry(&self) -> State {
         let mut state = State {
-            frame: Some(0),
+            // What an i386 callee removes from the stack goes with where its arguments are.
+            frame: (!self.types_only || self.ir.isa != Isa::I386).then_some(0),
             registers: FxHashMap::default(),
             stack: FxHashMap::default(),
             stored: BTreeSet::new(),
         };
+        if self.types_only {
+            let convention = self.ir.declaration.convention;
+            for &register in convention.arguments() {
+                let ty = crate::conventions::declared::parameter_in(
+                    &self.declared.types,
+                    convention,
+                    register,
+                );
+                if let Some(ty) = ty.filter(|ty| ty.is_pointer()) {
+                    state.registers.insert(register, Held::Typed(ty.clone()));
+                }
+            }
+            return state;
+        }
         let params: Option<Vec<CType>> =
             (!crate::conventions::declared::has_aggregate(&self.declared.types))
                 .then(|| {
@@ -125,28 +151,53 @@ impl Pointers<'_> {
         state
     }
 
+    /// `expr` without the masks an address may have.
+    fn bare<'a>(&self, expr: &'a Expr) -> &'a Expr {
+        unmasked(expr, u32::from(self.word) * 8)
+    }
+
+    /// A distance between addresses, whose sums are taken in the bits of one.
+    fn distance(&self, value: u64) -> i64 {
+        if self.word == 4 {
+            i64::from(value as u32 as i32)
+        } else {
+            value as i64
+        }
+    }
+
     fn eval(&self, expr: &Expr, state: &State) -> Option<Held> {
-        match low_word(expr) {
+        match self.bare(expr) {
             Expr::Reg { index, .. } if *index == self.rules.sp => state.frame.map(Held::Frame),
-            Expr::Reg {
-                index,
-                width: 32 | 64,
-            } => state.registers.get(index).cloned(),
+            Expr::Reg { index, width } if *width >= self.word * 8 => {
+                state.registers.get(index).cloned()
+            }
+            Expr::Const(value, _) => Some(Held::Constant(*value)),
             Expr::Bin {
                 op: op @ (BinOp::Add | BinOp::Sub),
                 lhs,
                 rhs,
                 ..
             } => {
-                let Expr::Const(delta, _) = rhs.as_ref() else {
+                let (left, right) = (self.eval(lhs, state), self.eval(rhs, state));
+                if let (Some(held), Some(Held::Constant(delta))) = (&left, &right) {
+                    let delta = self.distance(*delta);
+                    let delta = if *op == BinOp::Add {
+                        delta
+                    } else {
+                        delta.wrapping_neg()
+                    };
+                    if let Some(moved) = self.moved(held, delta) {
+                        return Some(moved);
+                    }
+                }
+                if *op == BinOp::Sub {
                     return None;
-                };
-                // A sum is taken in 32 bits.
-                let delta = i64::from(*delta as u32 as i32);
-                match self.eval(lhs, state)? {
-                    Held::Frame(slot) if *op == BinOp::Add => Some(Held::Frame(slot + delta)),
-                    Held::Frame(slot) => Some(Held::Frame(slot - delta)),
-                    Held::Typed(_) => None,
+                }
+                // The index of an element is added to the address of an array.
+                let of = |held: Option<Held>| self.pointed(held?);
+                match (of(left), of(right)) {
+                    (Some((ty, _)), None) | (None, Some((ty, _))) => Some(Held::Within(ty, None)),
+                    _ => None,
                 }
             }
             Expr::Bin {
@@ -166,60 +217,65 @@ impl Pointers<'_> {
                     .stack()
                     .map(Held::Frame)
             }
-            Expr::Load { addr, width: 4, .. } => self.loaded(addr, state),
+            Expr::Load { addr, width, .. } if *width == self.word => self.loaded(addr, state),
             _ => None,
         }
     }
 
     /// The word at `address`.
+    fn moved(&self, held: &Held, delta: i64) -> Option<Held> {
+        match held {
+            Held::Frame(slot) => Some(Held::Frame(slot.wrapping_add(delta))),
+            Held::Constant(value) => {
+                let kept = vlk_ir::ir::semantics::mask(u32::from(self.word) * 8);
+                Some(Held::Constant(value.wrapping_add_signed(delta) & kept))
+            }
+            Held::Typed(CType::Pointer(target)) => {
+                Some(Held::Within(target.as_ref().clone(), Some(delta)))
+            }
+            Held::Typed(_) => None,
+            Held::Within(ty, offset) => {
+                let offset = offset.map(|offset| offset.wrapping_add(delta));
+                Some(Held::Within(ty.clone(), offset))
+            }
+        }
+    }
+
     fn loaded(&self, address: &Expr, state: &State) -> Option<Held> {
         if let Some(Held::Frame(slot)) = self.eval(address, state) {
-            return state.stack.get(&slot).cloned().or_else(|| {
-                let mut locals = self.declared.types.locals.iter().filter(|local| {
-                    (local.slot..local.slot.saturating_add_unsigned(local.size)).contains(&slot)
-                });
-                let local = locals.next().filter(|_| locals.next().is_none())?;
-                self.part(&local.ty, Some(slot - local.slot))
+            // The type a variable is declared with goes before that of what was stored in it.
+            let mut locals = self.declared.types.locals.iter().filter(|local| {
+                (local.slot..local.slot.saturating_add_unsigned(local.size)).contains(&slot)
             });
+            let local = locals.next().filter(|_| locals.next().is_none());
+            return local
+                .and_then(|local| self.part(&local.ty, Some(slot - local.slot)))
+                .or_else(|| state.stack.get(&slot).cloned());
         }
-        if let Expr::Const(address, _) = low_word(address) {
-            let (start, ty, _) = self.declared.unit.globals.iter().find(|(start, _, size)| {
-                address
-                    .checked_sub(*start)
-                    .is_some_and(|offset| offset < *size)
-            })?;
-            return self.part(ty, i64::try_from(address - start).ok());
-        }
-        let (pointed, offset) = self.pointed(address, state)?;
+        let (pointed, offset) = self.pointed(self.eval(address, state)?)?;
         self.part(&pointed, offset)
     }
 
     /// What the address points into, with the offset where it is known.
-    fn pointed(&self, address: &Expr, state: &State) -> Option<(CType, Option<i64>)> {
-        let address = low_word(address);
-        if let Some(Held::Typed(CType::Pointer(target))) = self.eval(address, state) {
-            return Some((*target, Some(0)));
+    fn pointed(&self, address: Held) -> Option<(CType, Option<i64>)> {
+        match address {
+            Held::Typed(CType::Pointer(target)) => Some((*target, Some(0))),
+            Held::Within(ty, offset) => Some((ty, offset)),
+            Held::Constant(address) => self.global(address),
+            Held::Frame(_) | Held::Typed(_) => None,
         }
-        let Expr::Bin {
-            op: BinOp::Add,
-            lhs,
-            rhs,
-            ..
-        } = address
-        else {
-            return None;
-        };
-        if let Expr::Const(delta, _) = rhs.as_ref() {
-            let delta = i64::from(*delta as u32 as i32);
-            let (target, offset) = self.pointed(lhs, state)?;
-            return Some((target, offset.map(|offset| offset + delta)));
-        }
-        let ((Some((target, _)), None) | (None, Some((target, _)))) =
-            (self.pointed(lhs, state), self.pointed(rhs, state))
-        else {
-            return None;
-        };
-        Some((target, None))
+    }
+
+    /// The type of the global `address` is in, with how far.
+    fn global(&self, address: u64) -> Option<(CType, Option<i64>)> {
+        self.declared
+            .unit
+            .globals
+            .iter()
+            .find_map(|(start, ty, size)| {
+                let offset = address.checked_sub(*start).filter(|offset| offset < size)?;
+                Some((ty.clone(), Some(i64::try_from(offset).ok()?)))
+            })
     }
 
     /// The pointer `offset` bytes into an object of type `ty`, or into an
@@ -227,7 +283,7 @@ impl Pointers<'_> {
     fn part(&self, ty: &CType, offset: Option<i64>) -> Option<Held> {
         match ty {
             CType::Pointer(_) => offset
-                .is_none_or(|offset| offset % 4 == 0)
+                .is_none_or(|offset| offset % i64::from(self.word) == 0)
                 .then(|| Held::Typed(ty.clone())),
             CType::Array(element) => match element.as_ref() {
                 CType::Pointer(_) => self.part(element, offset),
@@ -235,27 +291,26 @@ impl Pointers<'_> {
             },
             CType::Named(name) => {
                 let offset = offset?;
-                let mut members = self
-                    .declared
-                    .unit
-                    .members
-                    .iter()
-                    .chain(&self.declared.unit.embedded_members);
-                let declared = name
-                    .strip_prefix("struct ")
-                    .and_then(|structure| {
-                        members.find(|member| {
-                            member.structure == structure.trim() && member.offset == offset
-                        })
-                    })
-                    .map(|member| member.ty.clone());
-                declared
-                    .or_else(|| self.library_field(name, offset))
-                    .filter(CType::is_pointer)
-                    .map(Held::Typed)
+                self.member(ty, offset)
+                    .or_else(|| self.library_field(name, offset).map(Held::Typed))
+                    .filter(|held| matches!(held, Held::Typed(ty) if ty.is_pointer()))
             }
             _ => None,
         }
+    }
+
+    /// The pointer `offset` bytes into the structure or union `ty`, unless members of a
+    /// union make it one of several.
+    fn member(&self, ty: &CType, offset: i64) -> Option<Held> {
+        let (_, tag) = ty.record()?.split_once(' ')?;
+        let unit = &self.declared.unit;
+        let mut pointers = (unit.members.iter().chain(&unit.union_members))
+            .filter(|member| member.structure == tag && member.offset == offset)
+            .filter(|member| member.ty.is_pointer());
+        let first = &pointers.next()?.ty;
+        pointers
+            .all(|member| member.ty == *first)
+            .then(|| Held::Typed(first.clone()))
     }
 
     /// The type of the word `offset` bytes into the structure a library header declares as
@@ -265,7 +320,7 @@ impl Pointers<'_> {
         vlk_prototypes::prototypes::record(name, self.image)?
             .fields
             .iter()
-            .find(|field| field.offset == offset && field.width == 4)
+            .find(|field| field.offset == offset && field.width == u64::from(self.word))
             .map(|field| vlk_prototypes::prototypes::parse_type(&field.c_type))
     }
 
@@ -296,6 +351,10 @@ impl Pointers<'_> {
         let Some(Held::Typed(CType::Pointer(function))) = self.eval(through, state) else {
             return None;
         };
+        if self.types_only {
+            return matches!(*function, CType::Function { .. })
+                .then(|| (*function, self.unnamed, 0));
+        }
         let CType::Function {
             params,
             ret,
@@ -364,7 +423,7 @@ impl Pointers<'_> {
                 };
             }
             StmtKind::Assign { dest, value, .. } => {
-                match self.eval(value, state).filter(|_| dest.width >= 32) {
+                match (self.eval(value, state)).filter(|_| dest.width >= self.word * 8) {
                     Some(held) => state.registers.insert(dest.index, held),
                     None => state.registers.remove(&dest.index),
                 };
@@ -373,20 +432,20 @@ impl Pointers<'_> {
                 addr, value, width, ..
             } => {
                 let (address, value) = (self.eval(addr, state), self.eval(value, state));
-                state.store(address, *width, value);
+                state.store(address, *width, value, i64::from(self.word));
             }
             StmtKind::Call(call) => {
                 let declared = self.declared(stmt, state);
                 if let (Some((_, _, removed)), Some(frame)) = (&declared, &mut state.frame) {
                     *frame += i64::from(*removed);
                 }
-                for register in call.convention.clobbered() {
+                let written = vlk_ir::ir::visit::statement_writes(stmt);
+                for register in call.convention.clobbered().into_iter().chain(written) {
                     state.registers.remove(&register);
                 }
-                // The callee may change the words of its arguments.
-                for slot in std::mem::take(&mut state.stored) {
-                    state.stack.remove(&slot);
-                }
+                // The callee may change what the stack holds, but not of what type it is.
+                state.stack.retain(|_, held| matches!(held, Held::Typed(_)));
+                state.stored.clear();
                 return declared.map(|(function, convention, _)| (function, convention));
             }
             _ => vlk_ir::ir::visit::for_each_write(stmt, |register| {
@@ -447,30 +506,48 @@ impl Pointers<'_> {
     }
 }
 
+fn calls_through_pointer(ir: &FunctionIr) -> bool {
+    let mut stmts = ir.code.blocks.iter().flat_map(|block| &block.stmts);
+    stmts.any(|stmt| stmt.call().is_some_and(|call| call.through.is_some()))
+}
+
+/// The calls through pointers to declared functions: the block and position of each, and the
+/// type of the function.
+pub(super) fn declared_functions(
+    ir: &FunctionIr,
+    image: &Image,
+    declared: &Declared,
+) -> Vec<(usize, usize, CType)> {
+    if !calls_through_pointer(ir) {
+        return Vec::new();
+    }
+    let pointers = Pointers {
+        ir,
+        image,
+        declared,
+        rules: Rules::of(ir),
+        unnamed: ir.declaration.convention,
+        abi: image.float_abi,
+        word: vlk_arch::arch::pointer_bytes(ir.isa),
+        types_only: true,
+    };
+    let (sites, _) = pointers.sites();
+    let sites = sites.into_iter();
+    sites
+        .map(|site| (site.block, site.position, site.function))
+        .collect()
+}
+
 /// Gives each call through a pointer to a declared function its arguments,
-/// its result and the bytes the callee removes from the stack.
+/// its result and the bytes the callee removes from the stack, on the targets that pass a
+/// 64-bit value as two words.
 pub(super) fn place_arguments(ir: &mut FunctionIr, image: &Image, declared: Option<&Declared>) {
     let Some(declared) =
         declared.filter(|_| vlk_arch::arch::register_pairs(ir.isa) && !ir.code.blocks.is_empty())
     else {
         return;
     };
-    let through_pointer = |stmt: &Stmt| {
-        matches!(
-            stmt.call(),
-            Some(Call {
-                through: Some(_),
-                ..
-            })
-        )
-    };
-    if !ir
-        .code
-        .blocks
-        .iter()
-        .flat_map(|block| &block.stmts)
-        .any(through_pointer)
-    {
+    if !calls_through_pointer(ir) {
         return;
     }
     let abi = image.float_abi;
@@ -482,6 +559,8 @@ pub(super) fn place_arguments(ir: &mut FunctionIr, image: &Image, declared: Opti
             rules: Rules::of(ir),
             unnamed,
             abi,
+            word: 4,
+            types_only: false,
         }
         .sites()
     };

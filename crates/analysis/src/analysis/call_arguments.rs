@@ -786,6 +786,7 @@ pub(super) fn set_up_arguments(
 
 /// A call through a pointer to a declared function.
 pub(super) struct DeclaredCall {
+    block: usize,
     position: usize,
     at: u64,
     function: CType,
@@ -800,44 +801,33 @@ impl DeclaredCall {
     }
 }
 
-/// Those calls of the entry block, but for the ones whose declaration is known already. Where
-/// the function was `rewritten` other variables may hold what was in the registers.
+/// Those calls, but for the ones whose declaration is known already. Where the function was
+/// `rewritten` other variables may hold what was in the registers.
 pub(super) fn declared_calls(
     ir: &FunctionIr,
     image: &vlk_loader::loader::Image,
     declared: Option<&Declared>,
     rewritten: bool,
 ) -> Vec<DeclaredCall> {
-    let mut calls = Vec::new();
-    let (Some(declared), Some(block)) = (declared, ir.code.blocks.first()) else {
-        return calls;
+    let Some(declared) = declared else {
+        return Vec::new();
     };
-    let word = u32::from(vlk_arch::arch::pointer_bits(ir.isa));
-    let mut entered = Entered::default();
-    for (position, stmt) in block.stmts.iter().enumerate() {
-        if let Some(at) = stmt
-            .at
-            .filter(|at| !ir.calls.pointer_calls.contains_key(at))
-            && let Some(call) = stmt.call()
-            && let Call {
-                target: None,
-                through: Some(through),
-                ..
-            } = call
-            && let Some(through) = entered.terms(through, word)
-            && let Some(function) =
-                declared_function(&through, declared, ir.declaration.convention, ir.isa)
-        {
-            calls.push(DeclaredCall {
-                position,
-                at,
-                passed: declared_arguments(image, declared, &function, call, rewritten),
-                function,
-            });
+    let calls = super::pointer_calls::declared_functions(ir, image, declared).into_iter();
+    let calls = calls.filter_map(|(block, position, function)| {
+        let stmt = &ir.code.blocks[block].stmts[position];
+        let at = stmt.at?;
+        if ir.calls.pointer_calls.contains_key(&at) {
+            return None;
         }
-        entered.follow(stmt, word);
-    }
-    calls
+        Some(DeclaredCall {
+            block,
+            position,
+            at,
+            passed: declared_arguments(image, declared, &function, stmt.call()?, rewritten),
+            function,
+        })
+    });
+    calls.collect()
 }
 
 /// The convention `call` follows where the function it reaches has the type `function`: on
@@ -909,7 +899,7 @@ pub(super) fn pass_declared(
     rewritten: bool,
 ) {
     for found in declared_calls(ir, image, declared, rewritten) {
-        let Some(call) = ir.code.blocks[0].stmts[found.position].call_mut() else {
+        let Some(call) = ir.code.blocks[found.block].stmts[found.position].call_mut() else {
             continue;
         };
         let Some((signature, arguments)) = found.passed else {
@@ -1012,82 +1002,6 @@ fn in_entry_terms(
             in_entry_terms(lhs, word, values, touched)?,
             in_entry_terms(rhs, word, values, touched)?,
         )),
-        _ => None,
-    }
-}
-
-/// The function type the debug information declares for the pointer
-/// `through`, written in the registers as the function was entered: a
-/// parameter of the function, whose convention is `own`, a global, or a
-/// member of a global structure or of one a parameter points to.
-fn declared_function(
-    through: &Expr,
-    declared: &Declared,
-    own: Convention,
-    isa: vlk_base::target::Isa,
-) -> Option<CType> {
-    let parameter =
-        |register| crate::conventions::declared::parameter_in(&declared.types, own, register);
-    let word = vlk_arch::arch::pointer_bytes(isa);
-    let pointer = match through {
-        Expr::Reg { index, .. } => parameter(*index)?.clone(),
-        Expr::Load { addr, width, .. } if *width == word => {
-            let (base, offset) = match addr.as_ref() {
-                Expr::Const(address, _) => {
-                    let (global, ty, _) =
-                        declared.unit.globals.iter().find(|(global, _, size)| {
-                            address
-                                .checked_sub(*global)
-                                .is_some_and(|within| within < *size)
-                        })?;
-                    let pointer = if address == global {
-                        ty.clone()
-                    } else {
-                        let structure = ty.structure()?;
-                        let offset = i64::try_from(address - global).ok()?;
-                        declared
-                            .unit
-                            .members
-                            .iter()
-                            .find(|member| {
-                                member.structure == structure && member.offset == offset
-                            })?
-                            .ty
-                            .clone()
-                    };
-                    return function(&pointer);
-                }
-                Expr::Reg { index, .. } => (*index, 0),
-                Expr::Bin {
-                    op: BinOp::Add,
-                    lhs,
-                    rhs,
-                    ..
-                } => match (lhs.as_ref(), rhs.as_ref()) {
-                    (Expr::Reg { index, .. }, Expr::Const(offset, _)) => (*index, *offset as i64),
-                    _ => return None,
-                },
-                _ => return None,
-            };
-            let structure = parameter(base)?;
-            let structure = structure.pointee_struct()?;
-            declared
-                .unit
-                .members
-                .iter()
-                .find(|member| member.structure == structure && member.offset == offset)?
-                .ty
-                .clone()
-        }
-        _ => return None,
-    };
-    function(&pointer)
-}
-
-fn function(pointer: &CType) -> Option<CType> {
-    match pointer {
-        CType::Pointer(function) => Some(function.as_ref().clone())
-            .filter(|function| matches!(function, CType::Function { .. })),
         _ => None,
     }
 }

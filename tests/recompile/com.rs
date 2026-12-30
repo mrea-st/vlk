@@ -21,6 +21,8 @@ fn com_method_printing_refuses_unsupported_uses_and_preserves_saved_tables() {
         .unwrap();
     for variant in 0..5 {
         let mut ir = original.clone();
+        // The declaration recorded for the call does not hold for what it is made to be.
+        ir.calls.pointer_calls.clear();
         match variant {
             0 => ir.declaration.params[0].ty = CType::pointer_to(CType::Void),
             1 => {

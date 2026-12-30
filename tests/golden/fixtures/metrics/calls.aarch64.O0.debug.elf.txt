@@ -49,7 +49,7 @@ int (*pick_op(int which))(int) {
 /* vlk pseudo-C: apply_table @ 0x21037c */
 /* ref: 0x2206f0 .data.rel.ro */
 int apply_table(unsigned int index, int x) {
-    return ((uint64_t (*)())(table[index % 3]))(x);
+    return (table[index % 3])(x);
 }
 -- references
 0x2206f0 .data.rel.ro

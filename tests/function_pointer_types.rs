@@ -500,3 +500,98 @@ fn a_function_follows_the_convention_it_names() {
         }
     }
 }
+
+/// The pointer is followed through the whole function: past branches and calls, through the
+/// frame, and from globals and arrays of pointers.
+#[test]
+fn declared_pointers_are_followed_through_the_whole_function() {
+    let source = "struct ops { long tag; short (*narrow)(int); struct ops *next; };\n\
+                  struct holder { long tag; struct ops in; };\n\
+                  struct ops global; short (*list[4])(int); int g(int);\n\
+                  int after_branch(int x, struct ops *o) {\n\
+                      if (x > 3) return o->narrow(x) + 1; return 7; }\n\
+                  int after_call(int x, struct ops *o) { g(x); return o->narrow(x) + 1; }\n\
+                  int in_loop(int x, struct ops *o) {\n\
+                      int s = 0; for (int i = 0; i < x; i++) s += o->narrow(i); return s; }\n\
+                  int nested(int x, struct holder *h) { return h->in.narrow(x) + 1; }\n\
+                  int chained(int x, struct ops *o) { return o->next->narrow(x) + 1; }\n\
+                  int from_global(int x, int y) { return global.narrow(x) + 1; }\n\
+                  int from_list(int x, int y) { return list[y](x) + 1; }\n\
+                  int element(int x, short (**table)(int), int i) { return table[i](x) + 1; }\n\
+                  int after_float(double d, int x, struct ops *o) { return o->narrow(x) + 1; }\n";
+    for target in [
+        "x86_64-linux-gnu",
+        "x86_64-pc-windows-gnu",
+        "aarch64-linux-gnu",
+        "riscv64-linux-gnu",
+        "powerpc64le-linux-gnu",
+        "mips64el-linux-gnuabi64",
+        "i686-linux-gnu",
+        "armv7-linux-gnueabihf",
+        "riscv32-linux-gnu",
+    ] {
+        for level in ["-O0", "-O2"] {
+            let target_flag = format!("--target={target}");
+            let flags = [target_flag.as_str(), level, "-g"];
+            let Some(mut binary) = common::compiler::object("whole-function", &flags, source)
+            else {
+                continue;
+            };
+            for name in [
+                "after_branch",
+                "after_call",
+                "in_loop",
+                "nested",
+                "chained",
+                "from_global",
+                "from_list",
+                "element",
+                "after_float",
+            ] {
+                // There the index is added to the address of the offset table first.
+                if (target, name) == ("i686-linux-gnu", "from_list") {
+                    continue;
+                }
+                let code = decompiled(&mut binary, name);
+                // Where registers hold 32 bits the parameter may be printed as a copy.
+                let whole = name == "in_loop"
+                    || ["(x)", "(v1)", "(v2)"]
+                        .iter()
+                        .any(|passed| code.contains(passed));
+                assert!(whole, "{target} {level}\n{code}");
+                assert!(!code.contains("(*)()"), "{target} {level}\n{code}");
+                // Nothing declares what `g` takes.
+                let unknown = "/* unknown call arguments */";
+                let of_pointer = (code.lines())
+                    .any(|line| line.contains(unknown) && !line.contains(&format!("{unknown} g(")));
+                assert!(!of_pointer, "{target} {level}\n{code}");
+            }
+        }
+    }
+}
+
+/// Which member of a union a call goes through is not known where they declare different
+/// functions, so the declaration of none decides what it passes.
+#[test]
+fn a_called_member_of_a_union_is_none_of_them() {
+    let source = "union both { short (*narrow)(int); long (*two)(long, long); };\n\
+                  struct ops { long tag; union both in; };\n\
+                  long inside(struct ops *o, long y) { return o->in.two(7, y) + 1; }\n\
+                  long direct(union both *u, long y) { return u->two(7, y) + 1; }\n";
+    for target in [
+        "x86_64-linux-gnu",
+        "aarch64-linux-gnu",
+        "i386-linux-gnu",
+        "armv7-linux-gnueabihf",
+    ] {
+        let target_flag = format!("--target={target}");
+        let flags = [target_flag.as_str(), "-O2", "-g"];
+        let Some(mut binary) = common::compiler::object("called-union", &flags, source) else {
+            continue;
+        };
+        for name in ["inside", "direct"] {
+            let code = decompiled(&mut binary, name);
+            assert!(!code.contains("(7) + 1"), "{target}\n{code}");
+        }
+    }
+}

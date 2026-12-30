@@ -99,7 +99,7 @@ fn call(named: Convention, code: &[&[u8]]) -> (Convention, Option<Vec<Expr>>, u6
             at: None,
             kind: StmtKind::Assign { dest, value },
         } if dest.index == vlk_arch::arch::stack_pointer(Isa::I386) => {
-            match super::low_word(value) {
+            match vlk_ir::ir::visit::low_word(value) {
                 Expr::Bin { rhs, .. } => match rhs.as_ref() {
                     Expr::Const(bytes, _) => *bytes,
                     other => panic!("{other:?}"),
@@ -264,6 +264,8 @@ fn a_method_of_a_library_interface_takes_what_its_header_declares() {
     for ty in [CType::pointer_to(CType::Void), CType::U32] {
         let mut other = FunctionTypes::clone(&types);
         other.params[0].1 = Some(ty);
+        // The parameter is listed there too.
+        other.locals.clear();
         assert_eq!(methods(&lifted, &other), 0);
     }
 }
