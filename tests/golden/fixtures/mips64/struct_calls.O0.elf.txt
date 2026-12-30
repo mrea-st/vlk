@@ -77,7 +77,7 @@ int state_step(struct state *s, int flush) {
     if (s->start < 0) {
         s->start = s->position;
     }
-    uint32_t v8 = s->valid;
+    int32_t v8 = s->valid;
     return v8;
 }
 
@@ -91,6 +91,6 @@ int stream_run(struct stream *strm, int flush) {
     }
     int32_t v2 = state_step(v1, flush);
     strm->total += v1->pending;
-    uint32_t v5 = v2;
+    int32_t v5 = v2;
     return v5;
 }

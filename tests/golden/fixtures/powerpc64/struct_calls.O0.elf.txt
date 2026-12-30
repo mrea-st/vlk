@@ -78,7 +78,7 @@ int state_step(struct state *s, int flush) {
     if (s->start < 0) {
         s->start = s->position;
     }
-    uint32_t v5 = s->valid;
+    int32_t v5 = s->valid;
     return v5;
 }
 

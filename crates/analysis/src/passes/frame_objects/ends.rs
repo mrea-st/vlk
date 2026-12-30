@@ -71,7 +71,7 @@ fn sides(expr: &mut Expr) -> Option<[&mut Expr; 2]> {
 }
 
 /// Whether `is` holds for a side of a comparison in `stmt`.
-fn compares(stmt: &Stmt, is: &impl Fn(&Expr) -> bool) -> bool {
+pub fn compares(stmt: &Stmt, is: &impl Fn(&Expr) -> bool) -> bool {
     fn within(expr: &Expr, is: &impl Fn(&Expr) -> bool) -> bool {
         let compared = match expr {
             Expr::Bin {

@@ -12,6 +12,7 @@ use vlk_ir::ir::{Expr, FunctionIr, RegRef, Stmt, StmtKind};
 
 use super::forward::{below, part};
 use super::writes::Writes;
+use crate::passes::frame_objects::compares;
 
 /// Turns each slot of the function's own frame that is stored whole before it or a part of
 /// it is loaded, on every path, into variables, but for those read after an exception.
@@ -141,7 +142,16 @@ fn slots(ir: &FunctionIr, frame: &Frame) -> Vec<Slot> {
         })
         .collect();
     slots.sort_unstable();
+    let sp = vlk_arch::arch::stack_pointer(ir.isa);
     frame.visit(&ir.code.blocks, |state, _, stmt| {
+        // A variable has no address the code could compare.
+        let address = |side: &Expr| {
+            let names_sp = matches!(side, Expr::Reg { index, .. } if *index == sp);
+            state.value(side).in_frame().filter(|_| !names_sp)
+        };
+        if compares(stmt, &|side| address(side).is_some()) {
+            slots.retain(|(at, _)| !compares(stmt, &|side| address(side) == Some(*at)));
+        }
         if matches!(&stmt.kind, StmtKind::Call(_) | StmtKind::Machine { .. }) {
             let writes = Writes::of(stmt, state, ir.declaration.convention);
             slots.retain(|(at, bytes)| writes.leaves(*at, *bytes));
@@ -231,12 +241,6 @@ fn promote(ir: &mut FunctionIr) -> bool {
         return false;
     }
     let left = registers.len() < set.len();
-    let calls = ir
-        .code
-        .blocks
-        .iter()
-        .flat_map(|block| &block.stmts)
-        .any(|stmt| matches!(&stmt.kind, StmtKind::Call(_)));
     let big_endian = ir.big_endian;
     for (block, code) in ir.code.blocks.iter_mut().enumerate() {
         if frame.entry(block).is_none() {
@@ -277,21 +281,6 @@ fn promote(ir: &mut FunctionIr) -> bool {
     let mut split: Vec<RegisterIndex> = registers.values().copied().collect();
     split.sort_unstable();
     crate::ssa::split_variables(ir, &split);
-    if calls {
-        let bytes: FxHashMap<RegisterIndex, u8> = registers
-            .iter()
-            .map(|((_, bytes), register)| (*register, *bytes))
-            .collect();
-        for (variable, source) in &ir.code.variable_registers {
-            if let Some(&bytes) = bytes.get(source) {
-                let ty = vlk_types::types::CType::Int {
-                    bytes,
-                    signed: false,
-                };
-                ir.types.value_types.insert(*variable, ty);
-            }
-        }
-    }
     // The first variable of a slot stands for the slot, which leaves the register free.
     let mut first: FxHashMap<RegisterIndex, RegisterIndex> = FxHashMap::default();
     for (variable, source) in &mut ir.code.variable_registers {

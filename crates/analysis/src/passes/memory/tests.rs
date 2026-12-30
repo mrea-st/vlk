@@ -1206,6 +1206,66 @@ fn a_slot_becomes_a_variable_beside_a_trap_unless_the_code_behind_it_uses_the_sl
 }
 
 #[test]
+fn a_counter_in_a_slot_has_the_sign_of_its_comparison() {
+    // sp -= 32; i = 0; do { f(); i++; } while (i < 10); return i, with i at sp + 8.
+    use vlk_types::types::{CType, Convention};
+    let sp = vlk_arch::arch::stack_pointer(Isa::X86_64);
+    let slot = || Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::number(8));
+    let types = |less| {
+        let frame = Expr::bin(BinOp::Sub, Expr::reg(sp, 64), Expr::number(32));
+        let mut call = Call::to(0x1000, Convention::SysV);
+        call.args = Some(Vec::new());
+        let next = Expr::bin(BinOp::Add, Expr::load(slot(), 4), Expr::number(1));
+        let blocks = vec![
+            vec![
+                Stmt::assign(RegRef::new(sp, 64), frame),
+                Stmt::store(slot(), Expr::number(0), 4),
+            ],
+            vec![
+                Stmt::from(call),
+                Stmt::store(slot(), next, 4),
+                Stmt::brif(less, Expr::load(slot(), 4), Expr::number(10), 0x10),
+            ],
+            vec![Stmt::ret(Expr::load(slot(), 4))],
+        ];
+        let mut ir = crate::testing::function(Isa::X86_64, blocks);
+        super::promote_frame_slots(&mut ir);
+        let mut types = crate::types::variables::types(&ir);
+        types.remove(&sp);
+        let mut types: Vec<CType> = types.into_values().collect();
+        types.dedup();
+        types
+    };
+    assert_eq!(types(Cond::Lt), [CType::I32]);
+    assert_eq!(types(Cond::Cc), [CType::U32]);
+}
+
+#[test]
+fn a_slot_whose_address_the_code_compares_stays_in_the_frame() {
+    // if (r7 != sp - 16) *(sp - 16) = r6, with the address of the slot or of the next one.
+    let sp = vlk_arch::arch::stack_pointer(Isa::X86_64);
+    let slot = |below| Expr::bin(BinOp::Sub, Expr::reg(sp, 64), Expr::number(below));
+    let left = |compared: Expr| {
+        let blocks = vec![
+            vec![
+                Stmt::store(slot(16), Expr::number(0), 8),
+                Stmt::brif(Cond::Eq, compared, Expr::reg(7, 64), 0x20),
+            ],
+            vec![Stmt::store(slot(16), Expr::reg(6, 64), 8)],
+            vec![Stmt::ret(Expr::load(slot(16), 8))],
+        ];
+        let mut ir = crate::testing::function(Isa::X86_64, blocks);
+        super::promote_frame_slots(&mut ir);
+        let stmts = ir.code.blocks.iter().flat_map(|block| &block.stmts);
+        stmts
+            .filter(|stmt| matches!(stmt.kind, StmtKind::Store { .. }))
+            .count()
+    };
+    assert_eq!(left(slot(16)), 2);
+    assert_eq!(left(slot(24)), 0);
+}
+
+#[test]
 fn a_slot_stored_whole_becomes_a_variable_where_a_part_of_it_is_read() {
     // *(u32 *)(sp - 8) = r3; if (r4) *(u32 *)(sp - 8) = 5; return the byte at sp - 8 + n.
     let sp = vlk_arch::arch::stack_pointer(Isa::PowerPc);

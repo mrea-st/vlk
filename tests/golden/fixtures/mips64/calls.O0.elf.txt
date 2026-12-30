@@ -73,7 +73,7 @@ int factorial(int n) {
     if (n < 2) {
         return 1;
     }
-    uint32_t v3 = n * (uint32_t)factorial((uint32_t)n - 1);
+    int32_t v3 = n * (uint32_t)factorial((uint32_t)n - 1);
     return v3;
 }
 
@@ -84,7 +84,7 @@ int is_odd(int n) {
     if (n == 0) {
         return 0;
     }
-    uint32_t v2 = is_even((int32_t)((uint32_t)n - 1));
+    int32_t v2 = is_even((int32_t)((uint32_t)n - 1));
     return v2;
 }
 
@@ -95,7 +95,7 @@ int is_even(int n) {
     if (n == 0) {
         return 1;
     }
-    uint32_t v2 = is_odd((int32_t)((uint32_t)n - 1));
+    int32_t v2 = is_odd((int32_t)((uint32_t)n - 1));
     return v2;
 }
 

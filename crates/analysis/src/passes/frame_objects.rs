@@ -16,6 +16,7 @@ use crate::observer::{ArgumentReach, FrameObjects};
 pub use accesses::{FrameAccess, frame_accesses, frame_operands, offset_local, stack_arguments};
 use buffers::{Slots, buffer_extents, lowest_frame};
 pub use debug::candidates;
+pub(crate) use ends::compares;
 pub use ends::{End, end_parts, write_ends};
 use vlk_ir::ir::frame::Displacements;
 
