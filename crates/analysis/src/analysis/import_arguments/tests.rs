@@ -103,6 +103,7 @@ fn sites_to(blocks: Vec<Vec<Stmt>>, targets: &[u64]) -> Vec<Site> {
         &targets.iter().copied().collect(),
         &Default::default(),
         &|_| vlk_program::program::FloatLeft::Float,
+        &|| false,
     )
 }
 
@@ -1256,7 +1257,7 @@ fn a_saved_register_of_a_variadic_function_is_no_parameter() {
         stmts.extend((32..48).map(|half| store(half, -0xc0 + 8 * i64::from(half - 32))));
         stmts.push(Stmt::ret(Expr::reg(0, 64)));
         let blocks = [Block { start: 0, stmts }];
-        super::read_on_entry(&image(), &blocks, Convention::Aapcs64)
+        super::read_on_entry(&image(), &blocks, Convention::Aapcs64, None)
     };
     let variadic = read(2);
     assert_eq!(variadic.parameters, [0].into_iter().collect());

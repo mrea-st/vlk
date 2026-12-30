@@ -10,6 +10,7 @@ mod named;
 mod pairs;
 mod pointers;
 mod result_address;
+mod unread;
 
 use std::cell::LazyCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -1652,7 +1653,10 @@ fn all(program: &Program) -> ImportArguments {
         read.insert(caller, reads_of(program, caller, &blocks));
         let through = register_calls(program, caller, &blocks);
         let cfg = LazyCell::new(|| Cfg::normal(&blocks));
-        for mut site in sites_of(image, &blocks, convention, &targets, &through, &leaves) {
+        let variadic = || declared_named(program, caller).is_some();
+        for mut site in sites_of(
+            image, &blocks, convention, &targets, &through, &leaves, &variadic,
+        ) {
             if !imports.contains(&site.target) {
                 site = given::holding_results(program, convention, &blocks, &cfg, true, site);
             }
@@ -2225,7 +2229,10 @@ pub(super) fn set_for_call(
     let through = register_calls(program, caller, &blocks);
     let targets = FxHashSet::from_iter([callee]);
     let leaves = |stmt: &Stmt| given::left(program, stmt);
-    let sites = sites_of(image, &blocks, convention, &targets, &through, &leaves);
+    let variadic = || declared_named(program, caller).is_some();
+    let sites = sites_of(
+        image, &blocks, convention, &targets, &through, &leaves, &variadic,
+    );
     let site = sites.into_iter().find(|site| site.at == Some(at))?;
     let registers = |registers: &[RegisterIndex], states: &[Register]| {
         let set =
@@ -2258,7 +2265,10 @@ fn states_in(
     let through = register_calls(program, caller, &blocks);
     let targets = FxHashSet::from_iter([callee]);
     let leaves = |stmt: &Stmt| given::left(program, stmt);
-    let sites = sites_of(image, &blocks, convention, &targets, &through, &leaves);
+    let variadic = || declared_named(program, caller).is_some();
+    let sites = sites_of(
+        image, &blocks, convention, &targets, &through, &leaves, &variadic,
+    );
     let of = |registers: &[RegisterIndex], states: &[Register]| {
         let position = registers.iter().position(|other| *other == register)?;
         Some(states[..=position].to_vec())
@@ -2394,11 +2404,19 @@ fn given_floats(
     }
     let targets = through.values().copied().collect();
     let leaves = |stmt: &Stmt| given::left(program, stmt);
-    sites_of(image, blocks, convention, &targets, &through, &leaves)
-        .into_iter()
-        .filter(|site| site.floats.first() == Some(&Register::Given))
-        .map(|site| !site.target)
-        .collect()
+    sites_of(
+        image,
+        blocks,
+        convention,
+        &targets,
+        &through,
+        &leaves,
+        &|| false,
+    )
+    .into_iter()
+    .filter(|site| site.floats.first() == Some(&Register::Given))
+    .map(|site| !site.target)
+    .collect()
 }
 
 /// Where `stmt`, a call under `convention` that lists nothing, goes through a pointer.
@@ -2573,25 +2591,34 @@ fn entry_reads<'a>(
     found
 }
 
-/// What `blocks`, the code of a function, tell of its argument registers.
-fn read_on_entry(image: &Image, blocks: &[Block], convention: Convention) -> EntryReads {
+/// What `blocks`, the code of a function, tell of its argument registers. `declared` is how many
+/// of them the named arguments of a variadic function take, where it is declared.
+fn read_on_entry(
+    image: &Image,
+    blocks: &[Block],
+    convention: Convention,
+    declared: Option<usize>,
+) -> EntryReads {
     let reads = entry_reads(image, blocks, convention);
     let layout = convention.variadic();
     // One that stores an aggregate it takes in registers looks the same where the saves
-    // join the arguments on the stack.
-    let named = layout
-        .filter(|layout| layout.has_register_area())
-        .map_or(0, |_| {
-            let further = super::variadic::further_arguments(
-                image.isa,
-                crate::conventions::words::high_first(image),
-                None,
-                convention,
-                blocks,
-                &landing_pads(image, blocks),
-            );
-            usize::from(further.from)
-        });
+    // join the arguments on the stack: only the declaration tells them apart.
+    let shown = || {
+        layout
+            .filter(|layout| layout.has_register_area())
+            .map_or(0, |_| {
+                let further = super::variadic::further_arguments(
+                    image.isa,
+                    crate::conventions::words::high_first(image),
+                    None,
+                    convention,
+                    blocks,
+                    &landing_pads(image, blocks),
+                );
+                usize::from(further.from)
+            })
+    };
+    let named = declared.unwrap_or_else(shown);
     let further: FxHashSet<RegisterIndex> = match named {
         0 => FxHashSet::default(),
         named => (convention.arguments().iter().skip(named).copied()).collect(),
@@ -2636,23 +2663,37 @@ fn reads_of(program: &Program, addr: u64, blocks: &[Block]) -> Arc<EntryReads> {
     let known = &program.facts().entry_reads;
     known.get_or(addr, || {
         let convention = crate::lift::convention_of(program, addr);
-        Arc::new(read_on_entry(program.image(), blocks, convention))
+        let named = declared_named(program, addr);
+        Arc::new(read_on_entry(program.image(), blocks, convention, named))
     })
 }
 
-/// The registers the debug information puts the parameters of a function in, where it
-/// tells the place of each.
+/// How many argument registers the named arguments of a variadic function take, where it is
+/// declared.
+fn declared_named(program: &Program, function: u64) -> Option<usize> {
+    let (registers, variadic) = declared_places(program, function)?;
+    let arguments = crate::lift::convention_of(program, function).arguments();
+    let last = (arguments.iter()).rposition(|register| registers.contains(register));
+    variadic.then(|| last.map_or(0, |last| last + 1))
+}
+
+/// The registers the declaration of a function puts its parameters in, where that tells the
+/// place of each.
 fn declared_registers(program: &Program, function: u64) -> Option<FxHashSet<RegisterIndex>> {
+    declared_places(program, function)
+        .filter(|(_, variadic)| !variadic)
+        .map(|(registers, _)| registers)
+}
+
+/// The registers it puts the named ones in, and whether further ones follow.
+fn declared_places(program: &Program, function: u64) -> Option<(FxHashSet<RegisterIndex>, bool)> {
     let image = program.image();
     if let Ok(Some(declared)) = super::calls::declaration(image, function)
         && let Ok(abi) = &declared.signature.abi
     {
-        return (!declared.signature.variadic).then(|| registers_of(abi));
+        return Some((registers_of(abi), declared.signature.variadic));
     }
     let types = vlk_loader::loader::dwarf::function_types(image, function)?;
-    if types.variadic {
-        return None;
-    }
     let abi = vlk_types::types::Abi {
         floats: crate::conventions::runtime::float_abi_at(image, function),
         ..image.abi(crate::lift::convention_of(program, function))
@@ -2667,7 +2708,7 @@ fn declared_registers(program: &Program, function: u64) -> Option<FxHashSet<Regi
     } else {
         crate::conventions::declared::places(&types, abi).ok()?
     };
-    Some(registers_of(&places))
+    Some((registers_of(&places), types.variadic))
 }
 
 /// The registers in which `places` passes the parameters, or their addresses.
@@ -2695,7 +2736,8 @@ pub(crate) fn register_parameters(
     blocks: &[Block],
 ) -> FxHashMap<RegisterIndex, bool> {
     let convention = crate::lift::convention_of(program, function);
-    let read = read_on_entry(program.image(), blocks, convention);
+    let named = declared_named(program, function);
+    let read = read_on_entry(program.image(), blocks, convention, named);
     parameters_of(program, function, Arc::new(read)).0
 }
 
@@ -2802,7 +2844,10 @@ impl Parameters<'_> {
                 let through = register_calls(self.program, caller, &blocks);
                 let leaves = |stmt: &Stmt| given::left(self.program, stmt);
                 let cfg = LazyCell::new(|| Cfg::normal(&blocks));
-                for site in sites_of(image, &blocks, convention, &targets, &through, &leaves) {
+                let variadic = || declared_named(self.program, caller).is_some();
+                for site in sites_of(
+                    image, &blocks, convention, &targets, &through, &leaves, &variadic,
+                ) {
                     let site =
                         given::holding_results(self.program, convention, &blocks, &cfg, true, site);
                     let site = handing(site, &registers, |register| {
@@ -3290,6 +3335,7 @@ fn sites_of(
     targets: &FxHashSet<u64>,
     through: &FxHashMap<(usize, usize), u64>,
     leaves: &dyn Fn(&Stmt) -> FloatLeft,
+    variadic: &dyn Fn() -> bool,
 ) -> Vec<Site> {
     let integers = convention.arguments();
     let registers: Vec<RegisterIndex> = integers
@@ -3306,6 +3352,7 @@ fn sites_of(
     let float_result = (registers.iter())
         .position(|register| float_registers(image, convention).first() == Some(register));
     let frame = frame_registers(blocks, image.isa);
+    let unread = LazyCell::new(|| unread::unread_lists(image.isa, convention, blocks));
     let doubles = crate::analysis::word_calls::doubles_in_registers(image, convention, blocks);
     // Where floats have registers of their own, they may be what is on the stack.
     let full = if convention.stack_arguments().is_some()
@@ -3457,6 +3504,20 @@ fn sites_of(
                         && let Some(argument) = integers.iter().position(|each| each == register)
                     {
                         stored.push((argument, (block, position)));
+                    }
+                    // A list whose variable nothing reads is there for the call, as an argument.
+                    // Without a declaration, the variable may be an argument itself.
+                    let address = |source: &Source| {
+                        matches!(source, Source::Write(at, write)
+                            if matches!(&blocks[*at].stmts[*write].kind,
+                                StmtKind::Assign { value, .. } if based_on(value, &frame)))
+                    };
+                    if integers.contains(register)
+                        && sources.iter().all(address)
+                        && variadic()
+                        && unread.contains(&(block, position))
+                    {
+                        continue;
                     }
                     kept.extend(sources.iter().filter_map(|source| match source {
                         Source::Write(at, write) => Some((*at, *write)),

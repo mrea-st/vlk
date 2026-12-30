@@ -18,11 +18,19 @@ pub(super) struct Plan {
     left: Vec<i64>,
     last: String,
     pub result: String,
+    /// What the names of the list and its macros begin with where the function declares a
+    /// convention whose list is not the platform's.
+    prefix: &'static str,
 }
 
 impl Plan {
     pub fn names(&self) -> impl Iterator<Item = &str> {
         self.lists.iter().map(|(_, name)| name.as_str())
+    }
+
+    pub fn declarations(&self) -> impl Iterator<Item = String> {
+        let list = move |name| format!("{}va_list {name};", self.prefix);
+        self.names().map(list)
     }
 
     /// The name of the list at the address `list`, or that a list that is a pointer is
@@ -39,7 +47,7 @@ impl Plan {
             None => ctx.interface.parameters().last().map(|(name, _)| name),
         };
         let last = last.unwrap_or(&self.last);
-        format!("va_start({name}, {last});")
+        format!("{}va_start({name}, {last});", self.prefix)
     }
 
     /// The `va_start` the function begins with.
@@ -54,8 +62,12 @@ impl Plan {
             .iter()
             .rev()
             .filter(|(at, _)| self.left.contains(at))
-            .map(|(_, name)| format!("va_end({name});{after}"))
+            .map(|(_, name)| format!("{}{after}", self.close(name)))
             .collect()
+    }
+
+    fn close(&self, name: &str) -> String {
+        format!("{}va_end({name});", self.prefix)
     }
 }
 
@@ -78,9 +90,10 @@ pub(super) fn statement(
     match instruction {
         MachineInstruction::VaStart(start) if start.again => Some(plan.start(name, ctx)),
         MachineInstruction::VaCopy(_) => {
-            Some(format!("va_copy({name}, {});", plan.name(inputs.get(1)?)))
+            let from = plan.name(inputs.get(1)?);
+            Some(format!("{}va_copy({name}, {from});", plan.prefix))
         }
-        MachineInstruction::VaEnd(_) => Some(format!("va_end({name});")),
+        MachineInstruction::VaEnd(_) => Some(plan.close(name)),
         _ => None,
     }
 }
@@ -115,8 +128,22 @@ pub(super) fn facts<'a>(
         format: symbols.target_format,
         declared_variadic: symbols.variadic_functions.get(&ir.addr)
             == Some(&(ir.declaration.params.len() + ir.declaration.stack_params.len())),
-        takes_list,
+        // The functions of the library take the list of the platform.
+        takes_list: if prefix(ir).is_empty() {
+            takes_list
+        } else {
+            &|_| None
+        },
     })
+}
+
+fn prefix(ir: &FunctionIr) -> &'static str {
+    let declared = ir.callee(ir.addr).and_then(|own| own.convention);
+    if declared == Some(vlk_types::types::Convention::Win64) {
+        "__builtin_ms_"
+    } else {
+        ""
+    }
 }
 
 /// The position of the `va_list` that the library function a call reaches
@@ -202,6 +229,7 @@ pub(super) fn plan(ir: &FunctionIr, names: &mut Names<'_>) -> Option<Plan> {
         lists,
         left: open_at_returns(ir).iter().map(place).collect(),
         result: super::vacant_name("variadic_result", names),
+        prefix: prefix(ir),
         last: match ir.declaration.stack_params.last() {
             Some(param) => param.name.clone(),
             None => ir.declaration.params.last()?.name.clone(),

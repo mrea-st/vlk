@@ -588,7 +588,9 @@ fn recover_unchecked(ir: &mut FunctionIr, facts: &Facts<'_>) -> Option<()> {
             facts.format,
             Some(Format::Elf | Format::MachO | Format::Raw)
         ),
-        Convention::Win64 | Convention::WindowsArm64 => {
+        // Elsewhere a function that declares it has the list of Windows too.
+        Convention::Win64 => true,
+        Convention::WindowsArm64 => {
             matches!(facts.format, Some(Format::Pe | Format::Coff | Format::Raw))
         }
         _ => matches!(facts.format, Some(Format::Elf | Format::Raw)),

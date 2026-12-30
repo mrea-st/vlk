@@ -68,7 +68,10 @@ impl Calls {
             .filter_map(|(at, pointer)| Some((!calls.get(&at)?, pointer)))
             .collect();
         let mut sites: BTreeMap<u64, Vec<Site>> = BTreeMap::new();
-        for site in sites_of(image, blocks, convention, &targets, &calls, &leaves) {
+        let variadic = || super::declared_named(program, address).is_some();
+        for site in sites_of(
+            image, blocks, convention, &targets, &calls, &leaves, &variadic,
+        ) {
             let mut site = handing(site, &registers, |register| {
                 read.parameters.contains(register)
             });

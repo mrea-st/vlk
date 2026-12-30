@@ -104,8 +104,11 @@ fn declare_entry_values(input: Input<'_>, out: &mut Vec<Declaration>) {
         ..
     } = input;
     if let Some(plan) = variadic {
-        let lists = plan.names().map(|name| format!("va_list {name};"));
-        out.extend(lists.chain(plan.first(ctx)).map(Declaration::Fixed));
+        out.extend(
+            plan.declarations()
+                .chain(plan.first(ctx))
+                .map(Declaration::Fixed),
+        );
     }
     if let Some(provider) = stack_provider {
         out.push(Declaration::Fixed(format!(

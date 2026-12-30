@@ -813,6 +813,53 @@ const POINTER_TARGETS: [&str; 9] = [
 /// Optimized, with each argument read on its own.
 const SCALAR: [&str; 3] = ["-O2", "-fno-vectorize", "-fno-slp-vectorize"];
 
+/// A list that is a pointer to the arguments in memory is passed to a function nothing
+/// declares, though the list is kept in the frame too.
+#[test]
+fn a_pointer_list_given_to_an_unknown_function_is_passed() {
+    let source = "typedef __builtin_va_list list;
+long taken(int count, list args);
+int logged(int level, const char *format, list args);
+long gives(int count, ...) {
+    list args;
+    __builtin_va_start(args, count);
+    long sum = taken(count, args);
+    __builtin_va_end(args);
+    return sum + 1;
+}
+int logs(int level, const char *format, ...) {
+    if (level > 3) return 0;
+    list args;
+    __builtin_va_start(args, format);
+    int written = logged(level, format, args);
+    __builtin_va_end(args);
+    return written;
+}
+";
+    for level in ["-O0", "-O2"] {
+        let flags = ["--target=x86_64-pc-windows-msvc", level, "-g"];
+        let Some(mut binary) = common::compiler::object("pointer-list", &flags, source) else {
+            return;
+        };
+        for (function, call, arguments) in [("gives", "taken(", 2), ("logs", "logged(", 3)] {
+            let address = binary.find(function).expect("the compiled function").addr;
+            let code = binary.decompile(address, None).expect("pseudo-C");
+            assert!(code.contains("va_start(varargs"), "{level}: {code}");
+            assert!(!code.contains("unknown call arguments"), "{level}: {code}");
+            let call = code.rsplit_once(call).expect("the call").1;
+            let (passed, _) = call.split_once(';').expect("the end of the call");
+            assert_eq!(passed.split(", ").count(), arguments, "{level}: {code}");
+            assert!(passed.contains("varargs"), "{level}: {code}");
+        }
+    }
+    // Without a declaration the kept list may be an argument on the stack.
+    let flags = ["--target=x86_64-pc-windows-msvc", "-O2"];
+    let mut binary = common::compiler::object("pointer-list", &flags, source).expect("an object");
+    let address = binary.find("gives").expect("the compiled function").addr;
+    let code = binary.decompile(address, None).expect("pseudo-C");
+    assert!(code.contains("unknown call arguments"), "{code}");
+}
+
 /// A loop that reads several arguments of a list at once goes through the list, a pointer
 /// in the Windows conventions, and sums what the source does.
 #[test]
@@ -869,6 +916,53 @@ fn vectorized_pointer_lists_recompile() {
                      #define sum expected\n{source}#undef sum\n\
                      int main(void) {{\nfor (int count = -1; count <= 40; ++count)\n\
                      if (sum(count, {given}) != expected(count, {given})) return 1;\nreturn 0;\n}}\n"
+                ),
+            );
+        }
+    }
+}
+
+/// A function declared to follow the convention of Windows has the list of Windows on every
+/// system, under the names compilers have for it there.
+#[test]
+fn the_list_of_a_function_declared_ms_abi_recompiles() {
+    let source = "#define OTHER __attribute__((ms_abi))
+long long OTHER sum(int count, ...) {
+    __builtin_ms_va_list list, again;
+    __builtin_ms_va_start(list, count);
+    __builtin_ms_va_copy(again, list);
+    long long sum = 0;
+    for (int at = 0; at < count; at++) sum = sum * 3 + __builtin_va_arg(list, long long);
+    if (count > 0) sum ^= __builtin_va_arg(again, long long);
+    __builtin_ms_va_end(again);
+    __builtin_ms_va_end(list);
+    return sum;
+}
+";
+    for target in ["x86_64-unknown-linux-gnu", "x86_64-apple-macos11"] {
+        let target_flag = format!("--target={target}");
+        for level in ["-O0", "-O2"] {
+            let mut flags = vec![target_flag.as_str(), "-g"];
+            flags.extend([level, "-fno-vectorize", "-fno-unroll-loops"]);
+            let Some(mut binary) = common::compiler::object("ms-list", &flags, source) else {
+                continue;
+            };
+            let address = (binary.find("sum").or_else(|_| binary.find("_sum")))
+                .expect("the compiled function")
+                .addr;
+            let code = binary.decompile(address, None).expect("pseudo-C");
+            for text in ["__builtin_ms_va_start(", "__builtin_ms_va_end("] {
+                assert!(code.contains(text), "{target}{level}: {code}");
+            }
+            common::compiler::run_c_with(
+                "ms-list",
+                vlk_base::x86_64_flags(),
+                &format!(
+                    "{code}\n#define sum expected\n{source}#undef sum\n\
+                     int main(void) {{\nfor (int count = 0; count <= 6; ++count)\n\
+                     if (sum(count, 1LL, -2LL, 3LL, 1LL << 40, 5LL, 6LL)\n\
+                     != expected(count, 1LL, -2LL, 3LL, 1LL << 40, 5LL, 6LL)) return 1;\n\
+                     return 0;\n}}\n"
                 ),
             );
         }
