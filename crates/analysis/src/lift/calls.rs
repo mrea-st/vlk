@@ -1559,7 +1559,7 @@ struct Handed<'a> {
     program: &'a vlk_program::program::Program,
     blocks: &'a [vlk_ir::ir::Block],
     parameters: std::cell::OnceCell<FxHashMap<RegisterIndex, bool>>,
-    set_for_calls: std::cell::RefCell<FxHashMap<Option<u64>, Option<Registers>>>,
+    set_for_calls: std::cell::RefCell<FxHashMap<Option<u64>, Option<[Registers; 2]>>>,
 }
 
 impl<'a> Handed<'a> {
@@ -1618,8 +1618,9 @@ impl<'a> Handed<'a> {
         Vec::new()
     }
 
-    /// The argument registers that the code writes for its call of `callee` at `at` alone.
-    fn set_for_call(&self, callee: u64, at: Option<u64>) -> Option<Registers> {
+    /// The argument registers that the code writes for its call of `callee` at `at` alone, and
+    /// those it writes for the call but uses besides.
+    fn set_for_call(&self, callee: u64, at: Option<u64>) -> Option<[Registers; 2]> {
         let mut known = self.set_for_calls.borrow_mut();
         *known
             .entry(at)
@@ -1822,16 +1823,27 @@ fn count_further(
         for arg in placed.iter().flatten() {
             vlk_ir::ir::visit::collect_reads(arg, &mut passed);
         }
+        // A text that asks for nothing may be no format.
+        let asks = placed
+            .as_ref()
+            .is_some_and(|placed| placed.len() > named + named_floats);
+        // A value on the stack follows the last register, passed or skipped to align the value.
+        let filled = convention.splits_wide_arguments()
+            && passed.contains(&vlk_arch::arch::stack_pointer(image.isa));
         // A register skipped to align a value of two passes nothing, whatever is left in it, and
         // neither does one past them that the code writes for something else as well, or only with
         // one it needs.
         let within = |registers: &[RegisterIndex]| {
             let last = (registers.iter()).rposition(|register| passed.contains(register));
             let further = registers.get(last.map_or(0, |last| last + 1)..);
-            let written = std::cell::LazyCell::new(|| handed.set_for_call(target, at));
+            let written = std::cell::LazyCell::new(|| {
+                let [alone, besides] = handed.set_for_call(target, at)?;
+                let set = alone.iter().chain(besides.iter().filter(|_| !asks));
+                Some(set.collect::<Registers>())
+            });
             (further.into_iter().flatten()).all(|register| {
                 !held.set.contains(*register)
-                    || written.is_some_and(|written| {
+                    || written.as_ref().is_some_and(|written| {
                         !written.contains(*register)
                             || (handed.beside(*register, at).iter())
                                 .any(|other| passed.contains(other) || !written.contains(*other))
@@ -1839,7 +1851,7 @@ fn count_further(
             })
         };
         if let Some(placed) = placed
-            && within(registers)
+            && (filled || within(registers))
             && within(convention.float_arguments())
         {
             *args = Some(placed.into_iter().chain(address).collect());

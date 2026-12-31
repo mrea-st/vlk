@@ -1629,6 +1629,109 @@ int calls(int x) { return own(1, x) + own(2, 5); }
     }
 }
 
+/// A pointer that the code only loads through may still be in a register past those a format
+/// asks for. A text that asks for nothing does not tell that it is not passed.
+#[test]
+fn a_format_tells_that_a_pointer_loaded_through_is_not_passed() {
+    let source = r#"#include <stdarg.h>
+int written(const char *, va_list);
+int state;
+__attribute__((noinline)) int told(int number, int code, const char *format, ...) {
+    va_list list;
+    va_start(list, format);
+    int all = written(format, list) + number + code;
+    va_end(list);
+    return all;
+}
+__attribute__((noinline)) int opened(const char *name, ...) {
+    va_list list;
+    va_start(list, name);
+    int all = written(name, list);
+    va_end(list);
+    return all;
+}
+__asm__(".section .rodata; asked: .asciz \"%s: %s\"; plain: .asciz \"name of it\"; .text\n"
+".globl asks; .type asks, @function; asks: subq $8, %rsp; movq %rdi, %r9; movq (%r9), %rcx;"
+"movq 8(%r9), %r8; leaq asked(%rip), %rdx; movl $-1, %esi; xorl %edi, %edi; xorl %eax, %eax;"
+"call told; addq $8, %rsp; ret; .size asks, .-asks\n"
+".globl names; .type names, @function; names: subq $8, %rsp; movq %rdi, %rsi; movl (%rsi), %ecx;"
+"movl %ecx, state(%rip); leaq plain(%rip), %rdi; xorl %eax, %eax; call opened;"
+"addq $8, %rsp; ret; .size names, .-names\n");
+"#;
+    let flags = [
+        "--target=x86_64-linux-gnu",
+        "-O2",
+        "-fPIC",
+        "-fvisibility=hidden",
+    ];
+    let Some(mut binary) = common::compiler::object("loaded-through", &flags, source) else {
+        return;
+    };
+    for (function, passed) in [
+        ("asks", r#""%s: %s", a0->f_0, a0->f_8)"#),
+        ("names", r#""name of it", a0)"#),
+    ] {
+        let address = binary.find(function).expect("the function").addr;
+        let code = binary.decompile(address, None).expect("pseudo-C");
+        assert!(
+            code.contains(passed) && !code.contains("/* unknown"),
+            "{code}"
+        );
+    }
+}
+
+/// A register left out before a value of two words passes nothing, whatever the code wrote to it,
+/// also where the value is on the stack.
+#[test]
+fn a_register_skipped_before_a_value_on_the_stack_passes_nothing() {
+    let callee = "#include <stdarg.h>
+__attribute__((noinline)) int told(const char *format, ...) {
+    va_list list;
+    va_start(list, format);
+    int all = 0;
+    for (int left = *format; left; left--) all += va_arg(list, int);
+    va_end(list);
+    return all;
+}
+int some(int x) { return told(\"%d\", x) + 1; }
+";
+    let arm = r#"__asm__(".section .rodata; asked: .asciz \"%d: %d: %lld\"; .text; .p2align 2; .arm\n"
+".globl asks; .type asks, %function; asks: push {r4, lr}; sub sp, sp, #8; str r2, [sp];"
+"str r3, [sp, #4]; add r3, r3, #1; mov r2, r1; mov r1, r0; ldr r0, =asked; bl told;"
+"add sp, sp, #8; pop {r4, pc}; .ltorg; .size asks, .-asks\n");
+"#;
+    let riscv = r#"__asm__(".section .rodata; asked: .asciz \"%d: %d: %d: %d: %d: %d: %lld\"; .text\n"
+".p2align 2; .globl asks; .type asks, @function; asks: addi sp, sp, -16; sw ra, 12(sp);"
+"sw a2, 0(sp); sw a3, 4(sp); addi a7, a3, 1; mv a2, a1; mv a1, a0; li a3, 3; li a4, 4;"
+"li a5, 5; li a6, 6; lui a0, %hi(asked); addi a0, a0, %lo(asked); call told; lw ra, 12(sp);"
+"addi sp, sp, 16; ret; .size asks, .-asks\n");
+"#;
+    for (target, caller, named) in [
+        ("armv7-linux-gnueabihf", arm, "a0, a1, "),
+        ("riscv32-linux-gnu", riscv, "a0, a1, 3, 4, 5, 6, "),
+    ] {
+        let flag = format!("--target={target}");
+        let flags = [flag.as_str(), "-O2", "-ffreestanding"];
+        let source = format!("{callee}{caller}");
+        let Some(mut binary) = common::compiler::object("skipped-last", &flags, &source) else {
+            continue;
+        };
+        let address = binary.find("asks").expect("the function").addr;
+        let code = binary.decompile(address, None).expect("pseudo-C");
+        let (_, after) = code.split_once("%lld\", ").expect("the format");
+        let wide = after.strip_prefix(named).expect("the named words");
+        let (wide, _) = wide.split_once(";").expect("the end of the call");
+        assert!(
+            wide.contains("a2") && wide.contains("a3 << 32"),
+            "{target}: {code}"
+        );
+        assert!(
+            !wide.contains(", ") && !code.contains("/* unknown"),
+            "{target}: {code}"
+        );
+    }
+}
+
 #[test]
 fn a_list_given_to_an_unknown_function_is_its_only_argument() {
     let source = "int sink(__builtin_va_list *args);

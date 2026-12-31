@@ -2288,13 +2288,13 @@ pub(super) fn some_lose(program: &Program, addr: u64, register: RegisterIndex) -
 }
 
 /// The argument registers that the function at `caller` writes for its call of `callee` at `at`
-/// alone.
+/// alone, and those it writes for the call but uses besides.
 pub(super) fn set_for_call(
     program: &Program,
     caller: u64,
     callee: u64,
     at: u64,
-) -> Option<Registers> {
+) -> Option<[Registers; 2]> {
     let image = program.image();
     let blocks = lifted(program, caller)?;
     let convention = crate::lift::convention_of(program, caller);
@@ -2306,18 +2306,17 @@ pub(super) fn set_for_call(
         image, &blocks, convention, &targets, &through, &leaves, &variadic,
     );
     let site = sites.into_iter().find(|site| site.at == Some(at))?;
-    let registers = |registers: &[RegisterIndex], states: &[Register]| {
-        let set =
-            |state: &Register| matches!(state, Register::Set | Register::Kept | Register::Shared);
-        let states = registers.iter().zip(states);
-        states
-            .filter(|(_, state)| set(state))
-            .map(|(register, _)| *register)
-            .collect::<Vec<_>>()
+    let integers = convention.arguments().iter().zip(&site.integers);
+    let floats = float_registers(image, convention).iter().zip(&site.floats);
+    let states = integers.chain(floats);
+    let of = |kinds: &[Register]| {
+        let found = states.clone().filter(|(_, state)| kinds.contains(state));
+        found.map(|(register, _)| *register).collect()
     };
-    let integers = registers(convention.arguments(), &site.integers);
-    let floats = registers(float_registers(image, convention), &site.floats);
-    Some(integers.into_iter().chain(floats).collect())
+    Some([
+        of(&[Register::Set, Register::Kept]),
+        of(&[Register::Shared]),
+    ])
 }
 
 /// What each call of `callee` in the function at `caller` has in the argument registers up to

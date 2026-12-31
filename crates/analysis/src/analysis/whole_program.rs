@@ -32,7 +32,7 @@ impl WholeProgram for Program {
         import_arguments::passed_of(self, at)
     }
 
-    fn set_for_call(&self, caller: u64, callee: u64, at: Option<u64>) -> Option<Registers> {
+    fn set_for_call(&self, caller: u64, callee: u64, at: Option<u64>) -> Option<[Registers; 2]> {
         import_arguments::set_for_call(self, caller, callee, at?)
     }
 
