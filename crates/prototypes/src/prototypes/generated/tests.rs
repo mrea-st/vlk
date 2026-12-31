@@ -20,8 +20,8 @@ fn target_library_entries_parse_only_when_looked_up() {
     assert!(
         library
             .records
-            .values()
-            .all(|record| record.value.get().is_none())
+            .iter()
+            .all(|(_, record)| record.value.get().is_none())
     );
 
     let prototype = library.prototype("memcpy").unwrap();
@@ -34,17 +34,51 @@ fn target_library_entries_parse_only_when_looked_up() {
     assert!(
         library
             .records
-            .values()
-            .all(|record| record.value.get().is_none())
+            .iter()
+            .all(|(_, record)| record.value.get().is_none())
     );
 
     let (name, record) = library.records.iter().next().unwrap();
     let name = *name;
     assert!(library.record(name).is_some());
     assert!(record.value.get().is_some());
-    for (record_name, record) in &library.records {
+    for (record_name, record) in library.records.iter() {
         if *record_name != name {
             assert!(record.value.get().is_none());
+        }
+    }
+}
+
+#[test]
+fn every_table_of_the_files_lists_its_names_in_order() {
+    #[derive(Deserialize)]
+    struct File {
+        #[serde(borrow)]
+        targets: FxHashMap<&'static str, FxHashMap<&'static str, &'static RawValue>>,
+        #[serde(default, borrow)]
+        headers: FxHashMap<&'static str, &'static RawValue>,
+    }
+    for (file, text) in [
+        ("linux", include_str!("../linux.json")),
+        ("macos", include_str!("../macos.json")),
+        ("windows", include_str!("../windows.json")),
+    ] {
+        let File { targets, headers } = serde_json::from_str(text).unwrap();
+        assert!(!targets.is_empty(), "{file}");
+        let parts = targets
+            .iter()
+            .chain([(&"headers", &headers)])
+            .flat_map(|(target, parts)| parts.iter().map(move |part| (target, part)));
+        for (target, (part, text)) in parts.filter(|(_, (_, text))| text.get().starts_with('{')) {
+            let table: ByName<&RawValue> = parsed(text);
+            let names: Vec<&str> = table.iter().map(|(name, _)| *name).collect();
+            assert!(
+                names.is_sorted_by(|one, next| one < next),
+                "{file}: {target}: {part}"
+            );
+            for (name, value) in table.iter() {
+                assert_eq!(table.get(name).map(|found| found.get()), Some(value.get()));
+            }
         }
     }
 }
@@ -152,7 +186,7 @@ fn rendered_windows_function_pointer_declarations_compile_for_both_targets() {
     for (target, data) in Dataset::parse(include_str!("../windows.json")).targets {
         let mut pending = Vec::new();
         let mut declarations = Vec::new();
-        for record in data.get().records.values().map(Lazy::get) {
+        for record in data.get().records.iter().map(|(_, record)| record.get()) {
             for field in &record.fields {
                 let ty = super::super::parse_type(field.ty);
                 if !field.ty.contains("(*") {
@@ -464,7 +498,7 @@ fn all_target_declarations_use_supported_scalar_types_and_fitted_fields() {
                     );
                 }
             }
-            for (name, record) in &data.records {
+            for (name, record) in data.records.iter() {
                 let record = record.get();
                 assert!(record.align.is_power_of_two(), "{target}: {name}");
                 assert!(record.size.is_multiple_of(record.align), "{target}: {name}");
@@ -493,7 +527,7 @@ fn generated_fields_fit_the_record_without_overlap() {
                 && field.ty == "size_t"
                 && field.width == 8)
     );
-    for (name, record) in &macos_library().records {
+    for (name, record) in macos_library().records.iter() {
         let record = record.get();
         assert!(record.align.is_power_of_two());
         assert!(record.size.is_multiple_of(record.align));

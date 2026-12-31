@@ -8,6 +8,7 @@ use serde::Deserialize;
 use serde_json::value::RawValue;
 
 use super::Prototype;
+use super::by_name::ByName;
 use vlk_base::target::{Format, Isa};
 use vlk_ir::ir::FunctionIr;
 use vlk_loader::loader::Image;
@@ -66,17 +67,17 @@ struct Library {
     #[serde(borrow)]
     functions: FxHashMap<&'static str, Lazy<Prototype>>,
     #[serde(borrow)]
-    records: FxHashMap<&'static str, Lazy<Record<'static>>>,
+    records: ByName<Lazy<Record<'static>>>,
     #[serde(default, borrow)]
-    variables: FxHashMap<&'static str, Lazy<Variable<'static>>>,
+    variables: ByName<Lazy<Variable<'static>>>,
     #[serde(default, borrow)]
-    imports: FxHashMap<&'static str, &'static str>,
+    imports: ByName<&'static str>,
     #[serde(default, borrow)]
-    parameter_names: FxHashMap<&'static str, &'static RawValue>,
+    parameter_names: ByName<&'static RawValue>,
+    /// Asked only of 32-bit Windows programs.
+    conventions: Option<Lazy<ByName<&'static str>>>,
     #[serde(default, borrow)]
-    conventions: FxHashMap<&'static str, &'static str>,
-    #[serde(default, borrow)]
-    typedefs: FxHashMap<&'static str, &'static str>,
+    typedefs: ByName<&'static str>,
     #[serde(default, borrow, deserialize_with = "names_by_guid")]
     guids: FxHashMap<[u8; 16], Vec<&'static str>>,
     /// Whether a prototype without parameter names takes those of Linux.
@@ -353,8 +354,8 @@ pub fn library_functions(image: &Image, dll: &str) -> Vec<&'static str> {
     };
     target
         .imports
-        .keys()
-        .filter_map(|qualified| qualified.split_once('!'))
+        .iter()
+        .filter_map(|(qualified, _)| qualified.split_once('!'))
         .filter(|(library, _)| library.eq_ignore_ascii_case(dll))
         .map(|(_, name)| name)
         .collect()
@@ -371,7 +372,7 @@ pub fn i386_import(image: &Image, name: &str) -> Option<(vlk_types::types::Conve
     let qualified = qualified_name(name, image)?;
     let target = image_library(image)?;
     let (name, prototype) = resolved_windows_import(target, qualified)?;
-    let convention = match target.conventions.get(name).copied() {
+    let convention = match target.conventions.as_ref()?.get().get(name).copied() {
         Some("c") => vlk_types::types::Convention::Cdecl,
         Some("stdcall") => vlk_types::types::Convention::Stdcall,
         _ => return None,

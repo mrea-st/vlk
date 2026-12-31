@@ -40,7 +40,10 @@ pub enum Declared {
 }
 
 #[derive(Deserialize)]
-struct Declaring<'a>(#[serde(borrow)] Vec<&'a str>, #[serde(borrow)] Vec<&'a str>);
+struct Declaring<'a>(
+    #[serde(borrow)] Box<[&'a str]>,
+    #[serde(borrow)] Box<[&'a str]>,
+);
 
 type Table<'a> = FxHashMap<&'a str, Declaring<'a>>;
 

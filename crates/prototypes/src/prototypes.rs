@@ -10,6 +10,7 @@ use vlk_ir::ir::{Call, Stmt};
 use vlk_loader::loader::Image;
 use vlk_types::types::{CType, Convention};
 
+mod by_name;
 mod control;
 pub mod effects;
 mod generated;
@@ -355,7 +356,8 @@ pub fn of(name: &str, macho: bool) -> Option<&'static Prototype> {
     } else {
         name
     };
-    for candidate in [c_name, name] {
+    let prefixed = (c_name != name).then_some(name);
+    for candidate in [c_name].into_iter().chain(prefixed) {
         let candidate = DEMANGLED
             .iter()
             .find(|(demangled, _)| *demangled == candidate)
