@@ -91,6 +91,7 @@ fn application_of_blocks(
         before,
         after,
         unmodeled: None,
+        other_words: false,
         narrowed: None,
         compared: BTreeMap::new(),
         faulting_division: false,
@@ -686,6 +687,128 @@ fn a_call_passes_two_words_as_the_value_they_are_the_halves_of() {
         let check = check_at(target, first, before, after, true);
         assert_ne!(check.verdict, product::Verdict::Proved, "at {first}");
     }
+}
+
+/// The callee finds what follows an argument in the next register or slot, so that the words of
+/// each count, also where one of them is zero.
+#[test]
+fn a_call_passes_each_argument_in_as_many_words() {
+    use vlk_ir::ir::Call;
+    use vlk_types::types::Convention;
+    if !vlk_smt::smt::z3_available("product validation") {
+        return;
+    }
+    let variable = RegRef {
+        index: vlk_ir::ir::VARIABLE_BASE,
+        width: 64,
+    };
+    let word = || Expr::reg(4, 32);
+    let low = |value| Expr::bin(BinOp::And, value, Expr::number(0xffff_ffff));
+    let high = |value| Expr::bin(BinOp::Shr, value, Expr::number(32));
+    let value = || Expr::reg(variable.index, 64);
+    let check = |set: &Expr, before: Vec<Expr>, after: Vec<Expr>, pair: Option<WordPair>, known| {
+        let of = |args| {
+            let call = Call {
+                args: Some(args),
+                floats_named: true,
+                ..Call::to(0x1000, Convention::Aapcs32)
+            };
+            let call = Stmt::from(call).with_origin(Some(0x10));
+            let set = Stmt::assign(variable, set.clone());
+            let stack = Expr::bin(BinOp::Sub, Expr::reg(13, 64), Expr::number(16));
+            let stack = Stmt::assign(
+                RegRef {
+                    index: 13,
+                    width: 64,
+                },
+                stack,
+            );
+            let stmts = vec![stack, set, call, Stmt::ret(Expr::number(0))];
+            let mut ir = FunctionIr::single_block(vlk_base::target::Isa::Arm32, stmts);
+            if known {
+                ir.callee_mut(0x1000).wide.insert(1);
+            }
+            ir
+        };
+        let (before, after) = (of(before), of(after));
+        let block = before.code.blocks[0].start;
+        let callees = vlk_analysis::observer::Callees {
+            joined_arguments: pair
+                .map(|pair| ((block, 0x10), vec![pair]))
+                .into_iter()
+                .collect(),
+            ..Default::default()
+        };
+        let application = application_with("test", before, &after, &callees);
+        product::check(&application, 50_000_000, 1_000_000_000)
+    };
+    let one = || Expr::number(1);
+    // Never negative and below 2^32, which only the solver finds.
+    let even = Expr::bin(
+        BinOp::Sub,
+        low(word()),
+        Expr::bin(BinOp::And, word(), Expr::number(1)),
+    );
+    let (wide, narrow) = (vec![one(), value()], vec![one(), low(value())]);
+    let refused = check(&even, wide.clone(), narrow.clone(), None, false);
+    assert!(
+        matches!(&refused, product::Verdict::NotProved { what, .. } if what == product::OTHER_WORDS),
+        "{refused:?}"
+    );
+    // The parameter the callee declares has two words whatever the call lists.
+    let declared = check(&even, wide, narrow, None, true);
+    assert_eq!(declared, product::Verdict::Proved);
+    // The words of a value are two where the register it is in holds only one.
+    let pair = WordPair {
+        first: 2,
+        left_out: false,
+    };
+    let register = || Expr::reg(4, 64);
+    let words = vec![one(), word(), low(register()), high(register())];
+    let short = vec![one(), word(), low(register())];
+    let refused = check(&word(), words, short, Some(pair), false);
+    assert!(
+        matches!(&refused, product::Verdict::NotProved { what, .. } if what == product::OTHER_WORDS),
+        "{refused:?}"
+    );
+    // A variable of 64 bits that only a word is assigned to is one.
+    let single = check(
+        &word(),
+        vec![one(), value()],
+        vec![one(), word()],
+        None,
+        false,
+    );
+    assert_eq!(single, product::Verdict::Proved);
+    // So is a difference of words that is never negative, without the mask it had.
+    let difference = || {
+        let odd = Expr::bin(BinOp::And, word(), Expr::number(1));
+        Expr::bin(BinOp::Sub, word(), odd)
+    };
+    let unmasked = check(
+        &word(),
+        vec![one(), low(difference())],
+        vec![one(), difference()],
+        None,
+        false,
+    );
+    assert_eq!(unmasked, product::Verdict::Proved);
+    // An address in the frame is one, whatever its offset.
+    let slot = || {
+        Expr::bin(
+            BinOp::Add,
+            Expr::reg(13, 64),
+            Expr::number(8_u64.wrapping_neg()),
+        )
+    };
+    let address = check(
+        &slot(),
+        vec![one(), low(value())],
+        vec![one(), slot()],
+        None,
+        false,
+    );
+    assert_eq!(address, product::Verdict::Proved);
 }
 
 #[test]

@@ -65,6 +65,7 @@ fn application(before: Vec<Block>, after: Vec<Block>) -> Application {
         before,
         after,
         unmodeled: None,
+        other_words: false,
         narrowed: None,
         compared: BTreeMap::new(),
         faulting_division: false,

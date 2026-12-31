@@ -10,11 +10,12 @@ use vlk_ir::ir::memory::split_offset;
 use vlk_ir::ir::visit::low_word;
 use vlk_ir::ir::{BinOp, Call, Expr, FunctionIr, Stmt, StmtKind};
 use vlk_types::types::Convention;
+use vlk_types::types::variadic::ListLayout;
 
 use super::import_arguments;
 use crate::passes::register_saves::{
-    RegisterSaves, address_taken, keeps_list, lists_of, own_area, read_elsewhere, register_saves,
-    saves_made_direct, slot, stored_at,
+    RegisterSaves, address_taken, keeps_list, lists_of, own_area, powerpc_list, read_elsewhere,
+    register_saves, saves_made_direct, slot, stored_at,
 };
 
 /// The further arguments a function's code shows it takes.
@@ -229,22 +230,35 @@ fn save_of(ir: &FunctionIr, saves: &RegisterSaves, register: RegisterIndex) -> O
 /// argument registers: the list it sets up starts past them.
 fn named_on_stack(ir: &FunctionIr, saves: &RegisterSaves) -> u8 {
     let convention = ir.declaration.convention;
-    // Where the list keeps its place on the stack.
-    let next = match convention {
-        Convention::SysV => 8,
-        Convention::Aapcs64 => 0,
-        // The list is a pointer, to the first of them where the last register is saved.
-        _ => return 0,
+    // One that is a pointer starts at the first of them where the last register is saved.
+    let Some(layout) = convention
+        .variadic()
+        .filter(|layout| !matches!(layout.list, ListLayout::Pointer { .. }))
+    else {
+        return 0;
     };
     let sp = vlk_arch::arch::stack_pointer(ir.isa);
-    let lists = saves
-        .float_base
-        .map_or_else(Vec::new, |base| lists_of(ir, base));
+    let lists = if layout.list == ListLayout::PowerPc {
+        let area = save_of(ir, saves, convention.arguments()[0]);
+        let blocks = ir.code.blocks.iter();
+        area.map_or_else(Vec::new, |area| {
+            blocks
+                .filter_map(|block| powerpc_list(block, area, sp))
+                .collect()
+        })
+    } else {
+        saves
+            .float_base
+            .map_or_else(Vec::new, |base| lists_of(ir, base))
+    };
+    // Where the list keeps its place on the stack.
+    let next = layout.list.descriptor().stack as u64;
+    let word = u64::from(layout.stack.word);
     let starts = lists.into_iter().filter_map(|list| {
         let start =
             stored_at(ir, list.wrapping_add(next)).find_map(|(value, _)| slot(value, sp))?;
-        let past = start.checked_sub(convention.pushed_by_call() as u64)?;
-        (past % 8 == 0 && past < 256).then_some((past / 8) as u8)
+        let past = start.checked_sub(layout.stack.start as u64)?;
+        (past % word == 0 && past < 256).then_some((past / word) as u8)
     });
     starts.max().unwrap_or(0)
 }

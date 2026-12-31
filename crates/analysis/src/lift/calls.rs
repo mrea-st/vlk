@@ -1872,7 +1872,12 @@ fn count_further(
     let in_place = |register: &RegisterIndex| {
         held.entered.contains(*register) && handed.parameter(*register, held) == Some(true)
     };
-    *undecided |= words.open || set != 0 && further.get(set).is_some_and(in_place);
+    // Nor one that the code uses for something else as well.
+    let besides = |register: &RegisterIndex| {
+        held.written.contains(*register) && !held.set.contains(*register)
+    };
+    let open = |register: &RegisterIndex| in_place(register) || besides(register);
+    *undecided |= words.open || set != 0 && further.get(set).is_some_and(open);
     let mut hand_on = |registers: &[RegisterIndex], all: bool| {
         let (count, certain) = handed.count(registers, held, all);
         *undecided |= !certain;

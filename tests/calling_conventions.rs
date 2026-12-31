@@ -2100,10 +2100,6 @@ int three(int x) { return further(101, 102, 103, 104, 105, 106, 107, 108, x, 110
             ("two", "further", &["110"]),
             ("three", "further", &["110", "111"]),
         ] {
-            // Named arguments in all the registers hide the list there.
-            if target == "powerpc-linux-gnu" && callee == "further" {
-                continue;
-            }
             let code = printed(&mut binary, caller);
             assert!(
                 code.contains(callee) && !code.contains("unknown"),

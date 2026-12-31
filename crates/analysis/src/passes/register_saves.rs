@@ -618,7 +618,9 @@ fn powerpc_saves(ir: &FunctionIr) -> Option<RegisterSaves> {
             .map_or(0, |counted| counted.saturating_sub(unread_from)),
     );
     let unnamed = &unnamed[named..];
-    if unnamed.is_empty() || unnamed.len() == arguments.len() {
+    // Where every register is named, only the list tells the saves from an aggregate.
+    let filled = counted == Some(arguments.len());
+    if unnamed.is_empty() && !filled || unnamed.len() == arguments.len() {
         return None;
     }
     Some(RegisterSaves {
@@ -631,18 +633,23 @@ fn powerpc_saves(ir: &FunctionIr) -> Option<RegisterSaves> {
     })
 }
 
+/// The list that `block` gives the register save area at `area`, whose address it keeps 8 bytes
+/// on.
+pub(crate) fn powerpc_list(block: &Block, area: u64, sp: RegisterIndex) -> Option<u64> {
+    block.stmts.iter().find_map(|stmt| match &stmt.kind {
+        StmtKind::Store { addr, value, .. } if slot(value, sp) == Some(area) => {
+            Some(slot(addr, sp)?.wrapping_sub(8))
+        }
+        _ => None,
+    })
+}
+
 /// The count of general registers taken that the first block gives a list
-/// whose register save area is at `area`: the first byte of the list, which
-/// keeps the address of that area 8 bytes on.
+/// whose register save area is at `area`: the first byte of the list.
 fn powerpc_count(ir: &FunctionIr, area: u64) -> Option<usize> {
     let sp = vlk_arch::arch::stack_pointer(ir.isa);
     ir.code.blocks.iter().find_map(|block| {
-        let list = block.stmts.iter().find_map(|stmt| match &stmt.kind {
-            StmtKind::Store { addr, value, .. } if slot(value, sp) == Some(area) => {
-                Some(slot(addr, sp)?.wrapping_sub(8))
-            }
-            _ => None,
-        })?;
+        let list = powerpc_list(block, area, sp)?;
         block.stmts.iter().find_map(|stmt| match &stmt.kind {
             StmtKind::Store {
                 addr,

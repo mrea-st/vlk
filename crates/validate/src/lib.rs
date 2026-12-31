@@ -13,6 +13,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use vlk_analysis::observer::PointerArguments;
 use vlk_arch::arch::RegisterIndex;
 
+mod argument_words;
 pub mod boundary;
 mod constants;
 mod integer;
@@ -983,6 +984,7 @@ fn whole(
         before: before.clone().into(),
         after: ir.code.blocks.to_vec(),
         unmodeled,
+        other_words: false,
         frame_disputed,
         landing_pads: original.code.landing_pads.clone(),
         spills: spills(original),
@@ -1086,15 +1088,24 @@ fn may_leave_out(convention: vlk_types::types::Convention, args: &[Expr], first:
 }
 
 /// Has each call of `before` pass the pairs of words that `joined` lists for it as one value,
-/// without what is left out before them where its convention may leave that out.
-fn join_arguments(before: &mut FunctionIr, joined: &BTreeMap<(u64, u64), Vec<WordPair>>) {
+/// without what is left out before them where its convention may leave that out. Gives where
+/// the calls list those values.
+fn join_arguments(
+    before: &mut FunctionIr,
+    joined: &BTreeMap<(u64, u64), Vec<WordPair>>,
+) -> argument_words::Joined {
     let high_first = before.big_endian;
+    let mut values = argument_words::Joined::new();
     for block in &mut before.code.blocks {
         for stmt in &mut block.stmts {
-            let pairs = stmt.at.and_then(|at| joined.get(&(block.start, at)));
+            let Some(at) = stmt.at else {
+                continue;
+            };
+            let pairs = joined.get(&(block.start, at));
             let Some((pairs, call)) = pairs.zip(stmt.call_mut()) else {
                 continue;
             };
+            let mut listed = BTreeSet::new();
             let convention = call.convention;
             let Some(args) = &mut call.args else {
                 continue;
@@ -1115,9 +1126,17 @@ fn join_arguments(before: &mut FunctionIr, joined: &BTreeMap<(u64, u64), Vec<Wor
                 };
                 let start = pair.first - usize::from(pair.left_out);
                 args.splice(start..pair.first + 2, [value]);
+                let gone = 1 + usize::from(pair.left_out);
+                listed = listed
+                    .into_iter()
+                    .map(|later: usize| later - gone)
+                    .collect();
+                listed.insert(start);
             }
+            values.insert(at, listed);
         }
     }
+    values
 }
 
 /// The calls of `ir` that [`declare_pointer_calls`] has pass what `declared` lists.
@@ -1142,9 +1161,11 @@ fn record(
     constant_reads: &BTreeMap<u64, u8>,
 ) {
     let changed = differ(&before, ir);
+    let mut other_words = false;
     if changed {
         declare_pointer_calls(&mut before, &callees.pointer_arguments);
-        join_arguments(&mut before, &callees.joined_arguments);
+        let joined = join_arguments(&mut before, &callees.joined_arguments);
+        other_words = argument_words::differ(&before, ir, &joined);
     }
     // The checks see what the architecture does where the IR leaves it
     // open.
@@ -1250,6 +1271,7 @@ fn record(
                     };
                 }
             }
+            whole.other_words = other_words;
             whole.unreached = unreached;
             whole.variable_arguments = variable_arguments.registers;
             whole.list_fields = variable_arguments.list_fields;
@@ -1266,6 +1288,10 @@ fn record(
     }
     if let Some(reason) = unmodeled {
         skip(site, application, reason.to_owned());
+        return;
+    }
+    if other_words {
+        skip(site, application, product::OTHER_WORDS.to_owned());
         return;
     }
     if meaning.returned != after_meaning.returned || same_blocks(before, &ir.code.blocks) {

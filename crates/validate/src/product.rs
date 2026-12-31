@@ -97,6 +97,9 @@ pub struct Application {
     /// What the pass changed besides the blocks that the check takes as one fact of
     /// both sides.
     pub unmodeled: Option<&'static str>,
+    /// Whether a call of the rewritten side passes an argument in another number of words,
+    /// which the values do not tell.
+    pub other_words: bool,
     /// How the rewritten side returns less than the original, where its type does.
     pub narrowed: Option<Narrowed>,
     /// The registers compared at each return, with the low bits compared.
@@ -228,6 +231,7 @@ impl Application {
             before,
             after,
             unmodeled,
+            other_words,
             narrowed,
             compared,
             faulting_division,
@@ -274,7 +278,7 @@ impl Application {
         write!(
             hashing,
             "site {site:?}\nbefore {before:?}\nafter {after:?}\n\
-             unmodeled {unmodeled:?}\nnarrowed {narrowed:?}\ncompared {compared:?}\nfaulting_division {faulting_division:?}\n\
+             unmodeled {unmodeled:?}\nother_words {other_words:?}\nnarrowed {narrowed:?}\ncompared {compared:?}\nfaulting_division {faulting_division:?}\n\
              addressed_saves {addressed_saves:?}\nown_return {own_return:?}\n\
              frame_disputed {frame_disputed:?}\nlanding_pads {landing_pads:?}\nnarrow_stack {narrow_stack:?}\n\
              big_endian {big_endian:?}\n\
@@ -344,6 +348,8 @@ const NARROW_STACK: (u64, u64) = (
     vlk_ir::ir::memory::NARROW_FRAME as u64,
     (1 << 32) - vlk_ir::ir::memory::NARROW_FRAME as u64,
 );
+
+pub(crate) const OTHER_WORDS: &str = "a call passes an argument in another number of words";
 
 /// A verdict with what it rests on and what it took.
 pub struct Check {
@@ -482,6 +488,12 @@ fn check_with(
     rlimit: u64,
     bounded_rlimit: u64,
 ) -> Verdict {
+    if application.other_words {
+        return Verdict::NotProved {
+            what: OTHER_WORDS.to_owned(),
+            state: String::new(),
+        };
+    }
     let read = reads::more(application)
         // A value read back from a slot of the frame is the one stored there.
         .and_then(|more| match slots::separated(application) {

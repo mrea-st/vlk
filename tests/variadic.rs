@@ -1346,16 +1346,14 @@ long long copies(long long *from) { return sum(1, *from) + 1; }
             ("after", "7, value".to_owned()),
             ("constants", words("3", "5")),
         ] {
-            // The low word there is read once more, for the carry.
-            if target.starts_with("mips-") && function == "adds" {
-                continue;
-            }
             let code = common::printed(&mut binary, function);
             let call = code.rsplit_once("sum(").expect("the call").1;
             let (passed, _) = call.split_once(';').expect("the end of the call");
             let passed = passed.trim_end_matches(" + 1").trim_end_matches(')');
-            // What the function was entered with and leaves in place may be passed or not.
-            let open = function == "after" && code.contains("/* unknown call arguments */");
+            // What the function was entered with and leaves in place may be passed or not, and
+            // so may a low word that is read once more, for the carry.
+            let unsure = function == "after" || function == "adds" && target.starts_with("mips-");
+            let open = unsure && code.contains("/* unknown call arguments */");
             assert!(open || passed.ends_with(&last), "{target}: {code}");
         }
         let code = common::printed(&mut binary, "copies");
