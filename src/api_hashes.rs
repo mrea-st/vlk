@@ -359,6 +359,7 @@ fn search(
         flow: &flow,
         deadline,
         budget: 2_000_000,
+        raw_arguments: FxHashMap::default(),
         results: Vec::new(),
     };
     for block in &prepared.ir.code.blocks {
@@ -506,6 +507,8 @@ struct Search<'a> {
     flow: &'a Flow<'a>,
     deadline: Option<Instant>,
     budget: usize,
+    /// What the only call of each resolver passes it, as the code tells before it is optimized.
+    raw_arguments: FxHashMap<u64, Option<Vec<u64>>>,
     results: Vec<ApiHash>,
 }
 
@@ -707,13 +710,17 @@ impl Search<'_> {
         let arguments = constant_call_arguments(call.arguments, &resolver.prepared.ir, self.flow)
             .filter(|values| values.get(comparison.parameter).is_some())
             .or_else(|| {
-                raw_call_arguments(
-                    self.program,
-                    self.caller,
-                    resolver.addr,
-                    &resolver.prepared.ir,
-                    self.deadline,
-                )
+                let raw = || {
+                    raw_call_arguments(
+                        self.program,
+                        self.caller,
+                        resolver.addr,
+                        &resolver.prepared.ir,
+                        self.deadline,
+                    )
+                };
+                let known = self.raw_arguments.entry(resolver.addr);
+                known.or_insert_with(raw).clone()
             })?;
         let hash = *arguments.get(comparison.parameter)?;
         let found = evaluate_resolver(
