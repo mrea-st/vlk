@@ -6,7 +6,7 @@ use vlk_ir::ir::cfg::Place;
 use vlk_ir::ir::frame::{Frame, State, frame_address, frame_slot};
 use vlk_ir::ir::memory::NARROW_FRAME;
 use vlk_ir::ir::visit::{children_mut, statement_reads_register, statement_writes_register};
-use vlk_ir::ir::{BinOp, Call, Expr, FunctionIr, Stmt, StmtKind, VARIABLE_BASE};
+use vlk_ir::ir::{BinOp, Call, Expr, FunctionIr, RegRef, Stmt, StmtKind, VARIABLE_BASE};
 
 use crate::passes::{copies, dce, frame, simplify};
 
@@ -24,7 +24,8 @@ pub fn name_addresses(ir: &mut FunctionIr) {
 }
 
 /// Names each place in the frame from the stack pointer's value on entry and drops what
-/// moves the stack pointer, so that a slot has one address everywhere.
+/// moves the stack pointer, so that a slot has one address everywhere. A return that leaves
+/// it elsewhere keeps one move, right before it.
 pub fn settle(ir: &mut FunctionIr) {
     crate::observer::checked("passes::frame_slots::settle", ir, settle_unchecked)
 }
@@ -106,6 +107,7 @@ fn note_pointed_ranges(ir: &mut FunctionIr, frame: &Frame, kept: bool) {
 fn rename(ir: &mut FunctionIr, frame: &Frame, settled: bool) {
     let sp = stack_pointer(ir.isa);
     let narrow = vlk_arch::arch::pointer_bytes(ir.isa) == 4;
+    let returns = |stmt: &Stmt| matches!(stmt.kind, StmtKind::Ret { .. });
     for block in 0..ir.code.blocks.len() {
         let Some(mut state) = frame.entry(block).cloned() else {
             continue;
@@ -114,6 +116,7 @@ fn rename(ir: &mut FunctionIr, frame: &Frame, settled: bool) {
             let stmt = &ir.code.blocks[block].stmts[position];
             let mut named = stmt.clone();
             let displacement = state.displacement();
+            let settled = settled && !(ir.frame.returns_moved && returns(stmt));
             if let Some(from) = if settled { Some(0) } else { displacement } {
                 Naming {
                     state: &state,
@@ -149,6 +152,18 @@ fn rename(ir: &mut FunctionIr, frame: &Frame, settled: bool) {
             |stmt: &Stmt| matches!(&stmt.kind, StmtKind::Assign { dest, .. } if dest.index == sp);
         if settled && ir.code.blocks[block].stmts.iter().any(moves) {
             ir.code.blocks[block].stmts.retain(|stmt| !moves(stmt));
+        }
+        if settled
+            && ir.frame.returns_moved
+            && let Some(moved) = state.displacement().filter(|moved| *moved != 0)
+            && let Some(end) = ir.code.blocks[block].stmts.iter().position(returns)
+        {
+            let mut place = frame_address(sp, moved);
+            if narrow {
+                place = Expr::bin(BinOp::And, place, Expr::number(0xffff_ffff));
+            }
+            let left = Stmt::assign(RegRef::new(sp, 64), place);
+            ir.code.blocks[block].stmts.insert(end, left);
         }
     }
 }

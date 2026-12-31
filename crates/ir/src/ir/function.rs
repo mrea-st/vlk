@@ -127,6 +127,9 @@ pub struct StackFrame {
     /// The ranges that the function reached through one pointer before its
     /// accesses named their slots: each is one object.
     pub pointed_ranges: Vec<(i64, i64)>,
+    /// Whether a return leaves the stack pointer elsewhere than where it was on entry, where
+    /// the caller goes on with it.
+    pub returns_moved: bool,
 }
 
 /// Two words next to each other among the arguments of a call, in places where its convention

@@ -850,7 +850,9 @@ fn dead(
             });
         }
         let mut forgotten = Forgotten {
+            application,
             frame: &frame,
+            graph,
             absent: &absent,
             slot: (start, *width),
             passed_on: false,
@@ -873,7 +875,9 @@ fn dead(
 /// That no way reads a slot of the frame before it is written again or the function returns.
 /// The state is whether an address handed out may reach the slot.
 struct Forgotten<'a> {
+    application: &'a Application,
     frame: &'a Frame,
+    graph: Graph<'a>,
     /// The statements left out.
     absent: &'a BTreeSet<(usize, usize)>,
     /// Where the slot starts, and its bytes.
@@ -884,6 +888,18 @@ struct Forgotten<'a> {
     reached: bool,
     /// Whether to go past a call whose arguments are not all known.
     unnamed: &'a mut dyn FnMut((usize, usize)) -> Result<(), &'static str>,
+}
+
+impl Forgotten<'_> {
+    /// Whether `stmt` only loads a register from the frame that nothing reads.
+    fn unused(&self, at: (usize, usize), stmt: &Stmt) -> bool {
+        restored(stmt).is_some_and(|(register, addr, _)| {
+            register != self.frame.sp
+                && self.frame.slot(addr, at).is_some()
+                && !self.application.compared.contains_key(&register)
+                && unread(self.graph, self.absent, at, register).is_ok()
+        })
+    }
 }
 
 impl Walk for Forgotten<'_> {
@@ -910,7 +926,7 @@ impl Walk for Forgotten<'_> {
                     .slot(addr, at)
                     .is_some_and(|slot| overlap(start, width, slot, accessed.bytes))
         });
-        if loaded || accessed {
+        if loaded && !self.unused(at, stmt) || accessed {
             return Err("a removed store is read");
         }
         if *addressed && frame.reached[at.0][at.1] {
@@ -1092,7 +1108,9 @@ fn forgets(
         index,
     };
     let mut forgotten = Forgotten {
+        application,
         frame,
+        graph,
         absent: &BTreeSet::new(),
         slot,
         passed_on: false,

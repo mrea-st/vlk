@@ -436,12 +436,12 @@ The whole-function check assumes the following:
 - Memory and callees hold no address of a frame before a statement stores one, passes it to a
   callee or hands it to a machine instruction. A store to the frame may be removed, and two sides
   may leave its bytes different, where on every way the bytes are written again or the function
-  returns before they are loaded and before a statement that may use an address handed out: a call,
-  or an access at an address that is not known to be outside the frame. A call made before the
-  first address is handed out leaves the frame as in a function that hands out none. Where a
-  rewrite only removes stores and nothing but such a statement may read them, a state that tells
-  the sides apart is no refutation: its memory may hold an address of the frame on entry, which
-  no memory does.
+  returns before they are loaded, but into a register that nothing reads, and before a statement
+  that may use an address handed out: a call, or an access at an address that is not known to be
+  outside the frame. A call made before the first address is handed out leaves the frame as in a
+  function that hands out none. Where a rewrite only removes stores and nothing but such a
+  statement may read them, a state that tells the sides apart is no refutation: its memory may
+  hold an address of the frame on entry, which no memory does.
 - No address the function computes from its frame or hands out reaches the bytes where a call that
   names its arguments places them on the stack, unless an argument is an address there or below.
 - An atomic or exclusive instruction reads and writes no more than the bytes at the address it is

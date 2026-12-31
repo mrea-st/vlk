@@ -396,6 +396,53 @@ fn a_stack_pointer_set_from_a_narrow_copy_moves_by_its_displacement() {
     assert_eq!(ir.frame.bottom, -16);
 }
 
+/// Code that a signal handler has another function call returns past what the handler pushed.
+#[test]
+fn a_return_that_leaves_the_stack_pointer_elsewhere_keeps_its_move() {
+    let isa = Isa::AArch64;
+    let sp = vlk_arch::arch::stack_pointer(isa);
+    let at = |offset: i64| Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::number(offset as u64));
+    let moved = |by: i64| Stmt::assign(RegRef::new(sp, 64), at(by));
+    let function = |up: i64| {
+        let mut ir = FunctionIr::single_block(
+            isa,
+            vec![
+                moved(-0xf0),
+                Stmt::store(at(8), Expr::reg(0, 64), 8),
+                Stmt::branch(0x10),
+            ],
+        );
+        ir.code.blocks.push(vlk_ir::ir::Block {
+            start: 0x10,
+            stmts: vec![moved(up), Stmt::branch(0x20)],
+        });
+        ir.code.blocks.push(vlk_ir::ir::Block {
+            start: 0x20,
+            stmts: vec![Stmt::ret(Expr::load(at(8 - up), 8))],
+        });
+        ir.frame.returns_moved = vlk_ir::ir::frame::returns_moved(&ir);
+        ir
+    };
+    for (up, left) in [(0x100, Some(moved(0x10))), (0xf0, None)] {
+        let mut ir = function(up);
+        assert_eq!(ir.frame.returns_moved, left.is_some());
+        crate::passes::dce::dce(&mut ir);
+        for _ in 0..2 {
+            settle(&mut ir);
+            let last = &ir.code.blocks[2].stmts;
+            let stays = left.iter().any(|left| last.first() == Some(left));
+            assert_eq!(stays, left.is_some(), "{}", ir.render());
+            let place = if stays { -0xf8 } else { -0xe8 };
+            assert_eq!(
+                last.last(),
+                Some(&Stmt::ret(Expr::load(at(place), 8))),
+                "{}",
+                ir.render()
+            );
+        }
+    }
+}
+
 /// `push ebp; mov ebp, esp`, a local whose address leaves the function,
 /// `mov esp, ebp; pop ebp`.
 #[test]

@@ -1,5 +1,5 @@
 use super::Cfg;
-use crate::ir::{Block, Call, Expr, FunctionIr, Stmt, StmtKind};
+use crate::ir::{BinOp, Block, Call, Expr, FunctionIr, RegRef, Stmt, StmtKind};
 use vlk_arch::arch::RegisterIndex;
 use vlk_base::target::Isa;
 use vlk_types::types::Convention;
@@ -578,4 +578,25 @@ fn an_open_graph_grows_with_the_jumps_and_not_with_their_square() {
     let cfg = Cfg::open(&blocks, &[]);
     assert_eq!(cfg.successors.items().len(), 200);
     assert!(cfg.reached().iter().all(|reached| *reached));
+}
+
+#[test]
+fn a_return_reads_a_stack_pointer_that_is_not_back() {
+    let sp = vlk_arch::arch::stack_pointer(Isa::AArch64);
+    let raised = Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::number(16));
+    let mut ir = FunctionIr::single_block(
+        Isa::AArch64,
+        vec![
+            Stmt::assign(RegRef::new(sp, 64), raised),
+            Stmt::ret(Expr::number(0)),
+        ],
+    );
+    let read =
+        |ir: &FunctionIr| super::Liveness::of(ir).read_after(0, &ir.code.blocks[0].stmts, 1, sp);
+    assert!(!read(&ir));
+    assert!(crate::ir::frame::returns_moved(&ir));
+    ir.frame.returns_moved = true;
+    assert!(read(&ir));
+    let assigns = |stmt: &Stmt| matches!(stmt.kind, StmtKind::Assign { .. });
+    assert!(super::unneeded(&ir, assigns).is_empty());
 }

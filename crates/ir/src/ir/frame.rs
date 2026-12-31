@@ -6,7 +6,7 @@ mod places;
 
 pub use places::{
     Displacements, MayBeVolatile, apart, displacements, frame_address, frame_slot,
-    reads_outside_frame,
+    reads_outside_frame, returns_moved,
 };
 
 use std::ops::Range;

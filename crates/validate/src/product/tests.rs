@@ -9113,6 +9113,17 @@ fn a_store_may_go_where_no_address_handed_out_is_used_after_it() {
         checked(vec![escape()], read, 0),
         Verdict::Unchecked("a removed store is read")
     );
+    // A load into a register that nothing reads does not read the slot, but one through what
+    // memory holds may still.
+    let restored = || assign(5, frame_load(8));
+    assert_eq!(
+        checked(vec![escape()], vec![restored()], 8),
+        Verdict::Proved
+    );
+    let later = vec![restored(), through(load_of(r(10), 8))];
+    assert_eq!(checked(vec![escape()], later, 8), reached);
+    let used = vec![restored(), assign(0, r(5))];
+    assert!(not_proved(&checked(vec![escape()], used, 8)));
     // Read by the function itself after a callee may have.
     let read = vec![call(), assign(0, frame_load(8))];
     assert_eq!(

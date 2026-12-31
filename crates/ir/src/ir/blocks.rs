@@ -29,7 +29,7 @@ type Graph = (Box<LandingPads>, Arc<Cfg>);
 struct Made {
     landing_pads: Box<LandingPads>,
     graph: Kept<(), Cfg>,
-    liveness: Kept<(Isa, Convention), Liveness>,
+    liveness: Kept<(Isa, Convention, bool), Liveness>,
     frame: Kept<Rules, Frame>,
 }
 
@@ -82,7 +82,7 @@ pub(super) fn graph(ir: &FunctionIr) -> Arc<Cfg> {
 }
 
 pub(super) fn liveness(ir: &FunctionIr) -> Arc<Liveness> {
-    let inputs = (ir.isa, ir.declaration.convention);
+    let inputs = (ir.isa, ir.declaration.convention, ir.frame.returns_moved);
     keep(
         ir,
         |made| &made.liveness,

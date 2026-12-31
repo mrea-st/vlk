@@ -58,6 +58,19 @@ pub fn displacements(ir: &FunctionIr) -> Displacements {
         .collect()
 }
 
+/// Whether a return leaves the stack pointer elsewhere than where it was on entry. On an
+/// architecture whose calls push the return address, it is at that address at each.
+pub fn returns_moved(ir: &FunctionIr) -> bool {
+    vlk_arch::arch::link_register(ir.isa).is_some()
+        && displacements(ir)
+            .iter()
+            .zip(&ir.code.blocks)
+            .flat_map(|(moved, block)| block.stmts.iter().zip(moved))
+            .any(|(stmt, moved)| {
+                matches!(stmt.kind, StmtKind::Ret { .. }) && moved.is_some_and(|moved| moved != 0)
+            })
+}
+
 /// Whether two places of the frame, each an offset and a width in bytes, share no byte.
 pub fn apart((one, bytes): (i64, u8), (other, other_bytes): (i64, u8)) -> bool {
     Address::stack(one).apart(bytes, Address::stack(other), other_bytes)

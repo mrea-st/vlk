@@ -55,6 +55,8 @@ impl Rows {
 struct Implicit {
     sp: RegisterIndex,
     goroutine: Option<RegisterIndex>,
+    /// Whether the caller finds the stack pointer moved.
+    moved: bool,
 }
 
 impl Implicit {
@@ -62,16 +64,24 @@ impl Implicit {
         Self {
             sp: vlk_arch::arch::stack_pointer(ir.isa),
             goroutine: ir.declaration.convention.goroutine(),
+            moved: ir.frame.returns_moved,
         }
     }
 
-    /// A callee is entered with the stack pointer, and the caller goes on with the goroutine.
-    fn read_by(self, stmt: &Stmt) -> Option<RegisterIndex> {
+    /// A callee is entered with the stack pointer.
+    fn read_by(self, stmt: &Stmt, mut see: impl FnMut(RegisterIndex)) {
         match &stmt.kind {
-            StmtKind::Call(_) => Some(self.sp),
-            StmtKind::Ret { .. } => self.goroutine,
-            _ => None,
+            StmtKind::Call(_) => see(self.sp),
+            StmtKind::Ret { .. } => self.returned().for_each(see),
+            _ => {}
         }
+    }
+
+    /// The caller goes on with the goroutine, and with a stack pointer that is not back.
+    fn returned(self) -> impl Iterator<Item = RegisterIndex> {
+        self.goroutine
+            .into_iter()
+            .chain(self.moved.then_some(self.sp))
     }
 }
 
@@ -205,9 +215,7 @@ fn step(registers: &Registers, implicit: Implicit, stmt: &Stmt, held: &mut [u64]
         }
     };
     for_each_read(stmt, &mut read);
-    if let Some(register) = implicit.read_by(stmt) {
-        read(register);
-    }
+    implicit.read_by(stmt, read);
 }
 
 /// What the statements between two calls that unwind do to 64 registers in turn.
@@ -307,9 +315,7 @@ impl Effects {
                 self.named.insert(register);
                 self.read(register);
             });
-            if let Some(register) = self.implicit.read_by(stmt) {
-                self.read(register);
-            }
+            self.implicit.read_by(stmt, |register| self.read(register));
         }
         self.stretches.push(Stretch {
             end: self.effects.len(),
@@ -559,7 +565,7 @@ impl Liveness {
         for (position, stmt) in stmts.iter().enumerate().skip(from) {
             if statement_reads_register(stmt, register)
                 || matches!(&stmt.kind, StmtKind::Ret { .. })
-                    && self.implicit.goroutine == Some(register)
+                    && self.implicit.returned().any(|read| read == register)
                 || matches!(&stmt.kind, StmtKind::Unsupported { .. })
             {
                 return true;

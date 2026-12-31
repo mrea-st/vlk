@@ -277,7 +277,12 @@ fn fold(ir: &mut FunctionIr, moved: Moved, eligible: impl Fn(RegisterIndex, &Exp
                     && moved != Moved::Parameters
                     && !repeats(&value, &stmts[reader], dest.index, reads_in_reader))
                 || !further_result_moves(stmts, &uses, &params, index, reader)
-                || (dest.index == sp && matches!(&stmts[reader].kind, StmtKind::Call(_)))
+                || (dest.index == sp
+                    && match &stmts[reader].kind {
+                        StmtKind::Call(_) => true,
+                        StmtKind::Ret { .. } => ir.frame.returns_moved,
+                        _ => false,
+                    })
             {
                 continue;
             }
