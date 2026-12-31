@@ -4,7 +4,7 @@ use vlk_arch::arch::RegisterIndex;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
-use vlk_types::types::Precision;
+use vlk_types::types::{Precision, Registers};
 
 use super::memo::{Memo, whole};
 use super::{Arguments, BodyShown, FirstRegister, Lifts, ParameterKinds, Summary, pairs32};
@@ -29,6 +29,17 @@ pub struct EntryReads {
     pub further: FxHashSet<RegisterIndex>,
     /// Those of them it does save: a compiler may leave out what nothing reads.
     pub saved: FxHashSet<RegisterIndex>,
+}
+
+/// What the calls of a function have in its argument registers.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct RegistersGiven {
+    /// Those written for one of them.
+    pub set: Registers,
+    /// Those another call left changed before one.
+    pub lost: Registers,
+    /// Those that hold a parameter of the caller at one.
+    pub handed: Registers,
 }
 
 /// What is derived from an image, each part on first use. The parts that are not saved
@@ -85,6 +96,9 @@ pub struct Facts {
     /// What each function reads of its argument registers, by its code alone.
     #[serde(skip)]
     pub entry_reads: Memo<u64, Arc<EntryReads>>,
+    /// What the calls of each function have in its argument registers.
+    #[serde(skip)]
+    pub registers_given: Memo<u64, RegistersGiven>,
     /// Where the calls through registers in each function go.
     #[serde(skip)]
     pub register_calls: Memo<u64, Arc<RegisterCalls>>,
@@ -274,6 +288,7 @@ impl Facts {
         self.noreturn_names.clear();
         self.register_calls.clear();
         self.entry_reads.clear();
+        self.registers_given.clear();
         self.used_floats.clear();
         self.upper_uses.clear();
         self.read_after_calls.clear();

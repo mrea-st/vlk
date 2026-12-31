@@ -31,8 +31,8 @@ use vlk_ir::ir::{BinOp, Block, Call, Expr, FunctionIr, Operation, Stmt, StmtKind
 use vlk_loader::loader::Image;
 use vlk_program::program::{
     Arguments, ByCallee, EntryReads, FloatLeft, FloatReads, Further, ImportArguments,
-    ImportCallers, Paired, PointerCall, Program, RegisterCalls, Summary, Undecided, UsedFloats,
-    Written,
+    ImportCallers, Paired, PointerCall, Program, RegisterCalls, RegistersGiven, Summary, Undecided,
+    UsedFloats, Written,
 };
 use vlk_types::types::{
     AbiLocation, AbiPiece, CType, CallKind, Convention, Passing, Precision, RegisterClass,
@@ -1740,14 +1740,16 @@ fn all(program: &Program, mut known: FxHashMap<u64, Option<CallsShown>>) -> Impo
             .iter()
             .filter(|(target, _)| !imports.contains(target))
             .map(|(target, sites)| {
-                let sites = sites.iter().map(|(caller, site)| {
+                let mut given = RegistersGiven::default();
+                for (caller, site) in sites {
                     let registers =
                         argument_registers(image, crate::lift::convention_of(program, *caller));
-                    handing(site.clone(), &registers, |register| {
+                    let site = handing(site.clone(), &registers, |register| {
                         read[caller].parameters.contains(register)
-                    })
-                });
-                (*target, sites.collect())
+                    });
+                    add_given(&mut given, program, &site);
+                }
+                (*target, given)
             })
             .collect(),
         read,
@@ -2896,7 +2898,9 @@ fn parameters_of(
 ) -> (FxHashMap<RegisterIndex, bool>, FxHashSet<RegisterIndex>) {
     let image = program.image();
     let convention = crate::lift::convention_of(program, function);
-    let registers = argument_registers(image, convention).into_iter().collect();
+    let registers: FxHashSet<RegisterIndex> =
+        argument_registers(image, convention).into_iter().collect();
+    let asks_callers = !registers.is_subset(&read.parameters);
     let mut parameters = Parameters {
         program,
         lifted: BTreeSet::new(),
@@ -2905,7 +2909,17 @@ fn parameters_of(
         known: FxHashMap::default(),
         left: FxHashMap::default(),
     };
+    // They stay the same while what its own code reads is found anew with each summary.
+    let given = &program.facts().registers_given;
+    if let Some(given) = given.get(function).filter(|_| asks_callers) {
+        let callers = crate::lift::transfers::callers(program, function);
+        parameters.lifted.extend(callers.iter());
+        parameters.calls.insert(function, given);
+    }
     parameters.find(&BTreeMap::from([(function, registers)]));
+    if let Some(found) = parameters.calls.remove(&function) {
+        given.insert(function, found);
+    }
     let known = parameters.known.remove(&function).unwrap_or_default();
     (known, parameters.left.remove(&function).unwrap_or_default())
 }
@@ -2916,7 +2930,7 @@ struct Parameters<'a> {
     /// The functions whose calls `calls` has.
     lifted: BTreeSet<u64>,
     read: FxHashMap<u64, Arc<EntryReads>>,
-    calls: FxHashMap<u64, Vec<Site>>,
+    calls: FxHashMap<u64, RegistersGiven>,
     known: FxHashMap<u64, FxHashMap<RegisterIndex, bool>>,
     /// Those of them that a caller may only have left there.
     left: FxHashMap<u64, FxHashSet<RegisterIndex>>,
@@ -2973,6 +2987,7 @@ impl Parameters<'_> {
                 .get(&function)
                 .is_none_or(|read| !asked.is_subset(&read.parameters))
             {
+                self.calls.entry(function).or_default();
                 further.extend(
                     crate::lift::transfers::callers(self.program, function)
                         .iter()
@@ -2999,7 +3014,8 @@ impl Parameters<'_> {
                     let site = handing(site, &registers, |register| {
                         read.parameters.contains(register)
                     });
-                    self.calls.entry(site.target).or_default().push(site);
+                    let given = self.calls.entry(site.target).or_default();
+                    add_given(given, self.program, &site);
                 }
             }
         }
@@ -3021,27 +3037,17 @@ impl Parameters<'_> {
         let registers = argument_registers(image, convention);
         let mut known = FxHashMap::default();
         let mut handed = FxHashSet::default();
-        for site in self.calls.get(&function).into_iter().flatten() {
-            for (register, state) in registers
-                .iter()
-                .zip(site.integers.iter().chain(&site.floats))
-            {
-                match state {
-                    Register::Set => {
-                        known.insert(*register, true);
-                    }
-                    Register::Lost => {
-                        known.entry(*register).or_insert(false);
-                    }
-                    Register::Handed => {
-                        handed.insert(*register);
-                    }
-                    _ => {}
-                }
+        let given = self.calls.get(&function).copied().unwrap_or_default();
+        for register in registers {
+            if given.set.contains(register) {
+                known.insert(register, true);
+            } else if given.lost.contains(register) {
+                known.insert(register, false);
+            } else if given.handed.contains(register) {
+                // A caller that leaves a parameter of its own there may pass it on.
+                handed.insert(register);
             }
         }
-        // A caller that leaves a parameter of its own there may pass it on.
-        handed.retain(|register| !known.contains_key(register));
         known.extend(handed.iter().map(|register| (*register, true)));
         let read = self.read.get(&function).map(|read| &read.parameters);
         for register in read.into_iter().flatten() {
@@ -3109,6 +3115,22 @@ impl Parameters<'_> {
             }
         }
         site
+    }
+}
+
+/// Adds what `site`, with the parameters it hands on told apart, has in the argument registers
+/// of the function it calls.
+fn add_given(given: &mut RegistersGiven, program: &Program, site: &Site) {
+    let convention = crate::lift::convention_of(program, site.target);
+    let registers = argument_registers(program.image(), convention);
+    let states = site.integers.iter().chain(&site.floats);
+    for (register, state) in registers.into_iter().zip(states) {
+        match state {
+            Register::Set => given.set.insert(register),
+            Register::Lost => given.lost.insert(register),
+            Register::Handed => given.handed.insert(register),
+            _ => {}
+        }
     }
 }
 
