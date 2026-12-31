@@ -1620,7 +1620,9 @@ fn compute(
         first_unsettled: signature.first_unsettled,
         stack_bytes: signature.stack_bytes,
         stack_reached: (signature.stack_reached)
-            .filter(|_| declared.is_none() && !counted)
+            // Go's functions take no further arguments: they ask for the stack pointer of
+            // their caller this way.
+            .filter(|_| declared.is_none() && !counted && !image.go_code(addr))
             .and_then(|word| u8::try_from(word).ok()),
         indirect_result: signature.indirect_result,
         narrow_return,

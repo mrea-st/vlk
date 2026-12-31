@@ -2185,6 +2185,22 @@ fn a_register_between_the_arguments_of_a_go_helper_is_not_handed_on() {
     assert!(!code.contains("undefined"), "{code}");
 }
 
+/// The runtime's functions that enter a system call ask for the stack pointer of their caller,
+/// which is where arguments on the stack would be. They take none.
+#[test]
+fn a_go_function_that_asks_for_the_stack_pointer_of_its_caller_takes_no_more_arguments() {
+    let mut binary = vlk::service::Binary::open(&common::fixtures_dir().join("go_probe")).unwrap();
+    for (caller, callee) in [
+        ("runtime.notetsleepg", "runtime_entersyscallblock()"),
+        ("runtime.cgocall", "runtime_entersyscall()"),
+    ] {
+        let address = binary.find(caller).unwrap().addr;
+        let code = binary.decompile(address, None).unwrap();
+        assert!(code.contains(callee), "{code}");
+        assert!(!code.contains("unknown call arguments"), "{code}");
+    }
+}
+
 /// Of a result of two words the second is left where the next call may take an argument: it is
 /// one of a function that only hands it on, with and without debug information.
 #[test]
