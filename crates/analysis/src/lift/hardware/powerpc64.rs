@@ -571,9 +571,14 @@ fn float_element_cases(case: &mut impl FnMut(&str)) {
     for name in ["xscmpeqdp", "xscmpgtdp", "xscmpgedp"] {
         vector(&format!("{name} 36, 34, 35\nxxspltd 36, 36, 0"));
     }
-    for name in ["xsmaxcdp", "xsmincdp", "xsmaxdp", "xsmindp"] {
+    for name in ["xsmincdp", "xsmaxdp", "xsmindp"] {
         vector(&format!("{name} 36, 34, 35\nxxspltd 36, 36, 0\n{dp}"));
     }
+    // Of two zeros the manual has it give the second and emulation gives the first, so both
+    // are made positive.
+    vector(&format!(
+        "xsmaxcdp 36, 34, 35\nxxlxor 37, 37, 37\nxsadddp 36, 36, 37\nxxspltd 36, 36, 0\n{dp}"
+    ));
     vector(&format!("xsrdpic 36, 34\nxxspltd 36, 36, 0\n{dp}"));
 }
 

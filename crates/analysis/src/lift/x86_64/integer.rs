@@ -7,6 +7,7 @@ use crate::lift::flags::{ADJUST, ALL, CARRY, OVERFLOW, PARITY, SIGN, ZERO};
 use vlk_arch::arch::RegisterIndex;
 use vlk_base::target::Isa;
 use vlk_ir::ir::semantics::mask;
+use vlk_ir::ir::temporaries::X86_HELD;
 
 /// A division of the dividend in rdx:rax (or ah:al for bytes) by `divisor`
 /// of `width` bits: the quotient into rax (al) and the remainder into rdx
@@ -47,6 +48,13 @@ pub(super) fn wide_divide(lifter: &mut Lifter, signed: bool, width: u8, divisor:
 
 pub(super) fn hold(lifter: &mut Lifter, value: Expr) -> Expr {
     lifter.out.hold(value)
+}
+
+/// Keeps `value` in the held register `place`, for an instruction that needs several.
+pub(super) fn hold_at(lifter: &mut Lifter, place: RegisterIndex, value: Expr) -> Expr {
+    let index = X86_HELD + place;
+    lifter.assign(index, 64, value);
+    Expr::reg(index, 64)
 }
 
 /// `xchg`, `xadd` and `cmpxchg`, whose destination is the first operand

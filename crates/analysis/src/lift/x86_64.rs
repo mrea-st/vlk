@@ -12,7 +12,7 @@ mod wide_registers;
 mod x87;
 
 use integer::{
-    add_through, binary, condition, hold, lift_bits, lift_count, lift_exchange, lift_lahf,
+    add_through, binary, condition, hold, hold_at, lift_bits, lift_count, lift_exchange, lift_lahf,
     lift_mul_high, shift, signed_product_lost, stack_adjust, stack_reads_before, unknown_flags,
     wide_divide, with_carry,
 };

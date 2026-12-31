@@ -259,9 +259,7 @@ fn double_shift(mnemonic: Mnemonic) -> Option<(u32, bool, bool)> {
 fn shift_doubled(
     form: &Form,
     lifter: &mut Lifter,
-    bits: u32,
-    left: bool,
-    variable: bool,
+    (bits, left, variable): (u32, bool, bool),
 ) -> Option<()> {
     let (toward, back) = if left {
         (LaneOp::ShiftLeft, LaneOp::ShiftRight)
@@ -366,8 +364,8 @@ pub(super) fn lift(form: &Form, lifter: &mut Lifter) -> Option<()> {
             .collect();
         return form.write(lifter, turned, bits);
     }
-    if let Some((bits, left, variable)) = double_shift(mnemonic) {
-        return shift_doubled(form, lifter, bits, left, variable);
+    if let Some(shift) = double_shift(mnemonic) {
+        return shift_doubled(form, lifter, shift);
     }
     if matches!(mnemonic, Mnemonic::Vpmadd52luq | Mnemonic::Vpmadd52huq) {
         let sums = form.old()?;

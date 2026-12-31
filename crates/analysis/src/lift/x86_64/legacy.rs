@@ -7,8 +7,8 @@ use vlk_arch::arch::x86::{RAX, RBP, RSP};
 use super::atomic::compare_exchange_unlocked;
 use super::system::write_segment;
 use super::{
-    BinOp, Cond, Expr, Flags, Instruction, Lifter, Mnemonic, gpr, hold, load_at, memory_address,
-    stack_adjust, unknown_flags,
+    BinOp, Cond, Expr, Flags, Instruction, Lifter, Mnemonic, gpr, hold, hold_at, load_at,
+    memory_address, stack_adjust, unknown_flags,
 };
 use crate::lift::flags::{ADJUST, CARRY, OVERFLOW, PARITY, SIGN, ZERO};
 
@@ -150,7 +150,10 @@ fn corrected(lifter: &mut Lifter, ins: &Instruction) -> Option<()> {
     let above = |value, limit| Expr::holds(Cond::Hi, 8, value, Expr::number(limit));
     let low = Lifter::read_reg(RAX, 8);
     let digit = or(above(and(low.clone(), 0xf), 9), adjust);
-    let digit = lifter.out.hold(digit);
+    // The carry may read registers that keep the earlier flags' operands, which keeping
+    // those of the new flags overwrites.
+    let carry = hold_at(lifter, 0, carry);
+    let digit = hold_at(lifter, 1, digit);
     let subtract = matches!(ins.mnemonic(), Das | Aas);
     let op = if subtract { BinOp::Sub } else { BinOp::Add };
     let fifth = |bit: Expr| Expr::bin(BinOp::Shl, bit, Expr::number(4));

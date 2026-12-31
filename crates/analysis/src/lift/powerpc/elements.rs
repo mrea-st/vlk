@@ -242,11 +242,18 @@ const fn greater(bits: u8, signed: bool) -> Elements {
     E::Compare(Test::Greater { signed }, bits)
 }
 
-const fn long(bits: u8, signed: bool, odd: bool) -> Elements {
+const fn even(bits: u8, signed: bool) -> Elements {
+    let odd = false;
     E::MultiplyLong { bits, signed, odd }
 }
 
-const fn packed(from: u8, signed: bool, unsigned: bool) -> Elements {
+const fn odd(bits: u8, signed: bool) -> Elements {
+    let odd = true;
+    E::MultiplyLong { bits, signed, odd }
+}
+
+/// From signed elements or not, to unsigned ones or not.
+const fn packed(from: u8, (signed, unsigned): (bool, bool)) -> Elements {
     E::PackSaturating {
         from,
         signed,
@@ -302,27 +309,27 @@ const THREE: &[Entry] = &[
     (396, E::Merge { bits: 32, low: true }, "vmrglw"),
     (1932, E::MergeEveryOther { odd: false }, "vmrgew"),
     (1676, E::MergeEveryOther { odd: true }, "vmrgow"),
-    (142, packed(16, false, true), "vpkuhus"),
-    (206, packed(32, false, true), "vpkuwus"),
-    (1230, packed(64, false, true), "vpkudus"),
-    (270, packed(16, true, true), "vpkshus"),
-    (334, packed(32, true, true), "vpkswus"),
-    (1358, packed(64, true, true), "vpksdus"),
-    (398, packed(16, true, false), "vpkshss"),
-    (462, packed(32, true, false), "vpkswss"),
-    (1486, packed(64, true, false), "vpksdss"),
-    (8, long(8, false, true), "vmuloub"),
-    (72, long(16, false, true), "vmulouh"),
-    (136, long(32, false, true), "vmulouw"),
-    (264, long(8, true, true), "vmulosb"),
-    (328, long(16, true, true), "vmulosh"),
-    (392, long(32, true, true), "vmulosw"),
-    (520, long(8, false, false), "vmuleub"),
-    (584, long(16, false, false), "vmuleuh"),
-    (648, long(32, false, false), "vmuleuw"),
-    (776, long(8, true, false), "vmulesb"),
-    (840, long(16, true, false), "vmulesh"),
-    (904, long(32, true, false), "vmulesw"),
+    (142, packed(16, (false, true)), "vpkuhus"),
+    (206, packed(32, (false, true)), "vpkuwus"),
+    (1230, packed(64, (false, true)), "vpkudus"),
+    (270, packed(16, (true, true)), "vpkshus"),
+    (334, packed(32, (true, true)), "vpkswus"),
+    (1358, packed(64, (true, true)), "vpksdus"),
+    (398, packed(16, (true, false)), "vpkshss"),
+    (462, packed(32, (true, false)), "vpkswss"),
+    (1486, packed(64, (true, false)), "vpksdss"),
+    (8, odd(8, false), "vmuloub"),
+    (72, odd(16, false), "vmulouh"),
+    (136, odd(32, false), "vmulouw"),
+    (264, odd(8, true), "vmulosb"),
+    (328, odd(16, true), "vmulosh"),
+    (392, odd(32, true), "vmulosw"),
+    (520, even(8, false), "vmuleub"),
+    (584, even(16, false), "vmuleuh"),
+    (648, even(32, false), "vmuleuw"),
+    (776, even(8, true), "vmulesb"),
+    (840, even(16, true), "vmulesh"),
+    (904, even(32, true), "vmulesw"),
     (1544, E::SumWithin { bits: 8, signed: false }, "vsum4ubs"),
     (1800, E::SumWithin { bits: 8, signed: true }, "vsum4sbs"),
     (1608, E::SumWithin { bits: 16, signed: true }, "vsum4shs"),
@@ -440,7 +447,13 @@ const INDEXED: &[Entry] = &[
     (1933, E::ExtractIndexed { bits: 32, right: true }, "vextuwrx"),
 ];
 
-const fn extreme(larger: bool, of: Scope, single: bool) -> Elements {
+const fn larger(of: Scope, single: bool) -> Elements {
+    let larger = true;
+    E::Extreme { larger, of, single }
+}
+
+const fn smaller(of: Scope, single: bool) -> Elements {
+    let larger = false;
     E::Extreme { larger, of, single }
 }
 
@@ -470,14 +483,14 @@ const SCALAR_THREE: &[Entry] = &[
     (19, E::ScalarCompare(FloatTest::GreaterEqual), "xscmpgedp"),
     (26, E::PermuteTarget { reversed: false }, "xxperm"),
     (58, E::PermuteTarget { reversed: true }, "xxpermr"),
-    (128, extreme(true, Scope::Ordered, false), "xsmaxcdp"),
-    (136, extreme(false, Scope::Ordered, false), "xsmincdp"),
-    (160, extreme(true, Scope::First, false), "xsmaxdp"),
-    (168, extreme(false, Scope::First, false), "xsmindp"),
-    (192, extreme(true, Scope::Elements, true), "xvmaxsp"),
-    (200, extreme(false, Scope::Elements, true), "xvminsp"),
-    (224, extreme(true, Scope::Elements, false), "xvmaxdp"),
-    (232, extreme(false, Scope::Elements, false), "xvmindp"),
+    (128, larger(Scope::Ordered, false), "xsmaxcdp"),
+    (136, smaller(Scope::Ordered, false), "xsmincdp"),
+    (160, larger(Scope::First, false), "xsmaxdp"),
+    (168, smaller(Scope::First, false), "xsmindp"),
+    (192, larger(Scope::Elements, true), "xvmaxsp"),
+    (200, smaller(Scope::Elements, true), "xvminsp"),
+    (224, larger(Scope::Elements, false), "xvmaxdp"),
+    (232, smaller(Scope::Elements, false), "xvmindp"),
     (208, E::CopySign { single: true }, "xvcpsgnsp"),
     (240, E::CopySign { single: false }, "xvcpsgndp"),
 ];
@@ -487,9 +500,17 @@ const ZERO: Option<Rounding> = Some(Rounding::TowardZero);
 const UP: Option<Rounding> = Some(Rounding::Up);
 const DOWN: Option<Rounding> = Some(Rounding::Down);
 
-const fn to(single: bool, bits: u8, unsigned: bool) -> Elements {
+const fn from_singles(bits: u8, unsigned: bool) -> Elements {
     E::ToInteger {
-        single,
+        single: true,
+        bits,
+        unsigned,
+    }
+}
+
+const fn from_doubles(bits: u8, unsigned: bool) -> Elements {
+    E::ToInteger {
+        single: false,
         bits,
         unsigned,
     }
@@ -521,14 +542,14 @@ const SCALAR_ONE: &[Entry] = &[
     (249, float(F::Round(DOWN), false), "xvrdpim"),
     (171, float(F::Round(None), true), "xvrspic"),
     (235, float(F::Round(None), false), "xvrdpic"),
-    (136, to(true, 32, true), "xvcvspuxws"),
-    (152, to(true, 32, false), "xvcvspsxws"),
-    (200, to(false, 32, true), "xvcvdpuxws"),
-    (216, to(false, 32, false), "xvcvdpsxws"),
-    (392, to(true, 64, true), "xvcvspuxds"),
-    (408, to(true, 64, false), "xvcvspsxds"),
-    (456, to(false, 64, true), "xvcvdpuxds"),
-    (472, to(false, 64, false), "xvcvdpsxds"),
+    (136, from_singles(32, true), "xvcvspuxws"),
+    (152, from_singles(32, false), "xvcvspsxws"),
+    (200, from_doubles(32, true), "xvcvdpuxws"),
+    (216, from_doubles(32, false), "xvcvdpsxws"),
+    (392, from_singles(64, true), "xvcvspuxds"),
+    (408, from_singles(64, false), "xvcvspsxds"),
+    (456, from_doubles(64, true), "xvcvdpuxds"),
+    (472, from_doubles(64, false), "xvcvdpsxds"),
     (168, from(32, true), "xvcvuxwsp"),
     (184, from(32, false), "xvcvsxwsp"),
     (424, from(64, true), "xvcvuxdsp"),
@@ -745,7 +766,7 @@ fn each((high, low): Halves, f: impl Fn(Expr) -> Expr) -> Halves {
 fn long_product(bits: u8, (a, b): (Expr, Expr), signed: (bool, bool), odd: bool) -> Expr {
     let wide = 2 * bits;
     // The first of two elements is the upper one.
-    let part = |value, signed| extended_half(wide, value, !odd, signed);
+    let part = |value, signed| extended_half(wide, value, (!odd, signed));
     on_lanes(LaneOp::Mul, wide, part(a, signed.0), part(b, signed.1))
 }
 
@@ -778,7 +799,9 @@ fn aes(round: AesRound, [low, high]: [Expr; 2], key: [Expr; 2]) -> [Expr; 2] {
     [false, true].map(|high| Expr::apply(Operation::Aes { round, high }, args.clone()))
 }
 
-fn packed_saturating(from: u8, (high, low): Halves, signed: bool, unsigned: bool) -> Expr {
+/// The elements of `from` bits at half their width, held at its limits: from signed ones or
+/// not, to unsigned ones or not.
+fn packed_saturating(from: u8, (high, low): Halves, (signed, unsigned): (bool, bool)) -> Expr {
     if from < 64 || !signed {
         return held_narrow((low, high), from, (signed, unsigned));
     }
@@ -796,7 +819,7 @@ fn packed_saturating(from: u8, (high, low): Halves, signed: bool, unsigned: bool
 
 /// One of the functions of SHA-2 on each element: two rotations to the right and a third or,
 /// in the small ones, a shift.
-fn sigma(bits: u8, value: &Expr, large: bool, second: bool) -> Expr {
+fn sigma(bits: u8, value: &Expr, (large, second): (bool, bool)) -> Expr {
     let counts: [u64; 3] = match (bits, large, second) {
         (32, false, false) => [7, 18, 3],
         (32, false, true) => [17, 19, 10],
@@ -986,7 +1009,7 @@ impl Lifter<'_> {
                 // The place of the element from the lowest bit of the register.
                 let place = 128 - 8 * u32::from(instruction.ra()) - u32::from(bits);
                 let ones = u128::from(mask(bits.into())) << place;
-                let moved = [Expr::number(0), b.0.clone(), Expr::number(0)];
+                let moved = [Expr::number(0), b.0, Expr::number(0)];
                 let old = halves(target);
                 let within = |from: u32, old: Expr| {
                     let ones = (ones >> from) as u64;
@@ -1324,8 +1347,8 @@ fn elements(instruction: &Instruction, of: Elements, a: Halves, b: Halves) -> Ha
             signed,
             unsigned,
         } => (
-            packed_saturating(from, a, signed, unsigned),
-            packed_saturating(from, b, signed, unsigned),
+            packed_saturating(from, a, (signed, unsigned)),
+            packed_saturating(from, b, (signed, unsigned)),
         ),
         E::MultiplyLong { bits, signed, odd } => both(a, b, |a, b| {
             long_product(bits, (a, b), (signed, signed), odd)
@@ -1468,7 +1491,7 @@ fn elements(instruction: &Instruction, of: Elements, a: Halves, b: Halves) -> Ha
         E::PolynomialSum(bits) => both(a, b, |a, b| {
             let wide = 2 * bits;
             let product = |upper| {
-                let part = |value: &Expr| extended_half(wide, value.clone(), upper, false);
+                let part = |value: &Expr| extended_half(wide, value.clone(), (upper, false));
                 lanewise(LaneOp::MulCarryless, wide, part(&a), part(&b))
             };
             Expr::bin(BinOp::Xor, product(true), product(false))
@@ -1476,7 +1499,7 @@ fn elements(instruction: &Instruction, of: Elements, a: Halves, b: Halves) -> Ha
         E::Sigma(bits) => {
             let (large, second) = sigma_choice(instruction);
             let of = |value: Expr, choice: u8| {
-                let sigma = |second| sigma(bits, &value, large, second);
+                let sigma = |second| sigma(bits, &value, (large, second));
                 match (bits, choice) {
                     (64, _) => sigma(choice & 2 != 0),
                     (_, 0 | 3) => sigma(choice == 3),

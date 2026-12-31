@@ -1007,7 +1007,7 @@ pub fn apply(op: Operation, args: &[u64]) -> u64 {
             .rev()
             .fold(0, |value, place| 10 * value + (args[0] >> place & 0xf)),
         Operation::ToDecimal => {
-            let digits = (0..16).map(|place| args[0] / 10u64.pow(place) % 10 << (4 * place));
+            let digits = (0..16).map(|place| (args[0] / 10u64.pow(place) % 10) << (4 * place));
             digits.sum()
         }
         Operation::GatherBits | Operation::ScatterBits => (0..64)

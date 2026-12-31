@@ -18,7 +18,7 @@ use super::{
 };
 use vlk_base::target::Isa;
 use vlk_eval::eval::{self, hash};
-use vlk_ir::ir::FunctionIr;
+use vlk_ir::ir::{Expr, ExtendedOp, FunctionIr, Operation, StmtKind};
 
 const RSP: RegisterIndex = 4;
 const R15: RegisterIndex = 15;
@@ -1391,6 +1391,7 @@ fn multimedia_instructions_match_the_processor() {
         if info.op_count() < 2
             || info.op_kind(0) != OpCodeOperandKind::mm_reg
             || info.op_kind(1) != OpCodeOperandKind::mm_or_mem
+            || !info.mode64()
             || code
                 .cpuid_features()
                 .iter()
@@ -1772,11 +1773,15 @@ fn x87_values_are_taken_apart_and_moved_as_the_processor_does() {
         let mut ir = lifted(Isa::X86_64, [code.as_slice(), &[0xc3]].concat()).expect("lifted");
         assert!(unsupported(&ir).is_none(), "{}", ir.render());
         if large {
-            // What it gives for smaller ones has no value here.
-            for block in &mut ir.code.blocks {
-                block.stmts.retain(|stmt| {
-                    !matches!(&stmt.kind, vlk_ir::ir::StmtKind::Assign { value: vlk_ir::ir::Expr::Apply { op, .. }, .. } if op.is_approximate())
-                });
+            // Its functions, which have no value here, leave these as they are.
+            for stmt in ir.code.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
+                if let StmtKind::Assign { value, .. } = &mut stmt.kind
+                    && let Expr::Apply { op, args } = value
+                    && op.is_approximate()
+                {
+                    let top = matches!(op, Operation::Extended(ExtendedOp::Top(_)));
+                    *value = args[usize::from(top)].clone();
+                }
             }
         }
         for exponent in [

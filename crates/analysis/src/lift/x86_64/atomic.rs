@@ -1,6 +1,6 @@
 use super::{
     BinOp, Cond, Expr, Flags, Instruction, Lifter, Mnemonic, OpKind, RAX, RDX, RegRef, Stmt, Write,
-    load_at, memory_address, memory_width, operand, write_operand,
+    hold_at, load_at, memory_address, memory_width, operand, write_operand,
 };
 use crate::lift::flags;
 use vlk_arch::arch::RegisterIndex;
@@ -133,10 +133,10 @@ pub(super) fn compare_exchange_unlocked(lifter: &mut Lifter, addr: Expr, width: 
     let half = width / 2;
     let bits = half * 8;
     let above = Expr::bin(BinOp::Add, addr.clone(), Expr::number(half.into()));
-    let low = lifter.out.hold(load_at(addr.clone(), half));
-    let high = lifter.out.hold(load_at(above.clone(), half));
+    let low = hold_at(lifter, 0, load_at(addr.clone(), half));
+    let high = hold_at(lifter, 1, load_at(above.clone(), half));
     let difference = difference([&low, &high], bits);
-    let difference = lifter.out.hold(difference);
+    let difference = hold_at(lifter, 2, difference);
     for (place, new, found) in [(addr, 3, &low), (above, 1, &high)] {
         let value = Expr::select(
             Cond::Eq,

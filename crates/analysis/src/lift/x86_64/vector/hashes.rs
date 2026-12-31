@@ -188,7 +188,7 @@ mod tests {
     /// The first 32 bits of the fraction of the root of each of the first `count` primes,
     /// a square root or a cube root.
     fn roots(count: usize, power: u32) -> Vec<u32> {
-        let prime = |number: &u128| (2..*number).all(|factor| number % factor != 0);
+        let prime = |number: &u128| (2..*number).all(|factor| !number.is_multiple_of(factor));
         (2..)
             .filter(prime)
             .take(count)
@@ -235,11 +235,11 @@ mod tests {
         }
         assert_eq!(
             lanes(add(abef, start.0)),
-            [0xba78_16bf, 0x8f01_cfea, 0x9617_7a9c, 0xb410_ff61]
+            [0xba78_16bf, 0x8f01_cfea, 0xb003_61a3, 0x9617_7a9c]
         );
         assert_eq!(
             lanes(add(cdgh, start.1)),
-            [0x4141_40de, 0x5dae_2223, 0xb003_61a3, 0xf200_15ad]
+            [0x4141_40de, 0x5dae_2223, 0xb410_ff61, 0xf200_15ad]
         );
     }
 

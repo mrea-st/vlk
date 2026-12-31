@@ -533,26 +533,33 @@ fn flag_changes_and_bounded_roundings_match_the_processor() {
     let page = Page::new();
     let mut findings = Findings::default();
     for word in [
-        0xba02_842f, // rmif x1, #5, #15
-        0xba1f_8426, // rmif x1, #63, #6
-        0xba00_0449, // rmif x2, #0, #9
-        0x3a00_082d, // setf8 w1
-        0x3a00_484d, // setf16 w2
-        0xd500_401f, // cfinv
-        0xd500_403f, // xaflag
-        0xd500_405f, // axflag
-        0x1e7e_0020, // fjcvtzs w0, d1
-        0x1e28_c020, // frint32x s0, s1
-        0x1e68_4020, // frint32z d0, d1
-        0x1e69_c020, // frint64x d0, d1
-        0x4e21_f820, // frint64z v0.4s, v1.4s
-        0x6e61_e820, // frint32x v0.2d, v1.2d
+        0xba02_842fu32, // rmif x1, #5, #15
+        0xba1f_8426,    // rmif x1, #63, #6
+        0xba00_0449,    // rmif x2, #0, #9
+        0x3a00_082d,    // setf8 w1
+        0x3a00_484d,    // setf16 w2
+        0xd500_401f,    // cfinv
+        0xd500_403f,    // xaflag
+        0xd500_405f,    // axflag
+        0x1e7e_0020,    // fjcvtzs w0, d1
+        0x1e28_c020,    // frint32x s0, s1
+        0x1e68_4020,    // frint32z d0, d1
+        0x1e69_c020,    // frint64x d0, d1
+        0x4e21_f820,    // frint64z v0.4s, v1.4s
+        0x6e61_e820,    // frint32x v0.2d, v1.2d
     ] {
-        let instruction = [(word, decode(word).expect("a defined encoding"))];
+        let instruction = crate::lift::aarch64::decode_word(word.to_le_bytes());
+        assert_ne!(instruction.opcode, a64::Opcode::Invalid, "{word:#x}");
+        let instruction = [(word, instruction)];
         for seed in 0..1_000 {
             check_after_compare(&page, seed, &instruction, true, &mut findings);
         }
     }
+    assert!(
+        findings.unsupported.is_empty(),
+        "{:?}",
+        findings.unsupported
+    );
     findings.assert_agreement(0);
 }
 

@@ -163,7 +163,7 @@ fn arm_coprocessor(
     }
 }
 
-/// The usual name of a cache operation of `AArch64`, by op1, CRn, CRm and op2.
+/// The usual name of a cache operation of `AArch64`, by op1, `CRn`, `CRm` and op2.
 fn maintenance(operation: (u8, u8, u8, u8)) -> Option<&'static str> {
     Some(match operation {
         (0, 7, 1, 0) => "ic ialluis",

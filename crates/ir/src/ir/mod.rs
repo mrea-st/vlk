@@ -955,6 +955,8 @@ impl Operation {
             | Operation::Widen { .. }
             | Operation::SignBits(_)
             | Operation::LaneMask(_)
+            | Operation::FromDecimal
+            | Operation::ToDecimal
             | Operation::HalfToFloat { .. }
             | Operation::FloatToHalf(_)
             | Operation::VaList
@@ -1459,8 +1461,8 @@ pub enum MachineInstruction {
         field: u8,
         value: u8,
     },
-    /// `sys` of `AArch64` on the caches or the address translation, by its operands op1, CRn, CRm
-    /// and op2. The input, where there is one, is the address or what else it applies to.
+    /// `sys` of `AArch64` on the caches or the address translation, by its operands op1, `CRn`,
+    /// `CRm` and op2. The input, where there is one, is the address or what else it applies to.
     ArmMaintenance {
         op1: u8,
         crn: u8,

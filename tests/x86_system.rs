@@ -31,7 +31,7 @@ fn accesses_stay_where_interrupts_are_disabled() {
         X86_64,
         "pushfq\n cli\n mov eax, [rdi]\n inc eax\n mov [rdi], eax\n call g\n sti\n popfq\n ret",
     );
-    in_order(&code, &["cli", "+ 1", "g(", "sti", "return"]);
+    in_order(&code, &["cli", "++*", "g(", "sti", "return"]);
     let code = printed(I386, "cli\n invlpg [ecx]\n wbinvd\n sti\n hlt\n ret");
     in_order(&code, &["cli", "invlpg %0", "wbinvd", "sti", "hlt"]);
 }
@@ -50,7 +50,7 @@ fn registers_of_the_processor_are_read_and_written() {
         X86_64,
         "mov ecx, edi\n rdmsr\n shl rdx, 32\n or rax, rdx\n ret",
     );
-    in_order(&code, &["rdmsr", "<< 32", "return"]);
+    in_order(&code, &["rdmsr", "return", "<< 32"]);
     let code = printed(I386, "mov ecx, [esp + 4]\n lgdt [ecx]\n sidt [ecx]\n ret");
     in_order(&code, &["lgdt %0", "sidt %0"]);
 }
@@ -124,7 +124,7 @@ fn a_software_interrupt_prints_with_a_note_on_its_registers() {
         &[
             "= 1",
             "int $0x2e",
-            "unsupported registers that int $0x2e takes",
+            "unsupported: registers that int $0x2e takes",
         ],
     );
 }

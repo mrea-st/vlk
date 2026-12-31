@@ -753,7 +753,9 @@ fn elements_are_combined_as_the_architecture_says() {
         ),
     ] {
         let third = if opcode & 0x3f >= 32 { 2 << 6 } else { 0 };
-        let word = 4 << 26 | 4 << 21 | 2 << 16 | 3 << 11 | third | opcode;
+        // vsbox has one operand, and zeros in place of the second.
+        let second = if opcode == 1480 { 0 } else { 3 << 11 };
+        let word = 4 << 26 | 4 << 21 | 2 << 16 | second | third | opcode;
         let result = on_vectors(word, [a, b, 0]);
         assert_eq!(result, expected, "{opcode}: {result:#034x}");
     }

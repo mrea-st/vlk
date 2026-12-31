@@ -564,9 +564,12 @@ fn printed_cipher_and_hash_helpers_preserve_results() {
             Operation::CompareStrings(compared) => Some(compared.elements()),
             _ => None,
         };
-        let count = operation.arity().unwrap() as u32;
-        let params = (0..count)
-            .map(|index| Param::new(index, format!("arg{index}"), CType::U64))
+        let count = operation.arity().unwrap();
+        // The fifth register is the stack pointer.
+        let registers = &[0, 1, 2, 3, 5, 6][..count];
+        let params = registers
+            .iter()
+            .map(|index| Param::new(*index, format!("arg{index}"), CType::U64))
             .collect();
         let ir = synthetic_ir(
             &format!("helper_{index}"),
@@ -574,12 +577,15 @@ fn printed_cipher_and_hash_helpers_preserve_results() {
             CType::U64,
             vec![Stmt::ret(Expr::apply(
                 operation,
-                (0..count).map(|index| Expr::reg(index, 64)).collect(),
+                registers
+                    .iter()
+                    .map(|index| Expr::reg(*index, 64))
+                    .collect(),
             ))],
         );
         let inputs = (0..64)
             .map(|trial| {
-                (0..u64::from(count))
+                (0..count as u64)
                     .map(|index| match trial {
                         _ if index % 3 == 2
                             && let Some(elements) = elements =>

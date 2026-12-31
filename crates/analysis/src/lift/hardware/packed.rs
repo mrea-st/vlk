@@ -13,7 +13,7 @@ type Vector = [u64; 8];
 
 fn lane(vector: &Vector, bits: u32, index: usize) -> u64 {
     let per_slot = (64 / bits) as usize;
-    vector[index / per_slot] >> (index % per_slot) as u32 * bits & mask(bits)
+    vector[index / per_slot] >> ((index % per_slot) as u32 * bits) & mask(bits)
 }
 
 fn signed(value: u64, bits: u32) -> i64 {
@@ -24,7 +24,7 @@ fn built(bits: u32, lanes: usize, f: impl Fn(usize) -> u64) -> Vector {
     let per_slot = (64 / bits) as usize;
     let mut vector = [0; 8];
     for index in 0..lanes {
-        vector[index / per_slot] |= (f(index) & mask(bits)) << (index % per_slot) as u32 * bits;
+        vector[index / per_slot] |= (f(index) & mask(bits)) << ((index % per_slot) as u32 * bits);
     }
     vector
 }
@@ -130,7 +130,7 @@ fn packed_instructions_give_the_documented_results() {
             64,
             |of, i| {
                 let [a, b] = [of.a[i], of.b[i]].map(|value| u128::from(value & mask(52)));
-                of.old[i].wrapping_add((a * b >> 52) as u64)
+                of.old[i].wrapping_add(((a * b) >> 52) as u64)
             },
         ),
         (

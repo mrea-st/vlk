@@ -122,6 +122,11 @@ int main(void) {
             vlk_enter(&running, page);
             result = running;
         }
+        /* Translation leaves a page with an instruction it does not know write-protected. */
+        if (status == SIGILL && mprotect(page, size, PROT_READ | PROT_WRITE | PROT_EXEC) != 0) {
+            perror("mprotect");
+            return 1;
+        }
         State out = result;
         fwrite(&out, sizeof out, 1, stdout);
         if (memory) {

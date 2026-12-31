@@ -1272,7 +1272,7 @@ fn an_unmodeled_x87_instruction_changes_the_registers_in_use() {
                 StmtKind::Unsupported { writes, .. } => writes.clone(),
                 _ => None,
             })
-            .last()
+            .next_back()
             .expect("an unmodeled instruction")
     };
     // How it rounds is not known after fldcw [rdx].

@@ -1063,7 +1063,7 @@ fn same_single_doubles(instruction: &Instruction) -> bool {
 }
 
 /// The instruction of a word, `Invalid` for one the manual leaves unallocated.
-fn decode_word(word: [u8; 4]) -> Instruction {
+pub(super) fn decode_word(word: [u8; 4]) -> Instruction {
     // Go's assembler marks code that is never reached with a word no processor decodes: it
     // traps like `udf`.
     let word = if u32::from_le_bytes(word) == GO_UNDEFINED {
@@ -1080,8 +1080,29 @@ fn decode_word(word: [u8; 4]) -> Instruction {
             written_register(&word, &mut instruction);
             instruction
         }
-        _ => Instruction::default(),
+        _ => bounded_rounding(u32::from_le_bytes(word)).unwrap_or_default(),
     }
+}
+
+/// `frint32x` and `frint64x` of vectors, which the decoder does not know.
+fn bounded_rounding(word: u32) -> Option<Instruction> {
+    use a64::{Opcode, SIMDSizeCode};
+    let opcode = match word & 0xbfbf_fc00 {
+        0x2e21_e800 => Opcode::FRINT32X,
+        0x2e21_f800 => Opcode::FRINT64X,
+        _ => return None,
+    };
+    let (size, lane) = match (word >> 30 & 1, word >> 22 & 1) {
+        (0, 0) => (SIMDSizeCode::D, SIMDSizeCode::S),
+        (1, 0) => (SIMDSizeCode::Q, SIMDSizeCode::S),
+        (1, _) => (SIMDSizeCode::Q, SIMDSizeCode::D),
+        _ => return None,
+    };
+    let vector = |low: u32| Operand::SIMDRegisterElements(size, (word >> low & 31) as u16, lane);
+    Some(Instruction {
+        opcode,
+        operands: [vector(0), vector(5), Operand::Nothing, Operand::Nothing],
+    })
 }
 
 /// The products of halves added to singles. The decoder does not know those of two vectors,

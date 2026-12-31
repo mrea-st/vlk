@@ -94,7 +94,7 @@ pub(super) fn rotated(bits: u8, value: Expr, count: u64) -> Expr {
     if bits == 64 {
         return super::rotate(value, Expr::number(count), bits, false);
     }
-    if count % u64::from(bits) == 0 {
+    if count.is_multiple_of(u64::from(bits)) {
         return value;
     }
     let counts = replicated(count % u64::from(bits), bits);
@@ -597,8 +597,9 @@ pub(super) fn floats(single: bool, args: &[Expr], f: impl Fn(Vec<Expr>) -> Expr)
     words(of(high_word), of(low))
 }
 
-/// The lower or upper half of each element of `wide` bits, extended to all of it.
-pub(super) fn extended_half(wide: u8, value: Expr, upper: bool, signed: bool) -> Expr {
+/// The lower or `upper` half of each element of `wide` bits, extended to all of it, with its
+/// sign where that is `signed`.
+pub(super) fn extended_half(wide: u8, value: Expr, (upper, signed): (bool, bool)) -> Expr {
     let count = u64::from(wide / 2);
     let up = if upper {
         value
