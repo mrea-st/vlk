@@ -161,7 +161,7 @@ pub fn load_input(
     // Packing hides the relocations of the code it packs.
     let complete = packing.is_none() && moves(&file);
     let mut unread = Unread::default();
-    let bindings = macho::fixups::apply(&file, &mut relocated, &mut unread);
+    let (bindings, mut pointed) = macho::fixups::apply(&file, &mut relocated, &mut unread);
 
     let mut sections = Vec::new();
     let load_segments = elf_load_segments(&file, bytes, slice_offset);
@@ -400,6 +400,7 @@ pub fn load_input(
             addresses: relocated_addresses,
             complete,
             fields: relocated_fields,
+            ..Relocated::default()
         },
         unresolved_relocations: unresolved,
         unread,
@@ -412,15 +413,19 @@ pub fn load_input(
         ..Image::code_image(Isa::Unsupported, 0, bytes::Bytes::from(Vec::new()))
     };
 
+    pointed.extend(image.relocated.addresses.values());
     for field in loader_relocations(&file) {
-        if image.is_code(field)
-            && let Some(bytes) =
-                image.read_vaddr(field, u64::from(vlk_arch::arch::pointer_bytes(image.isa)))
+        if let Some(bytes) =
+            image.read_vaddr(field, u64::from(vlk_arch::arch::pointer_bytes(image.isa)))
         {
             let address = image.value(bytes);
-            image.relocated.addresses.insert(field, address);
+            if image.is_code(field) {
+                image.relocated.addresses.insert(field, address);
+            }
+            pointed.push(address);
         }
     }
+    image.relocated.pointed = pointed.into_iter().collect();
     image.imports.extend(import_slots);
     image.imports.extend(got.imports);
     image.fill_at_load(got.open);
@@ -1365,11 +1370,13 @@ fn moves(file: &ObjFile) -> bool {
     }
 }
 
-/// The words of a linked image the loader makes addresses.
+/// The words of a linked image the loader makes addresses, but for the chained pointers of a
+/// Mach-O image.
 fn loader_relocations(file: &ObjFile) -> Vec<u64> {
     let based = match file {
         object::File::Pe32(pe) => base_relocations(pe),
         object::File::Pe64(pe) => base_relocations(pe),
+        object::File::MachO64(macho) => rebased(macho),
         _ => {
             return file
                 .dynamic_relocations()
@@ -1398,6 +1405,37 @@ fn base_relocations<Pe: object::read::pe::ImageNtHeaders>(
                     .map(|relocation| {
                         pe.relative_address_base() + u64::from(relocation.virtual_address)
                     }),
+            );
+        }
+    }
+    Ok(addresses)
+}
+
+/// The addresses whose words the loader changes when it moves a Mach-O image.
+fn rebased(
+    macho: &object::read::macho::MachOFile64<'_, object::Endianness>,
+) -> object::Result<Vec<u64>> {
+    let segments: Vec<_> = macho
+        .segments()
+        .map(|segment| (segment.address(), segment.size()))
+        .collect();
+    let mut addresses = Vec::new();
+    let mut commands = macho.macho_load_commands()?;
+    while let Some(command) = commands.next()? {
+        let Some(info) = command.dyld_info()? else {
+            continue;
+        };
+        let mut rebases = info.rebases(macho.endian(), macho.data(), 8)?;
+        // A malformed repeat opcode must not cause unbounded work.
+        for _ in 0..macho.data().len() {
+            let Some(rebase) = rebases.next()? else {
+                break;
+            };
+            let segment = segments.get(usize::from(rebase.segment_index));
+            addresses.extend(
+                segment
+                    .filter(|(_, size)| rebase.segment_offset < *size)
+                    .and_then(|(base, _)| base.checked_add(rebase.segment_offset)),
             );
         }
     }

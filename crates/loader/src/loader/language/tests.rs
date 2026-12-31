@@ -215,6 +215,8 @@ fn finer_evidence_wins_over_the_image() {
     assert_eq!(image.language_of(0x1240), Some(Language::Other));
     assert_eq!(image.language_of(0x1300), Some(Language::Cpp));
     assert_eq!(image.language_of(0x1380), Some(Language::Rust));
+    let shown = [0x1050, 0x1100, 0x1240, 0x1300, 0x1380].map(|addr| image.shows_language(addr));
+    assert_eq!(shown, [true, false, true, true, false]);
     // In an image with a Go function table, a function it does not list is
     // not Go, whatever the image is.
     image.go = true;

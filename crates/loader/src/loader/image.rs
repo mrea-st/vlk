@@ -174,7 +174,7 @@ pub struct Mips {
     pub wide_floats: bool,
 }
 
-/// What relocations put into the code.
+/// What relocations put into the code and the data.
 #[derive(Debug, Default)]
 pub struct Relocated {
     /// The addresses, but for those of branches, that relocations put into the code and into
@@ -186,6 +186,9 @@ pub struct Relocated {
     /// Every field in the code of an object that a relocation fills, branches and those of
     /// MIPS and `PowerPC` included.
     pub fields: BTreeSet<u64>,
+    /// The addresses that relocations put into the code of an object, and those that the
+    /// loader puts into a linked image.
+    pub pointed: BTreeSet<u64>,
 }
 
 #[derive(Debug)]

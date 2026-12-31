@@ -129,12 +129,19 @@ impl Languages {
         }
     }
 
-    /// The language of the function at `addr`: that of the compile unit
-    /// holding it, else that of its symbol's mangling, else the image's. In
-    /// an image with a Go function table, code within a function the table
-    /// lists is Go, as an entry into the middle of one is, and any other
-    /// code is not.
+    /// The language of the function at `addr`: what itself shows, else the
+    /// image's. In an image with a Go function table, code that the table
+    /// does not list is not Go.
     pub(crate) fn of_function(&self, image: &Image, addr: u64) -> Option<Language> {
+        let known = self.shown(image, addr);
+        known.or(if image.go { None } else { self.image })
+    }
+
+    /// The language that the function at `addr` itself shows: that of the
+    /// compile unit holding it, else that of its symbol's mangling. In an
+    /// image with a Go function table, code within a function the table
+    /// lists is Go, as an entry into the middle of one is.
+    fn shown(&self, image: &Image, addr: u64) -> Option<Language> {
         let addr = image.code_address(addr);
         let start = self.units.partition_point(|unit| unit.0 <= addr);
         if let Some(unit) = self.units[..start].iter().rev().find(|unit| addr < unit.1) {
@@ -152,13 +159,7 @@ impl Languages {
         {
             return Some(Language::Go);
         }
-        if let Some(language) = self.symbols.get(&addr) {
-            return Some(*language);
-        }
-        if image.go {
-            return None;
-        }
-        self.image
+        self.symbols.get(&addr).copied()
     }
 }
 
@@ -166,6 +167,7 @@ impl Image {
     /// Has all code be in `language`.
     pub fn set_language(&mut self, language: Language) {
         self.languages = Languages {
+            units: vec![(0, u64::MAX, language)],
             image: Some(language),
             ..Languages::default()
         }
@@ -178,6 +180,15 @@ impl Image {
         self.languages
             .get_or_init(|| Languages::read(self))
             .of_function(self, addr)
+    }
+
+    /// Whether the function at `addr` itself shows its language, rather than only the rest
+    /// of the image.
+    pub fn shows_language(&self, addr: u64) -> bool {
+        self.languages
+            .get_or_init(|| Languages::read(self))
+            .shown(self, addr)
+            .is_some()
     }
 
     /// Whether the function at `addr` is Go built by Go's own toolchain,

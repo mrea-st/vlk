@@ -86,21 +86,22 @@ fn pointer_format(value: u16) -> Option<&'static PointerFormat> {
 }
 
 /// Writes what each chained pointer holds once it is resolved, and gives the
-/// pointers bound to other modules. One that
+/// pointers bound to other modules and what the others hold. One that
 /// cannot be resolved is hidden, as is all that a broken chain leads to.
 pub(in crate::loader) fn apply(
     file: &object::File<'_>,
     bytes: &mut std::borrow::Cow<'_, [u8]>,
     unread: &mut Unread,
-) -> Bindings {
+) -> (Bindings, Vec<u64>) {
     let mut bindings = Bindings::new();
+    let mut pointed = Vec::new();
     let object::File::MachO64(macho) = file else {
-        return bindings;
+        return (bindings, pointed);
     };
     if !file.is_little_endian() {
-        return bindings;
+        return (bindings, pointed);
     }
-    if let Err(cause) = apply_chains(file, macho, bytes, &mut bindings, unread) {
+    if let Err(cause) = apply_chains(file, macho, bytes, &mut bindings, &mut pointed, unread) {
         unread.note(PART, cause);
         for segment in macho.segments() {
             let name = segment.name().ok().flatten().unwrap_or_default();
@@ -109,7 +110,7 @@ pub(in crate::loader) fn apply(
             }
         }
     }
-    bindings
+    (bindings, pointed)
 }
 
 const PART: &str = "chained pointers";
@@ -132,6 +133,7 @@ fn apply_chains<'data>(
     macho: &object::read::macho::MachOFile64<'data, object::Endianness>,
     bytes: &mut std::borrow::Cow<'_, [u8]>,
     bindings: &mut Bindings,
+    pointed: &mut Vec<u64>,
     unread: &mut Unread,
 ) -> Result<(), String> {
     let endian = macho.endian();
@@ -174,10 +176,11 @@ fn apply_chains<'data>(
         } else {
             BTreeMap::new()
         };
-        let pointers = Pointers {
+        let mut pointers = Pointers {
             base,
             imports,
             definitions,
+            pointed: Vec::new(),
         };
         let mut starts = fixups
             .segments(endian)
@@ -198,6 +201,7 @@ fn apply_chains<'data>(
                 hide(segment, reached, bindings, unread);
             }
         }
+        pointed.append(&mut pointers.pointed);
     }
     Ok(())
 }
@@ -206,13 +210,15 @@ struct Pointers<'data> {
     base: u64,
     imports: Vec<object::read::macho::DyldChainedImport<'data>>,
     definitions: BTreeMap<Vec<u8>, u64>,
+    /// The addresses that the pointers resolved so far hold.
+    pointed: Vec<u64>,
 }
 
 impl Pointers<'_> {
     /// Resolves the pointers of a segment. `reached` is the offset up to
     /// which they are resolved where the chain breaks.
     fn apply_segment<'data>(
-        &self,
+        &mut self,
         starts: &object::read::macho::DyldChainedSegment<'data, object::Endianness>,
         segment: &impl ObjectSegment<'data>,
         bytes: &mut std::borrow::Cow<'_, [u8]>,
@@ -280,7 +286,10 @@ impl Pointers<'_> {
                 .and_then(|offset| usize::try_from(offset).ok())
                 .and_then(|place| bytes.to_mut().get_mut(place..place.checked_add(8)?));
             match (value, field) {
-                (Ok(value), Some(field)) => field.copy_from_slice(&value.to_le_bytes()),
+                (Ok(value), Some(field)) => {
+                    field.copy_from_slice(&value.to_le_bytes());
+                    self.pointed.push(value);
+                }
                 (value, _) => {
                     let cause = value.err().unwrap_or("outside the file");
                     unread.note(PART, format!("pointer at {address:#x}: {cause}"));

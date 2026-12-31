@@ -109,6 +109,7 @@ pub fn collect(ir: &FunctionIr, program: &Program) -> Vec<Reference> {
         program,
         image,
         literals,
+        assumed: literals == Some(false) && !image.shows_language(ir.addr),
         cfg: vlk_ir::ir::cfg::Cfg::of(ir),
         references: Vec::new(),
         settled: Vec::new(),
@@ -159,6 +160,8 @@ struct Found<'a> {
     /// Whether a literal of the code's language ends at a zero byte, where the language
     /// is known.
     literals: Option<bool>,
+    /// Whether that language is Rust or Go only as other code of the program is.
+    assumed: bool,
     cfg: std::sync::Arc<vlk_ir::ir::cfg::Cfg>,
     references: Vec<Reference>,
     /// Strings not guessed: a prototype declares them C strings, or a call
@@ -340,8 +343,14 @@ impl Found<'_> {
             &pair[0],
             &pair[1],
         ) {
-            let terminated =
-                (self.literals).unwrap_or_else(|| self.image.c_string(addr, u64::MAX).is_some());
+            let whole = if self.assumed {
+                self.past(addr, length)
+            } else {
+                None
+            };
+            let terminated = whole.is_some()
+                || (self.literals).unwrap_or_else(|| self.image.c_string(addr, u64::MAX).is_some());
+            let length = whole.unwrap_or(length);
             self.measured.push(Measured {
                 addr,
                 length,
@@ -349,6 +358,30 @@ impl Found<'_> {
                 held: matches!(pair[0], Expr::Reg { .. }),
             });
         }
+    }
+
+    /// How long the text at `addr` is that goes on past `length` as one of C does. C may be
+    /// linked into a program of Rust or Go, whose texts have no zero byte around them, and
+    /// whose code or data names the next one where a text ends. A text printed too long still
+    /// has the bytes that such code reads.
+    fn past(&self, addr: u64, length: u64) -> Option<u64> {
+        let before = self.image.read_vaddr(addr.checked_sub(1)?, 1)?;
+        let text = string_at(self.image, addr, 0)?;
+        let named = |place: u64| {
+            let addressed = &self.program.facts().addressed;
+            self.places.contains(&place)
+                || self.image.relocated.pointed.contains(&place)
+                || addressed
+                    .get_or_init(|| crate::analysis::jump_table::referenced_addresses(self.image))
+                    .contains(&place)
+        };
+        // Rust passes a text that needs no formatting with twice its length and one.
+        let half = (length % 2 == 1 && length > 1).then_some(length / 2);
+        let ends = || {
+            let mut lengths = half.into_iter().chain([length]);
+            lengths.any(|length| addr.checked_add(length).is_some_and(named))
+        };
+        (*before == [0] && text.len() as u64 > length && !ends()).then_some(text.len() as u64)
     }
 
     /// Names each string passed with a length. The output has one text for an address, so

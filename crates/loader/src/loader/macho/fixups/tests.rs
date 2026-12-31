@@ -70,7 +70,7 @@ fn decode_partly(bytes: &[u8]) -> (Vec<u8>, Bindings, Unread) {
     let file = object::File::parse(bytes).unwrap();
     let mut patched = std::borrow::Cow::Borrowed(bytes);
     let mut unread = Unread::default();
-    let bindings = apply(&file, &mut patched, &mut unread);
+    let (bindings, _) = apply(&file, &mut patched, &mut unread);
     (patched.into_owned(), bindings, unread)
 }
 
