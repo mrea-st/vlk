@@ -6,6 +6,7 @@
 //! Each condition register bit is a slot of its own holding zero or one.
 
 pub mod decode;
+mod elements;
 mod starts;
 pub mod text;
 mod vector;
@@ -1560,9 +1561,14 @@ impl<'a> Lifter<'a> {
             | Op::VectorSplatImmediate { .. }
             | Op::VectorLanes { .. }
             | Op::VectorPermute
-            | Op::VectorPack { .. } => {
+            | Op::VectorPack { .. }
+            | Op::VectorElements(_) => {
                 let from = self.out.stmts.len();
-                self.vector_op(instruction);
+                if let Op::VectorElements(of) = instruction.op {
+                    self.elements(instruction, of, pc);
+                } else {
+                    self.vector_op(instruction);
+                }
                 if let Some(writes) = self.out.take_unrounded(from) {
                     self.kept = 0;
                     self.unsupported(instruction, pc, writes);

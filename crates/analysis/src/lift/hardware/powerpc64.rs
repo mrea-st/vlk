@@ -120,6 +120,9 @@ fn cases() -> Vec<String> {
     memory_cases(&mut case);
     float_cases(&mut case);
     vector_cases(&mut case);
+    element_cases(&mut case);
+    float_element_cases(&mut case);
+    element_memory_cases(&mut case);
     cases
 }
 
@@ -348,6 +351,265 @@ fn vector_cases(case: &mut impl FnMut(&str)) {
     ] {
         memory(&format!(
             "li 5, 32\n{store} 34, 1, 5\nli 5, 36\n{load} 36, 1, 5"
+        ));
+    }
+}
+
+/// Reads cr6 into both halves of v4.
+const CONDITION: &str = "mfcr 6\nmtvsrd 37, 6\nxxspltd 37, 37, 0\nxxlxor 36, 36, 37";
+
+fn element_cases(case: &mut impl FnMut(&str)) {
+    let mut vector = |body: &str| case(&format!("{VECTORS}{body}\n{FOLD}"));
+    for name in [
+        "vaddubs",
+        "vadduhs",
+        "vadduws",
+        "vaddsbs",
+        "vaddshs",
+        "vaddsws",
+        "vsububs",
+        "vsubuhs",
+        "vsubuws",
+        "vsubsbs",
+        "vsubshs",
+        "vsubsws",
+        "vadduqm",
+        "vsubuqm",
+        "vaddcuw",
+        "vsubcuw",
+        "vavgub",
+        "vavguh",
+        "vavguw",
+        "vavgsb",
+        "vavgsh",
+        "vavgsw",
+        "vabsdub",
+        "vabsduh",
+        "vabsduw",
+        "vmrghb",
+        "vmrghh",
+        "vmrghw",
+        "vmrglb",
+        "vmrglh",
+        "vmrglw",
+        "vmrgew",
+        "vmrgow",
+        "vpkuhus",
+        "vpkuwus",
+        "vpkudus",
+        "vpkshus",
+        "vpkswus",
+        "vpksdus",
+        "vpkshss",
+        "vpkswss",
+        "vpksdss",
+        "vmuloub",
+        "vmulouh",
+        "vmulouw",
+        "vmulosb",
+        "vmulosh",
+        "vmulosw",
+        "vmuleub",
+        "vmuleuh",
+        "vmuleuw",
+        "vmulesb",
+        "vmulesh",
+        "vmulesw",
+        "vsum4ubs",
+        "vsum4sbs",
+        "vsum4shs",
+        "vsum2sws",
+        "vsumsws",
+        "vbpermq",
+        "vcipher",
+        "vcipherlast",
+        "vncipher",
+        "vncipherlast",
+        "vpmsumb",
+        "vpmsumh",
+        "vpmsumw",
+        "vpmsumd",
+    ] {
+        vector(&format!("{name} 4, 2, 3"));
+        vector(&format!("{name} 4, 3, 2"));
+    }
+    for size in ["b", "h", "w", "d"] {
+        for name in ["vcmpequ", "vcmpgtu", "vcmpgts"] {
+            vector(&format!("{name}{size} 4, 2, 3"));
+            vector(&format!("{name}{size}. 4, 2, 3\n{CONDITION}"));
+        }
+        for name in ["vclz", "vctz", "vpopcnt"] {
+            vector(&format!("{name}{size} 4, 2"));
+        }
+    }
+    for size in ["b", "h", "w"] {
+        for name in ["vcmpne", "vcmpnez"] {
+            vector(&format!("{name}{size} 4, 2, 3"));
+            vector(&format!("{name}{size}. 4, 2, 3\n{CONDITION}"));
+        }
+        vector(&format!("vupkhs{size} 4, 2"));
+        vector(&format!("vupkls{size} 4, 2"));
+    }
+    for name in [
+        "vnegw", "vnegd", "vextsb2w", "vextsh2w", "vextsb2d", "vextsh2d", "vextsw2d", "vsbox",
+    ] {
+        vector(&format!("{name} 4, 2"));
+    }
+    for name in [
+        "vmhaddshs",
+        "vmhraddshs",
+        "vmladduhm",
+        "vmsumubm",
+        "vmsummbm",
+        "vmsumuhm",
+        "vmsumuhs",
+        "vmsumshm",
+        "vmsumshs",
+        "vpermxor",
+        "vpermr",
+    ] {
+        vector(&format!("{name} 4, 2, 3, 2"));
+        vector(&format!("{name} 4, 2, 3, 3"));
+    }
+    const ROTATED: &str = "vspltisb 6, 3\nvrlb 5, 2, 6";
+    vector(&format!("{ROTATED}\nvsel 4, 2, 3, 5"));
+    vector(&format!("{ROTATED}\nxxsel 36, 34, 35, 37"));
+    for name in ["xxperm", "xxpermr"] {
+        vector(&format!("vxor 4, 2, 3\n{name} 36, 34, 35"));
+    }
+    for (choice, each) in [(0, 0), (0, 15), (1, 0), (1, 15), (0, 6), (1, 9), (1, 2)] {
+        vector(&format!("vshasigmaw 4, 2, {choice}, {each}"));
+        vector(&format!("vshasigmad 4, 2, {choice}, {each}"));
+    }
+    for (extract, insert, last) in [
+        ("vextractub", "vinsertb", 15),
+        ("vextractuh", "vinserth", 14),
+        ("vextractuw", "vinsertw", 12),
+        ("vextractd", "vinsertd", 8),
+    ] {
+        for from in [0, 5, 7, 8, last] {
+            vector(&format!("{extract} 4, 2, {from}"));
+            vector(&format!("vxor 4, 2, 3\n{insert} 4, 2, {from}"));
+        }
+    }
+    for from in [0, 5, 8, 12] {
+        vector(&format!("xxextractuw 36, 34, {from}"));
+        vector(&format!("vxor 4, 2, 3\nxxinsertw 36, 34, {from}"));
+    }
+    for name in ["vclzlsbb", "vctzlsbb"] {
+        vector(&format!("{name} 6, 2\nmtvsrdd 36, 6, 4"));
+        vector(&format!("vcmpequb 5, 2, 3\n{name} 6, 5\nmtvsrdd 36, 6, 4"));
+    }
+    // The element must lie within the register.
+    for (size, most) in [("b", 15), ("h", 14), ("w", 12)] {
+        for side in ["l", "r"] {
+            vector(&format!(
+                "andi. 6, 3, {most}\nvextu{size}{side}x 6, 6, 2\nmtvsrdd 36, 6, 4"
+            ));
+        }
+    }
+    for size in ["h", "w", "d", "q"] {
+        vector(&format!("xxbr{size} 36, 34"));
+    }
+    vector("xxspltib 36, 200");
+    vector("mfvsrld 6, 34\nmtvsrdd 36, 6, 3");
+    vector("mtvsrdd 36, 0, 3");
+    vector("mtvsrws 36, 3");
+    vector("lvsl 4, 3, 4");
+    vector("lvsr 4, 0, 3");
+}
+
+fn float_element_cases(case: &mut impl FnMut(&str)) {
+    let mut vector = |body: &str| case(&format!("{VECTORS}{body}\n{FOLD}"));
+    // A NaN result is made zero.
+    let number = |precision| format!("xvcmpeq{precision} 37, 36, 36\nxxland 36, 36, 37");
+    let sp = number("sp");
+    let dp = number("dp");
+    for name in ["xvaddsp", "xvsubsp", "xvmulsp", "xvdivsp"] {
+        vector(&format!("{name} 36, 34, 35\n{sp}"));
+    }
+    for name in ["xvmadd", "xvmsub", "xvnmadd", "xvnmsub"] {
+        for form in ["a", "m"] {
+            vector(&format!(
+                "xxlxor 36, 34, 35\n{name}{form}sp 36, 34, 35\n{sp}"
+            ));
+        }
+    }
+    for test in ["eq", "gt", "ge"] {
+        vector(&format!("xvcmp{test}sp 36, 34, 35"));
+        vector(&format!("xvcmp{test}sp. 36, 34, 35\n{CONDITION}"));
+    }
+    for (precision, number) in [("sp", &sp), ("dp", &dp)] {
+        vector(&format!("xvsqrt{precision} 36, 34\n{number}"));
+        for name in ["xvmax", "xvmin"] {
+            vector(&format!("{name}{precision} 36, 34, 35\n{number}"));
+        }
+        for name in ["xvabs", "xvnabs", "xvneg"] {
+            vector(&format!("{name}{precision} 36, 34"));
+        }
+        vector(&format!("xvcpsgn{precision} 36, 34, 35"));
+        for form in ["i", "iz", "ip", "im", "ic"] {
+            vector(&format!("xvr{precision}{form} 36, 34\n{number}"));
+        }
+        for name in ["sxds", "uxds"] {
+            vector(&format!("xvcv{precision}{name} 36, 34"));
+        }
+        // The words between the results are not defined.
+        for name in ["sxws", "uxws"] {
+            vector(&format!("xvcv{precision}{name} 36, 34\nvmrgew 4, 4, 4"));
+        }
+    }
+    for name in ["xvcvsxwsp", "xvcvuxwsp"] {
+        vector(&format!("{name} 36, 34"));
+    }
+    for name in ["xvcvsxdsp", "xvcvuxdsp"] {
+        vector(&format!("{name} 36, 34\nvmrgew 4, 4, 4"));
+    }
+    vector(&format!("xvcvdpsp 36, 34\nvmrgew 4, 4, 4\n{sp}"));
+    vector(&format!("xvcvspdp 36, 34\n{dp}"));
+    // The second halves are not defined.
+    for name in ["xscmpeqdp", "xscmpgtdp", "xscmpgedp"] {
+        vector(&format!("{name} 36, 34, 35\nxxspltd 36, 36, 0"));
+    }
+    for name in ["xsmaxcdp", "xsmincdp", "xsmaxdp", "xsmindp"] {
+        vector(&format!("{name} 36, 34, 35\nxxspltd 36, 36, 0\n{dp}"));
+    }
+    vector(&format!("xsrdpic 36, 34\nxxspltd 36, 36, 0\n{dp}"));
+}
+
+/// Loads and stores within the frame, where r1 + 32 and r1 + 48 are aligned.
+fn element_memory_cases(case: &mut impl FnMut(&str)) {
+    let mut memory = |body: &str| {
+        case(&format!(
+            "{ENTER}{VECTORS}{body}\n{FOLD}\nstd 3, 48(1)\n{LEAVE}"
+        ))
+    };
+    for (load, store) in [
+        ("lxvx", "stxvx"),
+        ("lxvb16x", "stxvd2x"),
+        ("lxvd2x", "stxvb16x"),
+        ("lxvh8x", "stxvd2x"),
+        ("lxvd2x", "stxvh8x"),
+    ] {
+        memory(&format!(
+            "li 5, 32\n{store} 34, 1, 5\nli 5, 36\n{load} 36, 1, 5"
+        ));
+    }
+    memory("li 5, 36\nlxvwsx 36, 1, 5");
+    for size in ["b", "h"] {
+        memory(&format!(
+            "li 5, 35\nlxsi{size}zx 36, 1, 5\nxxspltd 36, 36, 0"
+        ));
+        memory(&format!("li 5, 51\nstxsi{size}x 34, 1, 5\nlxv 36, 48(1)"));
+    }
+    memory("addi 6, 1, 32\nsldi 7, 3, 56\nlxvl 36, 6, 7");
+    memory("addi 6, 1, 48\nsldi 7, 3, 56\nstxvl 34, 6, 7\nlxv 36, 48(1)");
+    for size in ["b", "h", "w"] {
+        memory(&format!(
+            "andi. 6, 3, 15\naddi 6, 6, 48\nstve{size}x 2, 1, 6\nlxv 36, 48(1)"
+        ));
+        memory(&format!(
+            "andi. 6, 3, 15\naddi 7, 6, 32\naddi 6, 6, 48\nlve{size}x 4, 1, 7\nstve{size}x 4, 1, 6\nlxv 36, 48(1)"
         ));
     }
 }

@@ -538,6 +538,7 @@ fn vector_text(instruction: &Instruction) -> String {
     let three = |name: &str| format!("{name} {vt}, {va}, {vb}");
     let two = |name: &str| format!("{name} {xt}, {xb}");
     match instruction.op {
+        Op::VectorElements(of) => super::elements::text(instruction, of),
         Op::VectorPermute => format!("vperm {vt}, {va}, {vb}, {}", instruction.rc()),
         Op::VectorLoad(VectorMemory::Quadword) => {
             format!("lxv {xt}, {}({ra})", instruction.displacement())

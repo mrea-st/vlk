@@ -4,6 +4,7 @@
 //! and the vector-scalar and vector instructions compilers emit for scalar
 //! floats and simple loops.
 
+pub use super::elements::Elements;
 pub use vlk_ir::ir::{LaneOp, Rounding};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -413,6 +414,8 @@ pub enum Op {
     VectorPack {
         from: u8,
     },
+    /// The instructions on elements that one table names.
+    VectorElements(Elements),
 }
 
 /// Vector-scalar registers, of which the first 32 are the float registers.
@@ -582,9 +585,16 @@ impl Instruction {
     pub fn xt(&self) -> u8 {
         match (self.word >> 26, self.op) {
             (4 | 63, _)
-            | (_, Op::VectorLoad(VectorMemory::Aligned) | Op::VectorStore(VectorMemory::Aligned)) => {
-                32 + self.rt()
-            }
+            | (
+                _,
+                Op::VectorLoad(VectorMemory::Aligned)
+                | Op::VectorStore(VectorMemory::Aligned)
+                | Op::VectorElements(
+                    Elements::ShiftControl { .. }
+                    | Elements::LoadElement(_)
+                    | Elements::StoreElement(_),
+                ),
+            ) => 32 + self.rt(),
             (61, _) => self.rt() | self.field(3, 1) << 5,
             _ => self.rt() | self.field(0, 1) << 5,
         }
@@ -753,6 +763,13 @@ fn operation(word: u32, wide: bool) -> Option<Op> {
         update,
         indexed: false,
     };
+    // In 32-bit code the opcodes of these belong to other instructions on some processors,
+    // and nothing says for which one the code is.
+    let elements = || {
+        super::elements::decoded(word)
+            .filter(|_| wide)
+            .map(Op::VectorElements)
+    };
     let logical_immediate = |op| Op::LogicalImmediate {
         op,
         shifted: primary % 2 == 1,
@@ -819,7 +836,7 @@ fn operation(word: u32, wide: bool) -> Option<Op> {
             9 => Rotate::DoubleRegisterClearRight,
             _ => return None,
         }),
-        31 => return extended(word, wide),
+        31 => return extended(word, wide).or_else(elements),
         32 => load(4, false, false),
         33 => load(4, false, true),
         34 => load(1, false, false),
@@ -865,8 +882,8 @@ fn operation(word: u32, wide: bool) -> Option<Op> {
             _ => return None,
         },
         59 | 63 => return float(word, wide),
-        4 => return vector(word),
-        60 => return vector_scalar(word),
+        4 => return vector(word).or_else(elements),
+        60 => return vector_scalar(word).or_else(elements),
         _ => return None,
     };
     Some(op)

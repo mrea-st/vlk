@@ -688,6 +688,77 @@ fn on_vectors(word: u32, [a, b, old]: [u128; 3]) -> u128 {
     u128::from(after[&high]) << 64 | u128::from(after[&low])
 }
 
+#[test]
+fn elements_are_combined_as_the_architecture_says() {
+    // What v2 and v3 give, or with a third register v2 again.
+    const STATE: u128 = 0x193d_e3be_a0f4_e22b_9ac6_8d2a_e9f8_4808;
+    const KEY: u128 = 0xa0fa_fe17_8854_2cb1_23a3_3939_2a6c_7605;
+    const SHIFTED: u128 = 0xd4bf_5d30_e0b4_52ae_b841_11f1_1e27_98e5;
+    const NEXT: u128 = 0x49db_873b_4539_5389_7f02_d2f1_77de_961a;
+    const MIXED: u128 = 0x0466_81e5_e0cb_199a_48f8_d37a_2806_264c;
+    const LIMITS: u128 = 0x8000_8000_7fff_ffff_8000_0000_7fff_7fff;
+    const COUNTED: u128 = 0x0001_0203_0405_0607_0809_0a0b_0c0d_0e0f;
+    const UPWARDS: u128 = 0x1011_1213_1415_1617_1819_1a1b_1c1d_1e1f;
+    for (opcode, a, b, expected) in [
+        // The first and second round of the example in the AES standard.
+        (1288, STATE, KEY, MIXED ^ KEY),
+        (1289, STATE, KEY, SHIFTED ^ KEY),
+        (1352, NEXT, KEY, SHIFTED),
+        (1353, NEXT, KEY, MIXED),
+        (1480, STATE, 0, 0xd427_11ae_e0bf_98f1_b8b4_5de5_1e41_5230),
+        // vmsumshs and vmhaddshs, whose products alone can pass the limits by one.
+        (
+            41,
+            LIMITS,
+            LIMITS,
+            0x0000_8000_7fff_ffff_c000_0000_7fff_ffff,
+        ),
+        (
+            32,
+            LIMITS,
+            LIMITS,
+            0x0000_0000_7fff_ffff_0000_0000_7fff_7fff,
+        ),
+        // vpermr, vmrghb, vmrglh, vpkswss, vsumsws and vbpermq.
+        (
+            59,
+            COUNTED,
+            UPWARDS,
+            0x1f1e_1d1c_1b1a_1918_1716_1514_1312_1110,
+        ),
+        (
+            12,
+            COUNTED,
+            UPWARDS,
+            0x0010_0111_0212_0313_0414_0515_0616_0717,
+        ),
+        (
+            332,
+            COUNTED,
+            UPWARDS,
+            0x0809_1819_0a0b_1a1b_0c0d_1c1d_0e0f_1e1f,
+        ),
+        (462, LIMITS, 5, 0x8000_7fff_8000_7fff_0000_0000_0000_0005),
+        (1928, LIMITS, 5, 0x0000_0000_0000_0000_0000_0000_0000_0003),
+        (1356, 1 << 127 | 1, 0x007f_80ff << 96, 0xcfff << 64),
+        // vpmsumd, vadduqm, vsubuqm and vcmpgtsw.
+        (1224, 1 << 127 | 3, 3, 5),
+        (256, u128::MAX, 2, 1),
+        (1280, 1 << 64, 1, u128::from(u64::MAX)),
+        (
+            902,
+            LIMITS,
+            0,
+            u128::from(u32::MAX) << 64 | u128::from(u32::MAX),
+        ),
+    ] {
+        let third = if opcode & 0x3f >= 32 { 2 << 6 } else { 0 };
+        let word = 4 << 26 | 4 << 21 | 2 << 16 | 3 << 11 | third | opcode;
+        let result = on_vectors(word, [a, b, 0]);
+        assert_eq!(result, expected, "{opcode}: {result:#034x}");
+    }
+}
+
 /// The architecture's fused products give the NaN of an operand as it is, made quiet, and the
 /// default one for an invalid operation, whatever they negate.
 #[test]

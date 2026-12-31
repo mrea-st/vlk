@@ -158,8 +158,11 @@ The registers and condition bits are those of 32-bit PowerPC, widened to 64 bits
 - **Vector-scalar registers:** each is two doubleword registers. The float registers are the first
   doublewords of `vs0` to `vs31`, and `v0` to `v31` are `vs32` to `vs63`. The scalar float,
   conversion, move, load and store instructions of the set are lifted, as are the whole-register
-  logical, merge, splat, permute, pack, shift, rotate, lane integer, double-precision and fused
-  arithmetic, and compare instructions.
+  logical, merge, splat, permute, pack, shift, rotate, lane integer, single- and double-precision and
+  fused arithmetic, and compare instructions.
+- **Vector instructions on elements:** sums, products and averages of other widths, saturating and
+  carrying arithmetic, bit counts, AES, SHA-2, `vpmsumd`, and the loads and stores of elements in
+  each order.
 - **Calls:** each argument has a doubleword position: an integer goes in `r3` to `r10` by its
   position, a float in the next of `f1` to `f13`, and the rest on the stack from 96 bytes above the
   stack pointer. Results are in `r3` and `r4`, or in `f1`.
@@ -169,7 +172,9 @@ The registers and condition bits are those of 32-bit PowerPC, widened to 64 bits
   throughout, as callers restore it after calls, and the linker's call stubs, which load their target
   from the TOC, carry the names of their imports.
 - **Padding:** the zero words a compiler leaves after a function are not code.
-- **Not supported:** big-endian ELF files of the older ELF v1 ABI are rejected.
+- **Not supported:** big-endian ELF files of the older ELF v1 ABI are rejected. The float
+  instructions of the older vector set, such as `vaddfp`, treat small numbers as a mode the code
+  does not show, and decimal and 128-bit carrying arithmetic is not lifted.
 
 ## WebAssembly
 

@@ -19,11 +19,11 @@ use vlk_types::types::Precision;
 
 const SIGN: u64 = 1 << 63;
 
-fn first(register: u8) -> Expr {
+pub(super) fn first(register: u8) -> Expr {
     Expr::reg(doublewords(register).0, 64)
 }
 
-fn second(register: u8) -> Expr {
+pub(super) fn second(register: u8) -> Expr {
     Expr::reg(doublewords(register).1, 64)
 }
 
@@ -122,7 +122,7 @@ fn rotated_under_mask(bits: u8, value: Expr, control: &Expr, under: Option<Expr>
 
 /// Both doublewords of a register shifted as one value, by the count of bits that `counted`
 /// leaves of `count`.
-fn shifted_whole(
+pub(super) fn shifted_whole(
     right: bool,
     counted: u64,
     (first, second): (Expr, Expr),
@@ -178,7 +178,7 @@ impl Lifter<'_> {
 
     /// Writes both doublewords of a register, each computed from the
     /// registers as they were before.
-    fn write_vector(&mut self, register: u8, high: Expr, low: Expr) {
+    pub(super) fn write_vector(&mut self, register: u8, high: Expr, low: Expr) {
         let (first_slot, second_slot) = doublewords(register);
         let reads = |value: &Expr, slot: RegisterIndex| {
             let mut read = rustc_hash::FxHashSet::default();
@@ -198,11 +198,11 @@ impl Lifter<'_> {
         }
     }
 
-    fn big(&self) -> bool {
+    pub(super) fn big(&self) -> bool {
         self.image.byte_order() == Some(object::Endianness::Big)
     }
 
-    fn store(&mut self, addr: Expr, value: Expr, width: u8) {
+    pub(super) fn store(&mut self, addr: Expr, value: Expr, width: u8) {
         self.out.stmts.push(Stmt::store(addr, value, width));
     }
 
@@ -288,7 +288,7 @@ impl Lifter<'_> {
 
     /// The product of the first two added to the third, rounded once. Where the instruction
     /// negates, a NaN keeps its sign.
-    fn fused(&self, op: FloatArith, precision: Precision, operands: [Expr; 3]) -> Expr {
+    pub(super) fn fused(&self, op: FloatArith, precision: Precision, operands: [Expr; 3]) -> Expr {
         use FloatArith::{MultiplySubtract, NegativeMultiplyAdd, NegativeMultiplySubtract};
         let negate = |value| Expr::apply(Operation::FloatNegateNumber(precision), vec![value]);
         let [a, b, mut addend] = operands;
@@ -520,7 +520,7 @@ impl Lifter<'_> {
                 };
                 (fused(first), fused(second))
             }
-            Op::VectorFloat(op) if let Some(operation) = of_doubles(op) => {
+            Op::VectorFloat(op) if let Some(operation) = on_floats(op, Precision::Double) => {
                 let operation = self.out.rounded(operation);
                 (
                     Expr::apply(operation, vec![first(xa), first(xb)]),
@@ -748,9 +748,8 @@ impl Lifter<'_> {
     }
 }
 
-/// The operation on two doubles in each half of a register.
-fn of_doubles(op: FloatArith) -> Option<Operation> {
-    let p = Precision::Double;
+/// The operation on two floats, where it is no fused one.
+pub(super) fn on_floats(op: FloatArith, p: Precision) -> Option<Operation> {
     Some(match op {
         FloatArith::Add => Operation::FloatAdd(p),
         FloatArith::Subtract => Operation::FloatSub(p),
