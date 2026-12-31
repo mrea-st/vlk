@@ -2,6 +2,7 @@
 //! first, so the result depends neither on query order nor on the thread count.
 
 use rustc_hash::{FxHashMap, FxHashSet};
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Instant;
@@ -783,7 +784,7 @@ fn settle(
         }
         return Ok(FxHashMap::from_iter([(addr, (found, kinds))]));
     }
-    let cycle = Cycle::of(part, recursive, edges);
+    let mut cycle = Cycle::of(part, recursive, edges);
     // Settle register changes before recovering arguments across calls in
     // the cycle, which may preserve argument registers.
     let clobbers = settle_clobbers(program, part, &cycle.callers, outside, deadline)?;
@@ -798,10 +799,8 @@ fn settle(
     // Where members change each other in turns, what is found joins what is known instead,
     // which can only grow, so the work ends.
     let mut changes: FxHashMap<u64, usize> = part.iter().map(|addr| (*addr, 0)).collect();
-    let mut pending: Vec<u64> = part.to_vec();
     let mut seen: FxHashMap<u64, CachedSignature> = FxHashMap::default();
-    while !pending.is_empty() {
-        let (first, mut next) = cycle.first(pending);
+    while let Some(first) = cycle.next() {
         let found = {
             let lookup = |target: u64| {
                 let mut summary = current
@@ -846,13 +845,10 @@ fn settle(
             let merged = merge(known, found, convention);
             if merged != current[addr] {
                 *changes += 1;
-                next.extend(&cycle.callers[addr]);
+                cycle.changed(*addr);
             }
             current.insert(*addr, merged);
         }
-        next.sort_unstable();
-        next.dedup();
-        pending = next;
     }
     for (addr, clobbers) in clobbers {
         current.get_mut(&addr).expect("a member").clobbers = clobbers;
@@ -896,9 +892,12 @@ const IN_TURNS: usize = 8;
 struct Cycle {
     /// The members that call each.
     callers: FxHashMap<u64, Vec<u64>>,
-    /// The place of each in an order that has callees first, but for the calls that close
-    /// the cycle.
-    places: FxHashMap<u64, usize>,
+    /// The most calls in a row that lead down from each, but for those that close the cycle.
+    levels: FxHashMap<u64, usize>,
+    /// The members to summarize, by the pass over the cycle and their level.
+    pending: BTreeMap<(usize, usize), BTreeSet<u64>>,
+    /// The pass and the level of those summarized last.
+    reached: (usize, usize),
 }
 
 impl Cycle {
@@ -914,30 +913,49 @@ impl Cycle {
             }
         }
         let mut entered = FxHashSet::from_iter([part[0]]);
-        let mut places = FxHashMap::default();
+        let mut levels: FxHashMap<u64, usize> = FxHashMap::default();
         let mut walk = vec![(part[0], edges.get(&part[0]).into_iter().flatten())];
         while let Some((addr, callees)) = walk.last_mut() {
             let entering = |callee: &&u64| callers.contains_key(callee) && entered.insert(**callee);
             if let Some(callee) = callees.find(entering) {
                 walk.push((*callee, edges.get(callee).into_iter().flatten()));
             } else {
-                places.insert(*addr, places.len());
+                let below = edges.get(addr).into_iter().flatten();
+                let below = below.filter_map(|callee| levels.get(callee)).max();
+                let level = below.map_or(0, |below| below + 1);
+                levels.insert(*addr, level);
                 walk.pop();
             }
         }
-        Self { callers, places }
+        let mut pending: BTreeMap<_, BTreeSet<u64>> = BTreeMap::new();
+        for (addr, level) in &levels {
+            pending.entry((0, *level)).or_default().insert(*addr);
+        }
+        Self {
+            callers,
+            levels,
+            pending,
+            reached: (0, 0),
+        }
     }
 
-    /// The members of `pending` that call none before them there, and the others, which
-    /// wait for what those come to.
-    fn first(&self, pending: Vec<u64>) -> (Vec<u64>, Vec<u64>) {
-        let after = |addr: &u64| {
-            let place = self.places[addr];
-            let callers = self.callers[addr].iter();
-            callers.filter(move |caller| self.places[*caller] > place)
-        };
-        let waiting: FxHashSet<u64> = pending.iter().flat_map(after).copied().collect();
-        (pending.into_iter()).partition(|addr| !waiting.contains(addr))
+    /// The members to summarize next, none of which calls another but to close the cycle.
+    fn next(&mut self) -> Option<Vec<u64>> {
+        let (reached, members) = self.pending.pop_first()?;
+        self.reached = reached;
+        Some(members.into_iter().collect())
+    }
+
+    /// Puts the callers of `addr`, one of those summarized last, where this pass still comes
+    /// to them, or else into the next: each is summarized once in a pass, however many of
+    /// those it calls change.
+    fn changed(&mut self, addr: u64) {
+        let (pass, reached) = self.reached;
+        for caller in &self.callers[&addr] {
+            let level = self.levels[caller];
+            let place = (pass + usize::from(level <= reached), level);
+            self.pending.entry(place).or_default().insert(*caller);
+        }
     }
 }
 

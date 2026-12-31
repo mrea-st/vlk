@@ -1,3 +1,4 @@
+use rustc_hash::{FxHashMap, FxHashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use vlk_base::target::Isa;
@@ -782,4 +783,27 @@ fn a_register_a_function_returns_as_it_got_it_is_no_declared_argument() {
         }
     }
     std::fs::remove_dir_all(&directory).expect("the directory");
+}
+
+#[test]
+fn a_function_of_a_cycle_is_summarized_once_in_a_pass() {
+    // Each calls the next, and the last calls all the others.
+    let part: Vec<u64> = (1..10).collect();
+    let calls = |addr: u64| match addr {
+        9 => (1..9).collect(),
+        _ => vec![addr + 1],
+    };
+    let edges: FxHashMap<u64, Vec<u64>> = part.iter().map(|addr| (*addr, calls(*addr))).collect();
+    let mut cycle = super::Cycle::of(&part, &FxHashSet::default(), &edges);
+    let mut summarized: Vec<u64> = Vec::new();
+    while let Some(members) = cycle.next() {
+        for addr in members {
+            if !summarized.contains(&addr) {
+                cycle.changed(addr);
+            }
+            summarized.push(addr);
+        }
+    }
+    let last = summarized.iter().filter(|addr| **addr == 9).count();
+    assert_eq!(last, 2, "{summarized:?}");
 }
