@@ -21,7 +21,7 @@ pub type ReturnedArguments = Arc<[(RegisterIndex, Option<Precision>)]>;
 pub type RegisterCalls = FxHashMap<(usize, usize), u64>;
 
 /// What the code of a function tells of its argument registers.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Serialize, Deserialize)]
 pub struct EntryReads {
     /// Those it reads a parameter from.
     pub parameters: FxHashSet<RegisterIndex>,
@@ -161,6 +161,8 @@ pub struct Facts {
     /// argument points to, as a constructor does.
     #[serde(skip)]
     pub installs: Memo<u64, Option<u64>>,
+    #[serde(skip)]
+    pub import_callers: OnceLock<ImportCallers>,
     #[serde(with = "whole")]
     pub import_arguments: OnceLock<ImportArguments>,
     /// Go functions called through the assembly ABI.
@@ -216,7 +218,7 @@ pub struct FloatReads {
     pub returned_by: Vec<u64>,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Serialize, Deserialize)]
 pub struct UsedFloats {
     /// The functions whose float results it reads, with their sizes.
     pub read: BTreeSet<(u64, u8)>,
@@ -323,6 +325,15 @@ pub struct VirtualTables {
     /// The functions each slot holds in the tables, the smallest first.
     #[serde(skip)]
     pub slots: Memo<u64, Arc<[u64]>>,
+}
+
+/// Whose calls tell the arguments of the imports that nothing declares.
+#[derive(Debug, Default)]
+pub struct ImportCallers {
+    pub imports: FxHashSet<u64>,
+    pub callers: BTreeSet<u64>,
+    /// Both: the calls of the callers tell which registers hold their parameters.
+    pub targets: FxHashSet<u64>,
 }
 
 /// What the calls of the imports that nothing declares show, by the address of the

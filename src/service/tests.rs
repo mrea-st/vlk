@@ -573,6 +573,9 @@ fn a_binary_divided_between_processes_shares_the_structures_of_one() {
         let mut processes = [fixture(name), fixture(name), fixture(name)];
         for step in Step::ALL {
             let parts = processes[0].divide(step).unwrap();
+            if step == Step::Code && name == "rust_probe" {
+                assert!(!parts[0].after.is_empty(), "no calls of imports to join");
+            }
             let mut functions: Vec<u64> = Vec::new();
             let mut done = vec![false; parts.len()];
             while let Some(at) = (0..parts.len())
@@ -602,6 +605,17 @@ fn a_binary_divided_between_processes_shares_the_structures_of_one() {
             serde_json::to_value(binary.sharing(None).unwrap().as_ref()).unwrap()
         };
         let mut whole = fixture(name);
+        let imports = |binary: &Binary| {
+            let found = crate::analysis::import_arguments::found(&binary.program);
+            let at_calls = (
+                &found.undecided,
+                &found.passed,
+                &found.integers,
+                &found.paired,
+            );
+            serde_json::to_value((&found.shown, at_calls, &found.variadic)).unwrap()
+        };
+        assert_eq!(imports(&processes[0]), imports(&whole));
         assert_eq!(sharing(&mut processes[0]), sharing(&mut whole));
         for addr in whole.code_functions().into_iter().step_by(40) {
             let divided = processes[0].decompile(addr, None).unwrap();

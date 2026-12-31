@@ -147,6 +147,8 @@ struct Derived {
     sharing: Option<(std::sync::Arc<analysis::shared_structures::Sharing>, bool)>,
     /// How the data of the binary are declared by what all its functions do with them.
     data: Option<std::sync::Arc<render::Data>>,
+    /// What other processes found of the calls of imports, by the functions with the calls.
+    import_calls: FxHashMap<u64, Option<analysis::import_arguments::CallsShown>>,
     /// What another process found of functions for a pass of sharing, by their addresses.
     summaries: std::sync::Mutex<FxHashMap<u64, Option<analysis::shared_structures::Summary>>>,
     /// The analyses a pass over the whole binary made, or a batch that ran out of time, for

@@ -18,6 +18,7 @@ use std::sync::Arc;
 use vlk_arch::arch::RegisterIndex;
 
 use rustc_hash::{FxHashMap, FxHashSet};
+use serde::{Deserialize, Serialize};
 
 use super::results::kept::takes;
 use entries::{Entries, Places};
@@ -29,8 +30,9 @@ use vlk_ir::ir::cfg::{Cfg, Place, analysis, forward, visit};
 use vlk_ir::ir::{BinOp, Block, Call, Expr, FunctionIr, Operation, Stmt, StmtKind};
 use vlk_loader::loader::Image;
 use vlk_program::program::{
-    Arguments, ByCallee, EntryReads, FloatLeft, FloatReads, Further, ImportArguments, Paired,
-    PointerCall, Program, RegisterCalls, Summary, Undecided, UsedFloats, Written,
+    Arguments, ByCallee, EntryReads, FloatLeft, FloatReads, Further, ImportArguments,
+    ImportCallers, Paired, PointerCall, Program, RegisterCalls, Summary, Undecided, UsedFloats,
+    Written,
 };
 use vlk_types::types::{
     AbiLocation, AbiPiece, CType, CallKind, Convention, Passing, Precision, RegisterClass,
@@ -65,7 +67,7 @@ enum Reader {
     Other,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 enum Register {
     /// Written for this call alone.
     Set,
@@ -96,7 +98,7 @@ impl Register {
 
 /// What one call shows: its integer and its floating-point argument
 /// registers, in order, and the one for the address of a result in memory.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct Site {
     target: u64,
     at: Option<u64>,
@@ -1166,27 +1168,35 @@ pub(super) fn floats_fill_places(program: &Program, stmt: &Stmt, target: Option<
 
 /// What the calls of all imports that nothing declares show.
 pub fn found(program: &Program) -> &ImportArguments {
+    found_from(program, FxHashMap::default())
+}
+
+/// The same from what [`calls_in`] found of some of the callers.
+pub fn found_from(
+    program: &Program,
+    calls: FxHashMap<u64, Option<CallsShown>>,
+) -> &ImportArguments {
     let found = &program.facts().import_arguments;
-    found.get_or_init(|| all(program))
+    found.get_or_init(|| all(program, calls))
+}
+
+/// Finds it with all threads, before one of them waits for another that asks for it.
+pub fn prepare(program: &Program) {
+    if program.facts().import_arguments.get().is_none() {
+        let callers: Vec<u64> = import_callers(program).callers.iter().copied().collect();
+        found_from(program, calls_in(program, &callers).into_iter().collect());
+    }
 }
 
 /// What the call at `at` of an import passes, where the calls of that differ in it and floats
 /// are among it.
 pub(crate) fn passed_of(program: &Program, at: Option<u64>) -> Option<&Arc<Arguments>> {
-    let calls = program
-        .facts()
-        .import_arguments
-        .get_or_init(|| all(program));
-    calls.passed.get(&at?)
+    found(program).passed.get(&at?)
 }
 
 /// How many integer registers the call at `at` of an import passes, where its calls tell.
 pub(crate) fn integers_at(program: &Program, at: Option<u64>) -> Option<usize> {
-    let calls = program
-        .facts()
-        .import_arguments
-        .get_or_init(|| all(program));
-    calls.integers.get(&at?).copied()
+    found(program).integers.get(&at?).copied()
 }
 
 pub(super) fn may_pass_more<'a>(program: &'a Program, stmt: &Stmt) -> Option<&'a Undecided> {
@@ -1201,20 +1211,12 @@ pub(super) fn may_pass_more<'a>(program: &'a Program, stmt: &Stmt) -> Option<&'a
     if !undeclared(program.image(), target) {
         return None;
     }
-    let calls = program
-        .facts()
-        .import_arguments
-        .get_or_init(|| all(program));
-    calls.undecided.get(at)
+    found(program).undecided.get(at)
 }
 
 /// Whether the calls of the import at `addr` leave open that it returns its result in memory.
 pub(super) fn result_place_open(program: &Program, addr: u64) -> bool {
-    let calls = program
-        .facts()
-        .import_arguments
-        .get_or_init(|| all(program));
-    calls.may_return_in_memory.contains(&addr)
+    found(program).may_return_in_memory.contains(&addr)
 }
 
 /// `summary`, that of the import at `addr`, with what the calls of it show
@@ -1223,10 +1225,7 @@ pub(crate) fn shown(program: &Program, addr: u64, summary: Summary) -> Summary {
     if summary.arguments.is_some() {
         return summary;
     }
-    let calls = program
-        .facts()
-        .import_arguments
-        .get_or_init(|| all(program));
+    let calls = found(program);
     let Some(passed) = calls.shown.get(&addr) else {
         return summary;
     };
@@ -1439,11 +1438,7 @@ fn passed_of_elfv2(program: &Program, stmt: &Stmt, target: Option<u64>) -> Optio
 }
 
 fn paired_at(program: &Program, at: Option<u64>) -> Option<Paired> {
-    let calls = program
-        .facts()
-        .import_arguments
-        .get_or_init(|| all(program));
-    calls.paired.get(&at?).copied()
+    found(program).paired.get(&at?).copied()
 }
 
 /// The values the call `stmt` of an import passes in two integer registers each.
@@ -1502,8 +1497,7 @@ pub(crate) fn join_doubles(program: &Program, stmt: &mut Stmt) {
 /// Whether the calls of the import at `addr` show that it takes further arguments after the
 /// first.
 pub(super) fn takes_further(program: &Program, addr: u64) -> bool {
-    let calls = &program.facts().import_arguments;
-    undeclared(program.image(), addr) && calls.get_or_init(|| all(program)).variadic.contains(&addr)
+    undeclared(program.image(), addr) && found(program).variadic.contains(&addr)
 }
 
 /// Marks the calls in `ir` of imports nothing declares that may pass more than is known,
@@ -1597,26 +1591,76 @@ pub(super) fn undeclared(image: &Image, addr: u64) -> bool {
         && !matches!(super::calls::declaration(image, addr), Ok(Some(_)))
 }
 
-fn all(program: &Program) -> ImportArguments {
+/// What the calls in one function show.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct CallsShown {
+    /// The imports whose float result it uses, with the size.
+    results: Vec<(u64, u8)>,
+    /// Those whose float result it returns.
+    returned: BTreeSet<u64>,
+    used_floats: Option<Arc<UsedFloats>>,
+    read: Arc<EntryReads>,
+    sites: Vec<Site>,
+}
+
+fn import_callers(program: &Program) -> &ImportCallers {
+    program.facts().import_callers.get_or_init(|| {
+        let image = program.image();
+        let imports: FxHashSet<u64> = image
+            .functions
+            .keys()
+            .chain(image.imports.keys())
+            .copied()
+            .filter(|addr| undeclared(image, *addr))
+            .collect();
+        let callers: BTreeSet<u64> = imports
+            .iter()
+            .flat_map(|addr| crate::lift::transfers::callers(program, *addr).to_vec())
+            .collect();
+        ImportCallers {
+            targets: imports.iter().chain(&callers).copied().collect(),
+            imports,
+            callers,
+        }
+    })
+}
+
+/// Whether what the calls in `function` show is asked for.
+pub fn calls_import(program: &Program, function: u64) -> bool {
+    import_callers(program).callers.contains(&function)
+}
+
+/// What the calls in those of `functions` that call such an import show.
+pub fn calls_in(program: &Program, functions: &[u64]) -> Vec<(u64, Option<CallsShown>)> {
+    let callers = functions.iter().copied();
+    let callers: Vec<u64> = callers
+        .filter(|addr| calls_import(program, *addr))
+        .collect();
+    let shown = vlk_base::parallel::map(&callers, |&caller| calls_shown(program, caller));
+    callers.into_iter().zip(shown).collect()
+}
+
+fn calls_shown(program: &Program, caller: u64) -> Option<CallsShown> {
     let image = program.image();
-    let imports: FxHashSet<u64> = image
-        .functions
-        .keys()
-        .chain(image.imports.keys())
-        .copied()
-        .filter(|addr| undeclared(image, *addr))
-        .collect();
-    let callers: BTreeSet<u64> = imports
-        .iter()
-        .flat_map(|addr| crate::lift::transfers::callers(program, *addr).to_vec())
-        .collect();
-    // The calls of the callers too: they tell which registers hold their parameters.
-    let targets: FxHashSet<u64> = imports.iter().chain(&callers).copied().collect();
-    let convention = Convention::of(image.isa, image.format, false);
-    let mut sites: FxHashMap<u64, Vec<(u64, Site)>> = FxHashMap::default();
-    let mut results: FxHashMap<u64, BTreeSet<u8>> = FxHashMap::default();
-    let mut returned = Vec::new();
-    let mut read: FxHashMap<u64, Arc<EntryReads>> = FxHashMap::default();
+    let ImportCallers {
+        imports, targets, ..
+    } = import_callers(program);
+    let blocks = lifted(program, caller)?;
+    let convention = crate::lift::convention_of(program, caller);
+    let mut results = Vec::new();
+    let mut returned = BTreeSet::new();
+    let mut used = None;
+    if let Some(slot) = float_result_register(image) {
+        let import = |target| imports.contains(&target);
+        let read = results_of(image, &blocks, slot, &import).into_iter();
+        results.extend(read.map(|(target, precision)| (target, precision.bits() / 8)));
+        returned = returned_results(image, &blocks, slot, &import, false);
+        // Asked of the callers of those that return one.
+        let of_caller = &program.facts().used_floats;
+        used = Some(of_caller.get_or(caller, || Arc::new(used_floats(image, &blocks, slot))));
+    }
+    let read = reads_of(program, caller, &blocks);
+    let through = register_calls(program, caller, &blocks);
     let left = std::cell::RefCell::new(FxHashMap::default());
     let leaves = |stmt: &Stmt| {
         let Some(target) = crate::lift::called(image, stmt) else {
@@ -1629,40 +1673,59 @@ fn all(program: &Program) -> ImportArguments {
         left.borrow_mut().insert(target, found);
         found
     };
-    for &caller in &callers {
-        let Some(blocks) = lifted(program, caller) else {
+    let cfg = LazyCell::new(|| Cfg::normal(&blocks));
+    let variadic = || declared_named(program, caller).is_some();
+    let sites = sites_of(
+        image, &blocks, convention, targets, &through, &leaves, &variadic,
+    );
+    let sites = sites.into_iter().map(|site| {
+        if imports.contains(&site.target) {
+            return site;
+        }
+        given::holding_results(program, convention, &blocks, &cfg, true, site)
+    });
+    let sites = sites.collect();
+    drop_lift(program, caller);
+    Some(CallsShown {
+        results,
+        returned,
+        used_floats: used,
+        read,
+        sites,
+    })
+}
+
+/// Joins what the calls show, in the order of the callers. Those `known` has not are read here.
+fn all(program: &Program, mut known: FxHashMap<u64, Option<CallsShown>>) -> ImportArguments {
+    let image = program.image();
+    let ImportCallers {
+        imports, callers, ..
+    } = import_callers(program);
+    let convention = Convention::of(image.isa, image.format, false);
+    let mut sites: FxHashMap<u64, Vec<(u64, Site)>> = FxHashMap::default();
+    let mut results: FxHashMap<u64, BTreeSet<u8>> = FxHashMap::default();
+    let mut returned = Vec::new();
+    let mut read: FxHashMap<u64, Arc<EntryReads>> = FxHashMap::default();
+    for &caller in callers {
+        let shown = known.remove(&caller);
+        let Some(shown) = shown.unwrap_or_else(|| calls_shown(program, caller)) else {
             continue;
         };
-        let convention = crate::lift::convention_of(program, caller);
-        if let Some(slot) = float_result_register(image) {
-            let import = |target| imports.contains(&target);
-            for (target, precision) in results_of(image, &blocks, slot, &import) {
-                results
-                    .entry(target)
-                    .or_default()
-                    .insert(precision.bits() / 8);
-            }
-            let import = returned_results(image, &blocks, slot, &import, false);
-            if !import.is_empty() {
-                returned.push((caller, slot, import));
-            }
-            // Asked of the callers of those that return one.
-            let of_caller = &program.facts().used_floats;
-            of_caller.get_or(caller, || Arc::new(used_floats(image, &blocks, slot)));
+        for (target, size) in shown.results {
+            results.entry(target).or_default().insert(size);
         }
-        read.insert(caller, reads_of(program, caller, &blocks));
-        let through = register_calls(program, caller, &blocks);
-        let cfg = LazyCell::new(|| Cfg::normal(&blocks));
-        let variadic = || declared_named(program, caller).is_some();
-        for mut site in sites_of(
-            image, &blocks, convention, &targets, &through, &leaves, &variadic,
-        ) {
-            if !imports.contains(&site.target) {
-                site = given::holding_results(program, convention, &blocks, &cfg, true, site);
-            }
+        if let Some(slot) = float_result_register(image)
+            && !shown.returned.is_empty()
+        {
+            returned.push((caller, slot, shown.returned));
+        }
+        if let Some(used) = shown.used_floats {
+            program.facts().used_floats.insert(caller, used);
+        }
+        read.insert(caller, shown.read);
+        for site in shown.sites {
             sites.entry(site.target).or_default().push((caller, site));
         }
-        drop_lift(program, caller);
     }
     for (caller, slot, imports) in returned {
         let sizes = float_sizes_read(program, caller, slot);
@@ -1672,7 +1735,7 @@ fn all(program: &Program) -> ImportArguments {
     }
     let mut parameters = Parameters {
         program,
-        lifted: callers,
+        lifted: callers.clone(),
         calls: sites
             .iter()
             .filter(|(target, _)| !imports.contains(target))
@@ -3283,10 +3346,7 @@ pub(crate) fn declared_by_calls(
     if image.isa != vlk_base::target::Isa::Arm32 || !undeclared(image, addr) {
         return None;
     }
-    let calls = program
-        .facts()
-        .import_arguments
-        .get_or_init(|| all(program));
+    let calls = found(program);
     let shown = calls.shown.get(&addr)?;
     let named = |name: &str| CType::Named(name.to_owned());
     let ret = match shown.float_return {

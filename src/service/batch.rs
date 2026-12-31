@@ -415,6 +415,7 @@ impl Binary {
     /// share the work.
     fn prepare_summaries(&self, deadline: Option<Instant>) -> Result<()> {
         if crate::parallel::threads() > 1 {
+            analysis::import_arguments::prepare(&self.program);
             return analysis::summary::prepare(&self.program, deadline);
         }
         Ok(())

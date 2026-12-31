@@ -12,7 +12,9 @@ use vlk_program::program::Paired;
 use vlk_types::types::{Convention, Precision};
 
 /// The argument words of a call that begin two which hold a double, one bit for each.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize,
+)]
 pub(super) struct Doubles {
     /// Those moved from a floating-point register or returned by a call.
     pub(super) moved: u16,

@@ -5,6 +5,7 @@
 
 use std::sync::Arc;
 
+use rustc_hash::FxHashMap;
 use serde::{Deserialize, Serialize};
 
 use super::Binary;
@@ -33,7 +34,7 @@ impl Step {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Work {
     Bodies(Vec<u64>),
-    /// What the calls of imports show of their arguments.
+    /// What the calls of imports show of their arguments, from the bodies with the calls.
     Imports,
     Summaries(Vec<u64>),
     Structures(Vec<u64>),
@@ -48,7 +49,10 @@ pub struct Part {
 
 #[derive(Serialize, Deserialize)]
 enum Found {
-    Bodies(Vec<(u64, Option<Arc<BodyShown>>)>),
+    Bodies(
+        Vec<(u64, Option<Arc<BodyShown>>)>,
+        Vec<(u64, Option<import_arguments::CallsShown>)>,
+    ),
     Imports(ImportArguments),
     Summaries(Vec<(u64, Summary, Option<ParameterKinds>)>),
     Structures(Vec<(u64, Option<shared_structures::Summary>)>),
@@ -86,30 +90,28 @@ impl Binary {
             return Ok(parts.collect());
         }
         functions.sort_by_key(|(_, size)| std::cmp::Reverse(*size));
-        let mut lists: Vec<Vec<u64>> = Vec::new();
-        let mut room = 0;
-        for (addr, size) in functions {
-            match lists.last_mut() {
-                Some(list) if room > 0 => list.push(addr),
-                _ => {
-                    lists.push(vec![addr]);
-                    room = share;
-                }
-            }
-            room = room.saturating_sub(size);
+        if step == Step::Structures {
+            let parts = lists(&functions, share).into_iter().map(|list| Part {
+                work: Work::Structures(list),
+                after: Vec::new(),
+            });
+            return Ok(parts.collect());
         }
-        let of = match step {
-            Step::Code => Work::Bodies,
-            _ => Work::Structures,
-        };
-        // The longest part of its step comes first.
-        let imports = (step == Step::Code).then_some(Work::Imports);
-        let works = imports.into_iter().chain(lists.into_iter().map(of));
-        let parts = works.map(|work| Part {
-            work,
+        // The arguments of imports wait for the calls of them, which are therefore read first.
+        let (callers, others): (Vec<_>, Vec<_>) = functions
+            .into_iter()
+            .partition(|(addr, _)| import_arguments::calls_import(&self.program, *addr));
+        let callers = lists(&callers, share);
+        let mut parts = vec![Part {
+            work: Work::Imports,
+            after: (1..=callers.len()).collect(),
+        }];
+        let bodies = callers.into_iter().chain(lists(&others, share));
+        parts.extend(bodies.map(|list| Part {
+            work: Work::Bodies(list),
             after: Vec::new(),
-        });
-        Ok(parts.collect())
+        }));
+        Ok(parts)
     }
 
     /// Does a part, and gives what it found for [`Self::add_found`] of another process of
@@ -119,15 +121,16 @@ impl Binary {
         let facts = self.program.facts();
         let found = match work {
             Work::Bodies(functions) => {
+                let calls = import_arguments::calls_in(&self.program, functions);
                 summary::read_bodies(&self.program, functions);
                 let bodies = functions.iter().copied();
-                Found::Bodies(
-                    bodies
-                        .filter_map(|addr| Some((addr, facts.bodies.get(addr)?)))
-                        .collect(),
-                )
+                let bodies = bodies.filter_map(|addr| Some((addr, facts.bodies.get(addr)?)));
+                Found::Bodies(bodies.collect(), calls)
             }
-            Work::Imports => Found::Imports(import_arguments::found(&self.program).clone()),
+            Work::Imports => {
+                let calls = self.derived.import_calls.clone();
+                Found::Imports(import_arguments::found_from(&self.program, calls).clone())
+            }
             Work::Summaries(functions) => {
                 summary::prepare_some(&self.program, functions, None)?;
                 let summaries = functions.iter().copied().filter_map(|addr| {
@@ -162,9 +165,15 @@ impl Binary {
             postcard::from_bytes(found).map_err(|error| Error::Internal(error.to_string()))?;
         let facts = self.program.facts();
         match found {
-            Found::Bodies(bodies) => facts.bodies.extend(bodies),
-            // It may have found the same already.
-            Found::Imports(imports) => drop(facts.import_arguments.set(imports)),
+            Found::Bodies(bodies, calls) => {
+                facts.bodies.extend(bodies);
+                self.derived.import_calls.extend(calls);
+            }
+            Found::Imports(imports) => {
+                self.derived.import_calls = FxHashMap::default();
+                // It may have found the same already.
+                drop(facts.import_arguments.set(imports));
+            }
             Found::Summaries(summaries) => {
                 for (addr, summary, kinds) in summaries {
                     if let Some(kinds) = kinds {
@@ -189,6 +198,23 @@ impl Binary {
             spill.add(analyses);
         }
     }
+}
+
+/// Divides `functions`, given with their sizes, into lists of about `share` bytes of code.
+fn lists(functions: &[(u64, u64)], share: u64) -> Vec<Vec<u64>> {
+    let mut lists: Vec<Vec<u64>> = Vec::new();
+    let mut room = 0;
+    for (addr, size) in functions {
+        match lists.last_mut() {
+            Some(list) if room > 0 => list.push(*addr),
+            _ => {
+                lists.push(vec![*addr]);
+                room = share;
+            }
+        }
+        room = room.saturating_sub(*size);
+    }
+    lists
 }
 
 fn encoded(found: &Found) -> Result<Vec<u8>> {

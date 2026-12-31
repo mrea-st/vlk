@@ -13,7 +13,9 @@ use super::{Register, Site, Source, for_each_source, last_set};
 
 /// What the function of a call does with the values in the integer registers, one bit for each
 /// from the lowest.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize,
+)]
 pub(super) struct Values {
     /// Those it writes on every way to the call, whoever else reads them.
     pub written: u16,
