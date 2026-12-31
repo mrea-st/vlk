@@ -687,12 +687,7 @@ fn i386_code_is_compared_by_the_words_of_its_stack() {
     let scratch = execution::scratch_dir("execution-i386-words");
     for (fixture, function, right, wrong) in [
         ("i386/calls.O2.elf", "is_odd", "- 1)", "- 2)"),
-        (
-            "i386/calls.O2.elf",
-            "call_sum9",
-            "0x400000003",
-            "0x400000009",
-        ),
+        ("i386/calls.O2.elf", "call_sum9", ", 8)", ", 9)"),
         ("i386/calls.O2.elf", "apply_pointer", "f(x)", "f(x + 1)"),
         ("i386/float.O2.elf", "lerp", " + a;", " - a;"),
         ("i386/divmod_x64.O0.elf", "l3", ", 3, 0)", ", 4, 0)"),

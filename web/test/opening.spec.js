@@ -170,6 +170,7 @@ test("what needs no C does not wait for that of another function", async ({ page
   await hold(page, "body");
   await find(page, "main");
   await expect(page.locator("#waiting")).toContainText("Writing this function as C");
+  await expect.poll(() => page.evaluate(() => held.length)).toBe(1);
   await find(page, "file_size");
   await expect(page.locator("#title")).toHaveText("file_size");
   await expect(page.locator("#assembly .line").first()).toBeVisible();
@@ -181,7 +182,7 @@ test("a function that nobody waits for any more is given up", async ({ page }) =
   await openFunction(page, "report");
   await hold(page, "body");
   await find(page, "main");
-  await expect(page.locator("#waiting")).toBeVisible();
+  await expect.poll(() => page.evaluate(() => held.length)).toBe(1);
   await page.evaluate(() => (window.holding = undefined));
   await openFunction(page, "file_size");
   await openFunction(page, "main");
@@ -193,7 +194,7 @@ test("a function that nobody waits for any more may still end first", async ({ p
   await openFunction(page, "report");
   await hold(page, "body");
   await find(page, "main");
-  await expect(page.locator("#waiting")).toBeVisible();
+  await expect.poll(() => page.evaluate(() => held.length)).toBe(1);
   await hold(page, "share");
   await find(page, "file_size");
   await expect.poll(() => page.evaluate(() => held.length)).toBe(2);

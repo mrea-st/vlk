@@ -2127,6 +2127,28 @@ int three(int x) { return further(101, 102, 103, 104, 105, 106, 107, 108, x, 110
     }
 }
 
+/// The words of 32 bits that `values`, constants and parameters of `code`, fill, the low one
+/// first.
+fn words(code: &str, values: &[String]) -> Vec<String> {
+    let mut words = Vec::new();
+    for value in values {
+        let number = match value.strip_prefix("0x") {
+            Some(digits) => u64::from_str_radix(digits, 16),
+            None => value.parse(),
+        };
+        if let Ok(number) = number {
+            words.push(format!("{:#x}", number & 0xffff_ffff));
+            words.extend((number >> 32 != 0).then(|| format!("{:#x}", number >> 32)));
+        } else if code.contains(&format!("uint64_t {value}")) {
+            words.extend([value.clone(), format!("{value} >> 32")]);
+        } else {
+            let word = value.trim_start_matches("(uint32_t)");
+            words.push(word.trim_matches(['(', ')']).to_owned());
+        }
+    }
+    words
+}
+
 /// An argument on the stack comes after those in all the registers. One of them only aligns the
 /// double after it, the last in `handed` and the second in `padded`, which a comment leaves
 /// open: the code is the same where another word is passed in it.
@@ -2135,19 +2157,18 @@ fn an_argument_on_the_stack_follows_every_register() {
     let target = "armv7-linux-gnueabi";
     let (arguments, noted, code) = arguments_of(target, &[], PASSED_ON, "handed", "three");
     assert!(noted, "{code}");
-    // Some compilers store the constant as two words and leave one of them in the register.
-    let words = [
-        "(uint32_t)a0",
-        "(uint32_t)(a0 >> 32)",
-        "a1",
-        "0x40000000",
-        "0",
-        "0x40000000",
-    ];
-    assert!(
-        arguments == words || arguments == ["a0", "a1", "a2", "a3", "0x4000000000000000"],
-        "{code}"
-    );
+    // Compilers differ in what they leave in the register before the double.
+    let passed = words(&code, &arguments);
+    let (head, _) = code.split_once(") {").expect("the head of the function");
+    let (_, parameters) = head.rsplit_once('(').expect("its parameters");
+    let parameters: Vec<String> = parameters
+        .split(", ")
+        .filter_map(|parameter| parameter.rsplit(' ').next())
+        .map(str::to_owned)
+        .collect();
+    assert_eq!(passed.len(), 6, "{code}");
+    assert_eq!(passed[..3], words(&code, &parameters)[..3], "{code}");
+    assert_eq!(passed[4..], ["0x0", "0x40000000"], "{code}");
     let (arguments, noted, code) = arguments_of(target, &[], PASSED_ON, "padded", "trio");
     assert!(noted, "{code}");
     assert_eq!(arguments.len(), 5, "{code}");

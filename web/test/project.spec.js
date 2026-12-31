@@ -21,7 +21,8 @@ async function write(page, key, text) {
 /** Gives what is chosen another name. */
 const rename = (page, name) => write(page, "n", name);
 
-test.beforeEach(({ page }) => openProgram(page));
+// Without one where a test begins anew: WebKit may fail when a page is left while it loads the module.
+test.beforeEach(({ page }, { tags }) => tags.includes("@empty") || openProgram(page));
 
 test("what is saved gives another browser the same names", async ({ page }) => {
   await openFunction(page, "main");
@@ -34,7 +35,7 @@ test("what is saved gives another browser the same names", async ({ page }) => {
   await page.keyboard.press("Enter");
   await expect(comments(page)).toHaveText("in bytes");
   await expect(line(page, "uint32_t size = file_size(")).toBeVisible();
-  const code = await page.locator("#code").innerText();
+  const code = await page.locator("#code").textContent();
   const saved = await save(page, "Names and comments");
   expect(saved.name).toBe(`${PROGRAM}.vlk.json`);
 
@@ -46,7 +47,7 @@ test("what is saved gives another browser the same names", async ({ page }) => {
   await openProject(page, saved.text);
   await expect(told(page)).toHaveText("Added 3 names and comments, replaced 0.");
   await expect(line(page, "uint32_t size = file_size(")).toBeVisible();
-  expect(await page.locator("#code").innerText()).toBe(code);
+  expect(await page.locator("#code").textContent()).toBe(code);
 });
 
 test("a file of the command line is opened and written alike", async ({ page }) => {
@@ -99,16 +100,14 @@ test("a file that does not fit is refused and changes nothing", async ({ page })
   }
 });
 
-test("a file opened right after its program waits for it", async ({ page }) => {
-  await page.reload();
+test("a file opened right after its program waits for it", { tag: "@empty" }, async ({ page }) => {
   await openProgram(page);
   await openProject(page, project({ target: FUNCTION, name: "announce" }));
   await expect(told(page)).toHaveText("Added 1 name or comment, replaced 0.");
   await openFunction(page, "announce");
 });
 
-test("names without their program tell what is missing", async ({ page }) => {
-  await page.reload();
+test("names without their program tell what is missing", { tag: "@empty" }, async ({ page }) => {
   await openProject(page, project({ target: FUNCTION, name: "announce" }));
   await expect(page.getByText("Open their program first.")).toBeVisible();
 });

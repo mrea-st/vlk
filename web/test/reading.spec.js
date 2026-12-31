@@ -5,7 +5,8 @@ import { openProgram, PROGRAM, tab, test } from "./page.js";
 /** The page puts signs without width where C may wrap. */
 const plain = (text) => text.replace(/[\u200b\u2060]/g, "");
 
-test.beforeEach(({ page }) => openProgram(page));
+// Without one where a test begins anew: WebKit may fail when a page is left while it loads the module.
+test.beforeEach(({ page }, { tags }) => tags.includes("@empty") || openProgram(page));
 
 test("the overview says what the program is", async ({ page }) => {
   await expect(page.locator("#overview h2")).toHaveText(PROGRAM);
@@ -209,7 +210,7 @@ test("two tabs with one program keep the names of both", async ({ page, context 
   await openFunction(page, "length_of");
 });
 
-test("the page says where names are not kept", async ({ page }) => {
+test("the page says where names are not kept", { tag: "@empty" }, async ({ page }) => {
   await page.addInitScript(() => Object.defineProperty(crypto, "subtle", { value: undefined }));
   await page.reload();
   await openProgram(page);
