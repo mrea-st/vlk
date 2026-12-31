@@ -169,6 +169,7 @@ pub fn memory_ordering_barrier(stmt: &Stmt) -> bool {
                 | MachineInstruction::ArmBarrier { .. }
                 | MachineInstruction::ArmHint { .. }
                 | MachineInstruction::ArmState { .. }
+                | MachineInstruction::ArmMaintenance { .. }
                 | MachineInstruction::Fence(_)
                 | MachineInstruction::X86Fence { .. }
                 | MachineInstruction::ArmExclusive { .. }

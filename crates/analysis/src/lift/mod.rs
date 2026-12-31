@@ -21,6 +21,7 @@ mod float_bits;
 mod formats;
 #[cfg(test)]
 mod hardware;
+mod hashes;
 pub(crate) mod indirect_jumps;
 pub mod known_registers;
 mod lanes;

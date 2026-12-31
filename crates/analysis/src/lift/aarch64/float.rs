@@ -270,6 +270,42 @@ fn shape(operand: Operand) -> Option<Shape> {
     })
 }
 
+/// `fjcvtzs`: the low 32 bits of a double without its fraction, however large, or zero for an
+/// infinity or a NaN. The zero flag tells whether they are the double itself.
+fn wrapped_integer(lifter: &mut Lifter, ops: [Operand; 4]) -> Option<()> {
+    let precision = Precision::Double;
+    let value = Expr::reg(simd(ops[1])?.0, 64);
+    let moved = Expr::bin(BinOp::Shr, value.clone(), Expr::number(52));
+    let exponent = Expr::bin(BinOp::And, moved, Expr::number(0x7ff));
+    // From 2^63 on the fraction ends above the point.
+    let shift = Expr::bin(BinOp::Sub, exponent.clone(), Expr::number(1075));
+    let fraction = Expr::bin(BinOp::And, value.clone(), Expr::number(mask(52)));
+    let fraction = Expr::bin(BinOp::Or, fraction, Expr::number(1 << 52));
+    let magnitude = Expr::bin(BinOp::Shl, fraction, shift.clone());
+    let negated = Expr::bin(BinOp::Sub, zero(), magnitude.clone());
+    let sign = Expr::bin(BinOp::Shr, value.clone(), Expr::number(63));
+    let large = Expr::select(Cond::Ne, 64, sign, zero(), negated, magnitude);
+    let large = Expr::select(Cond::Cc, 64, shift, Expr::number(32), large, zero());
+    let form = (true, Rounding::TowardZero);
+    let small = to_integer(value.clone(), form, 64, 0, precision);
+    let result = Expr::select(Cond::Cc, 64, exponent, Expr::number(1086), small, large);
+    let result = lifter.hold(Expr::bin(BinOp::And, result, Expr::number(mask(32))));
+    let back = Operation::IntToFloat {
+        signed: true,
+        bits: 32,
+        to: precision,
+    };
+    let back = Expr::apply(back, vec![result.clone()]);
+    let exact = Expr::holds(Cond::Eq, 64, back, value);
+    let exact = Expr::bin(BinOp::Shl, exact, Expr::number(6));
+    let no_carry = Expr::number(1);
+    let byte = Expr::bin(BinOp::Or, exact, no_carry);
+    lifter
+        .out
+        .set_flags(Some(Flags::stored(byte, Some(zero()))));
+    lifter.put(ops[0], result)
+}
+
 fn source(operand: Operand) -> Option<(Expr, Expr)> {
     match operand {
         Operand::SIMDRegister(..) => Some((Expr::reg(simd(operand)?.0, 64), Expr::number(0))),
@@ -281,7 +317,7 @@ pub(super) fn lift_float(lifter: &mut Lifter, ins: &Instruction) -> Option<()> {
     use a64::Opcode as O;
     let ops = ins.operands;
     let current = match ins.opcode {
-        O::FRINTX | O::FRINTI => lifter.out.current_rounding(),
+        O::FRINTX | O::FRINTI | O::FRINT32X | O::FRINT64X => lifter.out.current_rounding(),
         // What stands for these rounds to the nearest alone.
         O::FRECPE | O::FRECPS | O::FRSQRTS
             if lifter.out.control.rounding != Some(Rounding::NearestEven) =>
@@ -296,6 +332,9 @@ pub(super) fn lift_float(lifter: &mut Lifter, ins: &Instruction) -> Option<()> {
         let (value, from) = scalar(lifter, ops[1])?;
         let fraction = immediate(ops[2]).unwrap_or(0);
         return lifter.put(ops[0], to_integer(value, form, bits, fraction, from));
+    }
+    if ins.opcode == O::FJCVTZS {
+        return wrapped_integer(lifter, ops);
     }
     let compare = |lifter: &Lifter| {
         let (a, precision) = scalar(lifter, ops[0])?;
@@ -682,6 +721,30 @@ fn lanes(ins: &Instruction, whole: &Shape, current: Rounding) -> Option<(Expr, E
             let value = from_integer(lane.remove(0), signed, dest.bits, fraction, p);
             narrowed(dest.bits, value)
         }),
+        O::FRINT32X | O::FRINT32Z | O::FRINT64X | O::FRINT64Z => {
+            let (bits, rounding) = match ins.opcode {
+                O::FRINT32X => (32, current),
+                O::FRINT32Z => (32, Rounding::TowardZero),
+                O::FRINT64X => (64, current),
+                _ => (64, Rounding::TowardZero),
+            };
+            let limit = 2f64.powi(bits - 1);
+            let least = Expr::number(pattern(-limit, p));
+            float_lanes(shape, &[source(ops[1])?], |lane| {
+                let value = Expr::apply(Operation::FloatRound(p, rounding), lane);
+                let holds = |op, a, b| Expr::apply(op, vec![a, b]);
+                let within = Expr::bin(
+                    BinOp::And,
+                    holds(Operation::FloatLessEqual(p), least.clone(), value.clone()),
+                    holds(
+                        Operation::FloatLess(p),
+                        value.clone(),
+                        Expr::number(pattern(limit, p)),
+                    ),
+                );
+                Expr::select(Cond::Ne, 64, within, zero(), value, least.clone())
+            })
+        }
         O::FMULX => {
             let args = [source(ops[1])?, source(ops[2])?];
             float_lanes(shape, &args, |lane| product_extended(p, lane))

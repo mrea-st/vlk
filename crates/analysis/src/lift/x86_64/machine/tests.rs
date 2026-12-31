@@ -106,6 +106,8 @@ fn source(instruction: MachineInstruction, inputs: &[u64]) -> Result<Vec<u64>, &
         | MachineInstruction::ArmBarrier { .. }
         | MachineInstruction::ArmHint { .. }
         | MachineInstruction::ArmState { .. }
+        | MachineInstruction::ArmMaintenance { .. }
+        | MachineInstruction::ArmUnprivileged { .. }
         | MachineInstruction::ArmExclusive { .. }
         | MachineInstruction::ArmCacheZero
         | MachineInstruction::ArmSemihost { .. }

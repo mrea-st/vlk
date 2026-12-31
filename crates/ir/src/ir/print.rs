@@ -1,7 +1,7 @@
 use super::{
     AesRound, BinOp, Call, CallOutput, ChosenSign, Estimated, Expr, ExtendedArithmetic, ExtendedOp,
-    FunctionIr, LaneOp, Limit, Operation, Rounding, Select, SignificandInterval, Stmt, StmtKind,
-    StringFunction, Unrepresentable, reg_name,
+    FunctionIr, LaneOp, Limit, Operation, Rounding, Select, Sha1Function, SignificandInterval,
+    Stmt, StmtKind, StringFunction, Unrepresentable, reg_name,
 };
 use vlk_base::target::Isa;
 use vlk_types::types::{Param, Precision};
@@ -25,6 +25,7 @@ pub(crate) fn lane_op_name(op: LaneOp) -> &'static str {
         LaneOp::ShiftRightSigned => "shift_right_lanes_s",
         LaneOp::ShiftVariableUnsigned => "shift_variable_lanes_u",
         LaneOp::ShiftVariableSigned => "shift_variable_lanes_s",
+        LaneOp::RotateLeft => "rotate_left_lanes",
         LaneOp::AddSaturatingSigned => "add_saturating_lanes",
         LaneOp::AddSaturatingUnsigned => "add_saturating_lanes_u",
         LaneOp::SubSaturatingSigned => "sub_saturating_lanes",
@@ -319,6 +320,19 @@ pub fn operation_name(op: Operation) -> String {
         Operation::QuadAdd { high } => {
             format!("fadd_q_{}", if high { "high" } else { "low" })
         }
+        Operation::Sha1 { function, high } => format!(
+            "sha1_{}_{}",
+            match function {
+                Sha1Function::Choose => "choose",
+                Sha1Function::Parity => "parity",
+                Sha1Function::Majority => "majority",
+            },
+            if high { "cd" } else { "ab" }
+        ),
+        Operation::Sha256 { rounds, part } => format!(
+            "sha256_rounds{rounds}_{}",
+            ["ab", "cd", "ef", "gh"][usize::from(part)]
+        ),
         Operation::Aes { round, high } => format!(
             "{}_{}",
             match round {

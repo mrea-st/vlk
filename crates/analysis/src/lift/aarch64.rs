@@ -11,10 +11,11 @@ mod system;
 mod vector;
 
 use super::lanes::{
-    Halving, absolute, absolute_difference, complement, doubling_multiply_high, every_other,
-    halved, held_narrow, high_half, inserted, interleaved, lane_shift, lanes_in_memory, lanewise,
-    leading_signs, looked_up, narrowed, negated, neighbours_added, replicate, replicated,
-    reverse_lanes, selected, shifted_right, transposed, widened, window,
+    Halving, absolute, absolute_difference, accumulated_high, complement, doubled,
+    doubling_multiply_high, every_other, halved, held_left, held_narrow, held_shift, high_half,
+    inserted, interleaved, lane_shift, lanes_in_memory, lanewise, leading_signs, looked_up,
+    mixed_sum, narrowed, negated, neighbours_added, replicate, replicated, reverse_lanes, selected,
+    shifted_right, transposed, variable_shift, widened, window,
 };
 use integer::{
     Factors, destination, extend_shift, immediate, lift_alu, lift_bitfield, lift_bitfield_insert,
@@ -321,6 +322,7 @@ fn sets_flags(instruction: &Instruction) -> bool {
             | O::SETF8
             | O::SETF16
             | O::SUBPS
+            | O::FJCVTZS
             | O::HVC
             | O::SMC
             | O::Invalid

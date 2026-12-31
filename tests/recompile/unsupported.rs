@@ -513,53 +513,66 @@ fn printed_arm64_entry_stack_pointer_uses_the_interpreter_frame() {
 }
 
 #[test]
-fn printed_aes_round_helpers_preserve_results() {
-    use vlk::ir::AesRound;
-    let mut candidates = Vec::new();
-    for (index, round) in [
+fn printed_cipher_and_hash_helpers_preserve_results() {
+    use vlk::ir::{AesRound, LaneOp, Sha1Function};
+    let halves = [false, true];
+    let aes = [
         AesRound::Encrypt,
         AesRound::EncryptLast,
         AesRound::Decrypt,
         AesRound::DecryptLast,
         AesRound::MixColumns,
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        for high in [false, true] {
-            let params = (0..4)
-                .map(|index| Param::new(index, format!("arg{index}"), CType::U64))
-                .collect();
-            let ir = synthetic_ir(
-                &format!("aes_round_{index}_{}", u8::from(high)),
-                params,
-                CType::U64,
-                vec![Stmt::ret(Expr::apply(
-                    Operation::Aes { round, high },
-                    (0..4).map(|index| Expr::reg(index, 64)).collect(),
-                ))],
-            );
-            let inputs = (0..64)
-                .map(|trial| {
-                    (0..4)
-                        .map(|index| match trial {
-                            0 => 0,
-                            1 => u64::MAX,
-                            _ => eval::hash(trial, index),
-                        })
-                        .collect()
-                })
-                .collect();
-            let candidate = printed_candidate(ir, inputs);
-            assert!(
-                candidate.code.contains("static inline uint64_t vlk_aes"),
-                "{}",
-                candidate.code
-            );
-            candidates.push(candidate);
-        }
+        AesRound::InverseMixColumns,
+    ];
+    let sha1 = [
+        Sha1Function::Choose,
+        Sha1Function::Parity,
+        Sha1Function::Majority,
+    ];
+    let mut operations: Vec<Operation> = Vec::new();
+    for high in halves {
+        operations.extend(aes.map(|round| Operation::Aes { round, high }));
+        operations.extend(sha1.map(|function| Operation::Sha1 { function, high }));
     }
-    check_candidates("aes-round-helpers", candidates, Mode::Registers, &[]);
+    for rounds in [2, 4] {
+        operations.extend([0, 1, 2, 3].map(|part| Operation::Sha256 { rounds, part }));
+    }
+    operations.extend([8, 16, 32, 64].map(|bits| Operation::Lanes(LaneOp::RotateLeft, bits)));
+    let mut candidates = Vec::new();
+    for (index, operation) in operations.into_iter().enumerate() {
+        let count = operation.arity().unwrap() as u32;
+        let params = (0..count)
+            .map(|index| Param::new(index, format!("arg{index}"), CType::U64))
+            .collect();
+        let ir = synthetic_ir(
+            &format!("helper_{index}"),
+            params,
+            CType::U64,
+            vec![Stmt::ret(Expr::apply(
+                operation,
+                (0..count).map(|index| Expr::reg(index, 64)).collect(),
+            ))],
+        );
+        let inputs = (0..64)
+            .map(|trial| {
+                (0..u64::from(count))
+                    .map(|index| match trial {
+                        0 => 0,
+                        1 => u64::MAX,
+                        _ => eval::hash(trial, index),
+                    })
+                    .collect()
+            })
+            .collect();
+        let candidate = printed_candidate(ir, inputs);
+        assert!(
+            candidate.code.contains("static inline uint64_t vlk_"),
+            "{}",
+            candidate.code
+        );
+        candidates.push(candidate);
+    }
+    check_candidates("cipher-and-hash-helpers", candidates, Mode::Registers, &[]);
 }
 
 #[cfg(target_arch = "aarch64")]

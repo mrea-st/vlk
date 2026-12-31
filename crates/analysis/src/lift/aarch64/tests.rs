@@ -1405,3 +1405,54 @@ fn only_a_whole_authentication_check_loses_its_trap() {
         assert!(traps(other), "{other:x?}");
     }
 }
+
+#[test]
+fn maintenance_and_unprivileged_accesses_keep_their_instructions() {
+    use vlk_ir::ir::MachineInstruction::{ArmBarrier, ArmMaintenance, ArmUnprivileged};
+    let maintained = |op1, crn, crm, op2| ArmMaintenance { op1, crn, crm, op2 };
+    let access = |width, write| ArmUnprivileged { width, write };
+    for (word, expected, inputs) in [
+        (0xd50b_7b20, maintained(3, 7, 11, 1), 1), // dc cvau, x0
+        (0xd508_711f, maintained(0, 7, 1, 0), 0),  // ic ialluis
+        (0xd508_8363, maintained(0, 8, 3, 3), 1),  // tlbi vaae1is, x3
+        (0xd503_30ff, ArmBarrier { kind: 3, option: 0 }, 0), // sb
+        (0xf840_8820, access(8, false), 1),        // ldtr x0, [x1, #8]
+        (0x789f_e820, access(2, false), 1),        // ldtrsh x0, [x1, #-2]
+        (0x7800_0820, access(2, true), 2),         // sttrh w0, [x1]
+    ] {
+        let ir = lifted(&[word, RET]);
+        let found = ir.code.blocks[0]
+            .stmts
+            .iter()
+            .find_map(|stmt| match &stmt.kind {
+                StmtKind::Machine {
+                    instruction,
+                    inputs,
+                    ..
+                } => Some((*instruction, inputs.len())),
+                _ => None,
+            });
+        assert_eq!(found, Some((expected, inputs)), "{}", ir.render());
+    }
+    // dc gva, x0 writes tags.
+    let ir = lifted(&[0xd50b_7460, RET]);
+    assert!(ir.render().contains("unsupported"), "{}", ir.render());
+    let ir = lifted(&[0x789f_e820, RET]);
+    let loaded = eval::run(
+        &ir,
+        &Setup {
+            memory: &[(0x5000, 0x8001)],
+            ..setup(&[(1, 0x5002)])
+        },
+    );
+    assert!(
+        matches!(
+            loaded,
+            Outcome::Return {
+                value: 0xffff_ffff_ffff_8001,
+                ..
+            }
+        ),
+        "{loaded:?}"
+    );
+}

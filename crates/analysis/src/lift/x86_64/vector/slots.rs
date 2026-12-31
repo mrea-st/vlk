@@ -3,7 +3,7 @@
 
 use super::super::{BinOp, Expr, LaneOp, Lifter, Mnemonic, OpKind, Operation};
 use super::form::{Form, low_bits};
-use crate::lift::lanes::{complement, doubled_high, lane_shift, lanewise, replicated};
+use crate::lift::lanes::{complement, doubled_high, lane_shift, lanewise, replicated, rotated};
 
 #[derive(Clone, Copy)]
 enum Slot {
@@ -29,6 +29,8 @@ enum Slot {
         op: LaneOp,
         left: bool,
     },
+    /// Each lane rotated right by the count in the same lane of the second source.
+    RotateRight,
     /// The magnitude of the second source's lanes.
     Magnitude,
     PopCount,
@@ -113,6 +115,10 @@ fn operation(mnemonic: Mnemonic) -> Option<(Slot, u32)> {
         Vpsravw => (Slot::right(true), 16),
         Vpsravd => (Slot::right(true), 32),
         Vpsravq => (Slot::right(true), 64),
+        Vprolvd => (Lanes(LaneOp::RotateLeft), 32),
+        Vprolvq => (Lanes(LaneOp::RotateLeft), 64),
+        Vprorvd => (Slot::RotateRight, 32),
+        Vprorvq => (Slot::RotateRight, 64),
         Vpopcntb => (PopCount, 8),
         Vpopcntw => (PopCount, 16),
         Vpopcntd => (PopCount, 32),
@@ -183,6 +189,10 @@ impl Slot {
                 };
                 lanewise(op, bits, x, count)
             }
+            Slot::RotateRight => {
+                let left = lanewise(LaneOp::Sub, bits, Expr::number(0), y);
+                lanewise(LaneOp::RotateLeft, bits, x, left)
+            }
             Slot::Magnitude => {
                 let negated = lanewise(LaneOp::Sub, bits, Expr::number(0), y.clone());
                 lanewise(LaneOp::MaxSigned, bits, y, negated)
@@ -228,6 +238,23 @@ pub(super) fn lift(form: &Form, lifter: &mut Lifter) -> Option<()> {
             .map(|value| lanewise(op, bits as u8, value, count.clone()))
             .collect();
         return form.write(lifter, shifted, bits);
+    }
+    let rotation = match mnemonic {
+        Mnemonic::Vprold => Some((32, true)),
+        Mnemonic::Vprolq => Some((64, true)),
+        Mnemonic::Vprord => Some((32, false)),
+        Mnemonic::Vprorq => Some((64, false)),
+        _ => None,
+    };
+    if let Some((bits, left)) = rotation {
+        let count = u64::from(form.ins.immediate8()) % u64::from(bits);
+        let count = if left { count } else { u64::from(bits) - count };
+        let values = form.read_each(lifter, form.first, bits)?;
+        let turned = values
+            .into_iter()
+            .map(|value| rotated(bits as u8, value, count))
+            .collect();
+        return form.write(lifter, turned, bits);
     }
     let (op, bits) = operation(mnemonic)?;
     let (a, b) = match op {

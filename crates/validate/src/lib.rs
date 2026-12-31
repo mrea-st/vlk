@@ -1618,6 +1618,8 @@ pub(crate) fn modeled(op: Operation) -> bool {
         | Operation::GatherBits
         | Operation::ScatterBits
         | Operation::Aes { .. }
+        | Operation::Sha1 { .. }
+        | Operation::Sha256 { .. }
         | Operation::QuadAdd { .. }
         | Operation::WideDivide { .. } => false,
     }

@@ -6,6 +6,7 @@ mod dot;
 mod float_parts;
 mod floats;
 mod form;
+mod hashes;
 mod moves;
 mod opmask;
 mod pairs;
@@ -49,4 +50,5 @@ pub(super) fn lift(lifter: &mut Lifter, ins: &Instruction) -> Option<()> {
         .or_else(|| float_parts::lift(&form, lifter))
         .or_else(|| complex::lift(&form, lifter))
         .or_else(|| dot::lift(&form, lifter))
+        .or_else(|| hashes::lift(&form, lifter))
 }

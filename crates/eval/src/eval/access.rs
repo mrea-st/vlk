@@ -39,6 +39,16 @@ pub(super) fn execute<E: Registers>(
             lanes::store(engine, (lanes, bits), &args)?;
             return Ok(true);
         }
+        MachineInstruction::ArmUnprivileged { width, write } => {
+            let mut inputs = inputs.to_vec();
+            inputs.insert(1, Expr::number(1));
+            let (args, lane) = (operands(engine, &inputs, 64)?, (1, 8 * width));
+            if write {
+                lanes::store(engine, lane, &args)?;
+                return Ok(true);
+            }
+            lanes::load(engine, lane, &args)?
+        }
         _ => return Ok(false),
     };
     for (&output, value) in outputs.iter().zip(held) {

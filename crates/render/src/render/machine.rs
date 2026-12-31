@@ -159,6 +159,23 @@ fn arm_coprocessor(
     }
 }
 
+/// The usual name of a cache operation of `AArch64`, by op1, CRn, CRm and op2.
+fn maintenance(operation: (u8, u8, u8, u8)) -> Option<&'static str> {
+    Some(match operation {
+        (0, 7, 1, 0) => "ic ialluis",
+        (0, 7, 5, 0) => "ic iallu",
+        (3, 7, 5, 1) => "ic ivau,",
+        (0, 7, 6, 1) => "dc ivac,",
+        (0, 7, 6, 2) => "dc isw,",
+        (0, 7, 10, 2) => "dc csw,",
+        (0, 7, 14, 2) => "dc cisw,",
+        (3, 7, 10, 1) => "dc cvac,",
+        (3, 7, 11, 1) => "dc cvau,",
+        (3, 7, 14, 1) => "dc civac,",
+        _ => return None,
+    })
+}
+
 pub(super) fn render(
     instruction: MachineInstruction,
     inputs: &[Expr],
@@ -432,12 +449,14 @@ pub(super) fn render(
             }
         }
         MachineInstruction::ArmBarrier { kind, option } => {
-            let name = match kind {
-                0 => "dmb",
-                1 => "dsb",
-                _ => "isb",
+            let text = match kind {
+                0 => format!("dmb #{option}"),
+                1 => format!("dsb #{option}"),
+                2 => format!("isb #{option}"),
+                // Assemblers know its name only where the extension is on.
+                _ => ".inst 0xd50330ff /* sb */".to_owned(),
             };
-            format!("__asm__ volatile (\"{name} #{option}\" : : : \"memory\");")
+            format!("__asm__ volatile (\"{text}\" : : : \"memory\");")
         }
         MachineInstruction::ArmHint { number } => {
             let hint = match number {
@@ -455,6 +474,42 @@ pub(super) fn render(
                     "__asm__ volatile (\"mov x16, %x1\\n\\t{hint}\\n\\tmov %x0, x16\" : \"=r\"({}) : \"r\"({}) : \"x16\");",
                     output(0),
                     word(0)
+                )
+            }
+        }
+        MachineInstruction::ArmMaintenance { op1, crn, crm, op2 } => {
+            let name = maintenance((op1, crn, crm, op2)).map_or_else(
+                || format!("sys #{op1}, c{crn}, c{crm}, #{op2}"),
+                str::to_owned,
+            );
+            if inputs.is_empty() {
+                format!("__asm__ volatile (\"{name}\" : : : \"memory\");")
+            } else {
+                let comma = if name.starts_with("sys") { "," } else { "" };
+                format!(
+                    "__asm__ volatile (\"{name}{comma} %x0\" : : \"r\"({}) : \"memory\");",
+                    word(0)
+                )
+            }
+        }
+        MachineInstruction::ArmUnprivileged { width, write } => {
+            let suffix = match width {
+                1 => "b",
+                2 => "h",
+                _ => "",
+            };
+            let register = if width == 8 { "%x0" } else { "%w0" };
+            if write {
+                format!(
+                    "__asm__ volatile (\"sttr{suffix} {register}, [%1]\" : : \"r\"({}), \"r\"((uint64_t)({})) : \"memory\");",
+                    word(1),
+                    address()
+                )
+            } else {
+                format!(
+                    "__asm__ volatile (\"ldtr{suffix} {register}, [%1]\" : \"=r\"({}) : \"r\"((uint64_t)({})) : \"memory\");",
+                    output(0),
+                    address()
                 )
             }
         }

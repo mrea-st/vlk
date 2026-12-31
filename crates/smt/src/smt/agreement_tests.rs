@@ -81,7 +81,7 @@ const BINARY: [BinOp; 15] = [
     BinOp::ModU,
 ];
 
-const LANES: [LaneOp; 27] = [
+const LANES: [LaneOp; 28] = [
     LaneOp::Add,
     LaneOp::Sub,
     LaneOp::Mul,
@@ -99,6 +99,7 @@ const LANES: [LaneOp; 27] = [
     LaneOp::ShiftRightSigned,
     LaneOp::ShiftVariableUnsigned,
     LaneOp::ShiftVariableSigned,
+    LaneOp::RotateLeft,
     LaneOp::AddSaturatingSigned,
     LaneOp::AddSaturatingUnsigned,
     LaneOp::SubSaturatingSigned,

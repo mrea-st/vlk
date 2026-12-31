@@ -74,6 +74,8 @@ pub fn width(expr: &Expr) -> u32 {
             | Operation::Widen { .. }
             | Operation::Narrow(_)
             | Operation::Aes { .. }
+            | Operation::Sha1 { .. }
+            | Operation::Sha256 { .. }
             | Operation::QuadAdd { .. }
             | Operation::Pack { .. }
             | Operation::MultiplyAddPairs
@@ -523,6 +525,10 @@ fn lanes(op: LaneOp, bits: u32, a: u64, b: u64) -> u64 {
                     0
                 }
             }
+            LaneOp::RotateLeft => {
+                let count = (y % u64::from(bits)) as u32;
+                x << count | x >> 1 >> (bits - 1 - count)
+            }
             LaneOp::AddSaturatingSigned => clamp_signed(sx.saturating_add(sy), bits),
             LaneOp::SubSaturatingSigned => clamp_signed(sx.saturating_sub(sy), bits),
             LaneOp::AddSaturatingUnsigned => x.saturating_add(y).min(ones),
@@ -624,6 +630,8 @@ pub fn argument_mask(op: Operation) -> u64 {
         | Operation::SignBits(_)
         | Operation::SumLanes(_)
         | Operation::Aes { .. }
+        | Operation::Sha1 { .. }
+        | Operation::Sha256 { .. }
         | Operation::QuadAdd { .. }
         | Operation::Pack { .. }
         | Operation::MultiplyAddPairs
@@ -1107,6 +1115,14 @@ pub fn apply(op: Operation, args: &[u64]) -> u64 {
             let sum = quad::add(whole(args[0], args[1]), whole(args[2], args[3]));
             (sum >> if high { 64 } else { 0 }) as u64
         }
+        Operation::Sha1 { function, high } => {
+            let state = sha1_rounds(function, &words(args));
+            joined(state[usize::from(high)])
+        }
+        Operation::Sha256 { part, .. } => {
+            let state = sha256_rounds(&words(args));
+            joined(state[usize::from(part)])
+        }
         Operation::Aes { round, high } => {
             let state = u128::from(args[0]) | (u128::from(args[1]) << 64);
             let key = u128::from(args[2]) | (u128::from(args[3]) << 64);
@@ -1194,6 +1210,63 @@ fn gf_multiply(mut a: u8, mut b: u8) -> u8 {
         b >>= 1;
     }
     product
+}
+
+/// The two words of 32 bits in each of `halves`.
+fn words(halves: &[u64]) -> Vec<[u32; 2]> {
+    let split = |half: &u64| [*half as u32, (half >> 32) as u32];
+    halves.iter().map(split).collect()
+}
+
+fn joined([low, high]: [u32; 2]) -> u64 {
+    u64::from(high) << 32 | u64::from(low)
+}
+
+fn sha1_rounds(function: crate::ir::Sha1Function, args: &[[u32; 2]]) -> [[u32; 2]; 2] {
+    use crate::ir::Sha1Function;
+    let (&[[mut a, mut b], [mut c, mut d], [mut e, _]], sums) = args
+        .split_first_chunk()
+        .expect("the state precedes the words");
+    for sum in sums.as_flattened() {
+        let mixed = match function {
+            Sha1Function::Choose => b & c | !b & d,
+            Sha1Function::Parity => b ^ c ^ d,
+            Sha1Function::Majority => b & c | b & d | c & d,
+        };
+        let next = [a.rotate_left(5), mixed, e, *sum]
+            .into_iter()
+            .fold(0, u32::wrapping_add);
+        (a, b, c, d, e) = (next, a, b.rotate_left(30), c, d);
+    }
+    [[a, b], [c, d]]
+}
+
+fn sha256_rounds(args: &[[u32; 2]]) -> [[u32; 2]; 4] {
+    let (
+        &[
+            [mut a, mut b],
+            [mut c, mut d],
+            [mut e, mut f],
+            [mut g, mut h],
+        ],
+        sums,
+    ) = args
+        .split_first_chunk()
+        .expect("the state precedes the words");
+    for sum in sums.as_flattened() {
+        let turned = |x: u32, counts: [u32; 3]| {
+            counts
+                .into_iter()
+                .fold(0, |out, count| out ^ x.rotate_right(count))
+        };
+        let first = [h, turned(e, [6, 11, 25]), e & f ^ !e & g, *sum]
+            .into_iter()
+            .fold(0, u32::wrapping_add);
+        let second = turned(a, [2, 13, 22]).wrapping_add(a & b ^ a & c ^ b & c);
+        (h, g, f, e) = (g, f, e, d.wrapping_add(first));
+        (d, c, b, a) = (c, b, a, first.wrapping_add(second));
+    }
+    [[a, b], [c, d], [e, f], [g, h]]
 }
 
 /// One AES round before its key: the state's bytes in column order, the

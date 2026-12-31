@@ -31,6 +31,9 @@ cannot express, such as `cpuid`, is printed as a compiler intrinsic.
   traps when it failed, is left out. `pacga` computes a code from a key C cannot read, so it is
   printed as a call of `vlk_pacga`, which the output defines with the instruction when compiled for
   AArch64 and leaves to the environment elsewhere.
+- **System instructions:** cache and translation maintenance, barriers, accesses of system registers
+  and the unprivileged loads and stores are printed as inline assembly, in their order.
+- **Not supported:** SVE, SME, SM3, SM4 and memory tagging.
 
 ## ARM32
 

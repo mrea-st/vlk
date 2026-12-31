@@ -1,8 +1,8 @@
 //! Operations that work inside 128-bit lanes, each a pair of slots.
 
 use super::super::{BinOp, Expr, LaneOp, Lifter, Mnemonic, Operation};
-use super::form::{Form, lane, packed};
-use crate::lift::lanes::{lane_shift, lanewise, looked_up, narrowed, window};
+use super::form::{Form, lane, low_bits, packed};
+use crate::lift::lanes::{lane_shift, lanewise, looked_up, narrowed, replicate, window};
 use vlk_ir::ir::AesRound;
 
 type Pair = [Expr; 2];
@@ -121,6 +121,14 @@ fn pair(mnemonic: Mnemonic, a: Pair, b: Pair, immediate: u8) -> Option<(Pair, u3
     })
 }
 
+fn aes_unkeyed(round: AesRound, [low, high]: Pair) -> Pair {
+    [false, true].map(|part| {
+        let key = Expr::number(0);
+        let arguments = vec![low.clone(), high.clone(), key.clone(), key];
+        Expr::apply(Operation::Aes { round, high: part }, arguments)
+    })
+}
+
 /// The same for instructions with one source.
 fn single(mnemonic: Mnemonic, source: Pair, immediate: u8) -> Option<(Pair, u32)> {
     use Mnemonic::*;
@@ -156,6 +164,22 @@ fn single(mnemonic: Mnemonic, source: Pair, immediate: u8) -> Option<(Pair, u32)
                 ([zero.clone(), zero, low, high], 128 - bits)
             };
             ([0, 64].map(|bit| window(&parts, start + bit)), 8)
+        }
+        Aesimc | Vaesimc => (aes_unkeyed(AesRound::InverseMixColumns, source), 64),
+        // The last round only substitutes the bytes of a state whose columns are the same.
+        Aeskeygenassist | Vaeskeygenassist => {
+            let word = |from| {
+                let column = replicate(lane(&source, from, 32), 32);
+                let [substituted, _] = aes_unkeyed(AesRound::EncryptLast, [column.clone(), column]);
+                let turned = Expr::bin(BinOp::Shr, substituted.clone(), Expr::number(8));
+                let turned = Expr::bin(BinOp::Xor, turned, Expr::number(order));
+                Expr::bin(
+                    BinOp::Or,
+                    low_bits(substituted, 32),
+                    Expr::bin(BinOp::Shl, turned, Expr::number(32)),
+                )
+            };
+            ([1, 3].map(word), 64)
         }
         Movddup | Vmovddup => {
             let [low, _] = source;

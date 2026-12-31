@@ -529,6 +529,34 @@ fn flags_after_a_sum_or_difference_with_carry_match_the_processor() {
 }
 
 #[test]
+fn flag_changes_and_bounded_roundings_match_the_processor() {
+    let page = Page::new();
+    let mut findings = Findings::default();
+    for word in [
+        0xba02_842f, // rmif x1, #5, #15
+        0xba1f_8426, // rmif x1, #63, #6
+        0xba00_0449, // rmif x2, #0, #9
+        0x3a00_082d, // setf8 w1
+        0x3a00_484d, // setf16 w2
+        0xd500_401f, // cfinv
+        0xd500_403f, // xaflag
+        0xd500_405f, // axflag
+        0x1e7e_0020, // fjcvtzs w0, d1
+        0x1e28_c020, // frint32x s0, s1
+        0x1e68_4020, // frint32z d0, d1
+        0x1e69_c020, // frint64x d0, d1
+        0x4e21_f820, // frint64z v0.4s, v1.4s
+        0x6e61_e820, // frint32x v0.2d, v1.2d
+    ] {
+        let instruction = [(word, decode(word).expect("a defined encoding"))];
+        for seed in 0..1_000 {
+            check_after_compare(&page, seed, &instruction, true, &mut findings);
+        }
+    }
+    findings.assert_agreement(0);
+}
+
+#[test]
 fn sqdmulh_vector_results_match_the_processor() {
     struct RestoreFpsr(u64);
     impl Drop for RestoreFpsr {
@@ -1009,6 +1037,74 @@ fn table_shift_and_aes_results_match_the_processor() {
         0x2f0f_8c20, // sqrshrun v0.8b, v1.8h, #1
         0x2f0f_9420, // uqshrn v0.8b, v1.8h, #1
         0x2f0f_9c20, // uqrshrn v0.8b, v1.8h, #1
+        0x4e22_4c20, // sqshl v0.16b, v1.16b, v2.16b
+        0x6ee2_4c20, // uqshl v0.2d, v1.2d, v2.2d
+        0x4ea2_5c20, // sqrshl v0.4s, v1.4s, v2.4s
+        0x2e62_5c20, // uqrshl v0.4h, v1.4h, v2.4h
+        0x4e62_5420, // srshl v0.8h, v1.8h, v2.8h
+        0x6ee2_5420, // urshl v0.2d, v1.2d, v2.2d
+        0x4f13_7420, // sqshl v0.8h, v1.8h, #3
+        0x2f27_7420, // uqshl v0.2s, v1.2s, #7
+        0x6f0a_6420, // sqshlu v0.16b, v1.16b, #2
+        0x5f45_7420, // sqshl d0, d1, #5
+        0x5e22_4c20, // sqshl b0, b1, b2
+        0x7ea2_5c20, // uqrshl s0, s1, s2
+        0x7f10_6420, // sqshlu h0, h1, #0
+        0x5ee2_5420, // srshl d0, d1, d2
+        0x0e62_d020, // sqdmull v0.4s, v1.4h, v2.4h
+        0x4ea2_d020, // sqdmull2 v0.2d, v1.4s, v2.4s
+        0x0ea2_9020, // sqdmlal v0.2d, v1.2s, v2.2s
+        0x4f72_3020, // sqdmlal2 v0.4s, v1.8h, v2.h[3]
+        0x0e62_b020, // sqdmlsl v0.4s, v1.4h, v2.4h
+        0x5e62_d020, // sqdmull s0, h1, h2
+        0x5fa2_b020, // sqdmull d0, s1, v2.s[1]
+        0x5ea2_9020, // sqdmlal d0, s1, s2
+        0x5e62_b020, // sqdmlsl s0, h1, h2
+        0x6e42_8420, // sqrdmlah v0.8h, v1.8h, v2.8h
+        0x2e82_8420, // sqrdmlah v0.2s, v1.2s, v2.2s
+        0x6e82_8c20, // sqrdmlsh v0.4s, v1.4s, v2.4s
+        0x2f52_f020, // sqrdmlsh v0.4h, v1.4h, v2.h[1]
+        0x7e82_8420, // sqrdmlah s0, s1, s2
+        0x7e42_8c20, // sqrdmlsh h0, h1, h2
+        0x4e20_3820, // suqadd v0.16b, v1.16b
+        0x4ee0_3820, // suqadd v0.2d, v1.2d
+        0x6e60_3820, // usqadd v0.8h, v1.8h
+        0x7e20_3820, // usqadd b0, b1
+        0x5ea0_3820, // suqadd s0, s1
+        0x5e22_0c20, // sqadd b0, b1, b2
+        0x7e62_0c20, // uqadd h0, h1, h2
+        0x5ea2_2c20, // sqsub s0, s1, s2
+        0x7e22_2c20, // uqsub b0, b1, b2
+        0x7e20_7820, // sqneg b0, b1
+        0x5e60_7820, // sqabs h0, h1
+        0x5e21_4820, // sqxtn b0, h1
+        0x7ea1_2820, // sqxtun s0, d1
+        0x7e61_4820, // uqxtn h0, s1
+        0x5f0d_9420, // sqshrn b0, h1, #3
+        0x5f39_9c20, // sqrshrn s0, d1, #7
+        0x7f17_8420, // sqshrun h0, s1, #9
+        0x7f08_9c20, // uqrshrn b0, h1, #8
+        0x5e02_0020, // sha1c q0, s1, v2.4s
+        0x5e02_1020, // sha1p q0, s1, v2.4s
+        0x5e02_2020, // sha1m q0, s1, v2.4s
+        0x5e28_0820, // sha1h s0, s1
+        0x5e02_3020, // sha1su0 v0.4s, v1.4s, v2.4s
+        0x5e28_1820, // sha1su1 v0.4s, v1.4s
+        0x5e02_4020, // sha256h q0, q1, v2.4s
+        0x5e02_5020, // sha256h2 q0, q1, v2.4s
+        0x5e28_2820, // sha256su0 v0.4s, v1.4s
+        0x5e02_6020, // sha256su1 v0.4s, v1.4s, v2.4s
+        0x5e00_6000, // sha256su1 v0.4s, v0.4s, v0.4s
+        0xce62_8020, // sha512h q0, q1, v2.2d
+        0xce60_8000, // sha512h q0, q0, v0.2d
+        0xce62_8420, // sha512h2 q0, q1, v2.2d
+        0xcec0_8020, // sha512su0 v0.2d, v1.2d
+        0xce62_8820, // sha512su1 v0.2d, v1.2d, v2.2d
+        0xce02_0c20, // eor3 v0.16b, v1.16b, v2.16b, v3.16b
+        0xce22_0c20, // bcax v0.16b, v1.16b, v2.16b, v3.16b
+        0xce62_8c20, // rax1 v0.2d, v1.2d, v2.2d
+        0xce82_3420, // xar v0.2d, v1.2d, v2.2d, #13
+        0xce82_0020, // xar v0.2d, v1.2d, v2.2d, #0
     ] {
         let ir = lift_words(&[word, RET]).expect("SIMD lift");
         assert!(unsupported(&ir).is_none(), "{}", ir.render());

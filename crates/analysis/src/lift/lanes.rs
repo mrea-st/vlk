@@ -87,6 +87,18 @@ pub(super) fn lane_shift(op: LaneOp, bits: u8, value: Expr, count: u64) -> Expr 
     }
 }
 
+/// Each lane of `bits` of `value` rotated left by `count`.
+pub(super) fn rotated(bits: u8, value: Expr, count: u64) -> Expr {
+    if bits == 64 {
+        return super::rotate(value, Expr::number(count), bits, false);
+    }
+    if count % u64::from(bits) == 0 {
+        return value;
+    }
+    let counts = replicated(count % u64::from(bits), bits);
+    lanewise(LaneOp::RotateLeft, bits, value, Expr::number(counts))
+}
+
 pub(super) fn narrowed((low, high): (Expr, Expr), from: u8) -> Expr {
     Expr::apply(Operation::Narrow(from), vec![low, high])
 }
@@ -362,4 +374,205 @@ pub(super) fn looked_up(
     args.extend(table);
     let tables = (args.len() - 2) as u8;
     Expr::apply(Operation::Lookup { tables }, args)
+}
+
+/// Each lane shifted left by the signed low byte of the count's lane, or right where that
+/// is negative, with the last bit shifted out added where it is rounded.
+pub(super) fn variable_shift(
+    bits: u8,
+    value: Expr,
+    count: Expr,
+    (signed, round): (bool, bool),
+) -> Expr {
+    let shifted = shift_lanes(bits, value.clone(), count.clone(), signed);
+    if round {
+        rounded(bits, value, count, signed, shifted)
+    } else {
+        shifted
+    }
+}
+
+/// The same held at the lane's limits, and all ones in the lanes that were.
+pub(super) fn held_shift(
+    bits: u8,
+    value: Expr,
+    count: Expr,
+    (signed, round): (bool, bool),
+) -> (Expr, Expr) {
+    let shifted = shift_lanes(bits, value.clone(), count.clone(), signed);
+    let overflow = shift_overflow(bits, value.clone(), count.clone(), signed, shifted);
+    let limit = limit(bits, value.clone(), (signed, !signed));
+    let result = variable_shift(bits, value, count, (signed, round));
+    (selected(overflow.clone(), limit, result), overflow)
+}
+
+/// Each lane, signed or not, shifted left by `amount` and held at the limits of signed or
+/// `unsigned` lanes, and what is not zero in the lanes that were, if any can be.
+pub(super) fn held_left(
+    bits: u8,
+    amount: u8,
+    value: Expr,
+    (signed, unsigned): (bool, bool),
+) -> (Expr, Option<Expr>) {
+    let shifted = lane_shift(LaneOp::ShiftLeft, bits, value.clone(), amount.into());
+    let Some(within) = left_within(bits, amount, value.clone(), (signed, unsigned)) else {
+        return (shifted, None);
+    };
+    let limit = limit(bits, value, (signed, unsigned));
+    let held = selected(within.clone(), shifted, limit);
+    (held, Some(complement(within)))
+}
+
+/// What a lane that overflows to the left is held at: the limit on the side of its
+/// value's sign, where the value is signed, of the signed or `unsigned` result.
+fn limit(bits: u8, value: Expr, (signed, unsigned): (bool, bool)) -> Expr {
+    match (signed, unsigned) {
+        (true, false) => Expr::bin(
+            BinOp::Xor,
+            Expr::number(replicated(mask(u32::from(bits) - 1), bits)),
+            signs(bits, value),
+        ),
+        (true, true) => complement(signs(bits, value)),
+        (false, _) => Expr::number(u64::MAX),
+    }
+}
+
+/// All ones in the lanes that a shift left by `amount` leaves within the
+/// limits: a signed lane to signed ones whose top `amount + 1` bits are all
+/// equal, an unsigned lane whose top `amount` bits are clear, and a signed
+/// lane to unsigned ones whose sign bit is clear too. None where every lane
+/// is.
+fn left_within(bits: u8, amount: u8, value: Expr, limits: (bool, bool)) -> Option<Expr> {
+    let (value, below) = match limits {
+        (true, false) => (
+            Expr::bin(BinOp::Xor, value.clone(), signs(bits, value)),
+            bits - 1 - amount,
+        ),
+        (true, true) => (value, bits - amount.max(1)),
+        (false, _) if amount == 0 => return None,
+        (false, _) => (value, bits - amount),
+    };
+    Some(lanewise(
+        LaneOp::Equal,
+        bits,
+        lane_shift(LaneOp::ShiftRight, bits, value, u64::from(below)),
+        Expr::number(0),
+    ))
+}
+
+/// All ones in the lanes that are negative.
+fn signs(bits: u8, value: Expr) -> Expr {
+    lane_shift(LaneOp::ShiftRightSigned, bits, value, u64::from(bits) - 1)
+}
+
+/// All ones in the lanes whose low byte is negative.
+fn negative_counts(bits: u8, count: Expr) -> Expr {
+    signs(
+        bits,
+        lane_shift(LaneOp::ShiftLeft, bits, count, u64::from(bits) - 8),
+    )
+}
+
+/// Each lane shifted by the signed low byte of the count's lane.
+fn shift_lanes(bits: u8, value: Expr, count: Expr, signed: bool) -> Expr {
+    let op = if signed {
+        LaneOp::ShiftVariableSigned
+    } else {
+        LaneOp::ShiftVariableUnsigned
+    };
+    lanewise(op, bits, value, count)
+}
+
+/// The shifted lanes plus the last bit a right shift drops.
+fn rounded(bits: u8, value: Expr, count: Expr, signed: bool, shifted: Expr) -> Expr {
+    let one = Expr::number(replicated(1, bits));
+    let last = shift_lanes(
+        bits,
+        value,
+        lanewise(LaneOp::Add, bits, count.clone(), one.clone()),
+        signed,
+    );
+    lanewise(
+        LaneOp::Add,
+        bits,
+        shifted,
+        Expr::bin(
+            BinOp::And,
+            Expr::bin(BinOp::And, last, one),
+            negative_counts(bits, count),
+        ),
+    )
+}
+
+/// All ones in the lanes where the left shift `shifted` loses bits.
+fn shift_overflow(bits: u8, value: Expr, count: Expr, signed: bool, shifted: Expr) -> Expr {
+    let back = shift_lanes(
+        bits,
+        shifted,
+        lanewise(LaneOp::Sub, bits, Expr::number(0), count.clone()),
+        signed,
+    );
+    Expr::bin(
+        BinOp::And,
+        complement(lanewise(LaneOp::Equal, bits, back, value)),
+        complement(negative_counts(bits, count)),
+    )
+}
+
+/// Twice the wide product, and all ones in the lanes where it overflows: only the
+/// square of the narrow lane's smallest number does.
+pub(super) fn doubled(wide: u8, product: Expr) -> (Expr, Expr) {
+    let doubled = lanewise(LaneOp::Add, wide, product.clone(), product);
+    let smallest = Expr::number(replicated(1 << (u64::from(wide) - 1), wide));
+    let overflow = lanewise(LaneOp::Equal, wide, doubled.clone(), smallest);
+    (Expr::bin(BinOp::Xor, doubled, overflow.clone()), overflow)
+}
+
+/// Each lane of `accumulator` plus the high half of twice the rounded product, or minus it,
+/// held at the lane's limits only at the end.
+pub(super) fn accumulated_high(
+    bits: u8,
+    accumulator: Expr,
+    a: Expr,
+    b: Expr,
+    subtract: bool,
+) -> Expr {
+    let (mut high, overflow) = doubling_multiply_high(bits, a.clone(), b.clone(), true);
+    let op = if subtract {
+        // A half of the accumulated difference rounds up, so of the product down.
+        let low = lane_shift(
+            LaneOp::ShiftLeft,
+            bits,
+            lanewise(LaneOp::Mul, bits, a, b),
+            1,
+        );
+        let half = Expr::number(replicated(1 << (bits - 1), bits));
+        high = lanewise(
+            LaneOp::Add,
+            bits,
+            high,
+            lanewise(LaneOp::Equal, bits, low, half),
+        );
+        LaneOp::SubSaturatingSigned
+    } else {
+        LaneOp::AddSaturatingSigned
+    };
+    // Where the product overflows it is one more than the largest number it is held at.
+    let more = Expr::bin(BinOp::And, overflow, Expr::number(replicated(1, bits)));
+    lanewise(op, bits, lanewise(op, bits, accumulator, high), more)
+}
+
+/// The sum of lanes that are signed and lanes that are not, held at the limits of the
+/// first, `signed` or not. Flipping the sign makes one kind the other, moved by half the range.
+pub(super) fn mixed_sum(bits: u8, first: Expr, second: Expr, signed: bool) -> Expr {
+    let flipped = |value| {
+        let sign = Expr::number(replicated(1 << (bits - 1), bits));
+        Expr::bin(BinOp::Xor, value, sign)
+    };
+    let op = if signed {
+        LaneOp::AddSaturatingUnsigned
+    } else {
+        LaneOp::AddSaturatingSigned
+    };
+    flipped(lanewise(op, bits, flipped(first), second))
 }

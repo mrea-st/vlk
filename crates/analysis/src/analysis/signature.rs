@@ -2722,6 +2722,7 @@ fn vector_operand_type(op: Operation) -> Option<Option<u8>> {
         | Operation::Pack { from: bits, .. }
         | Operation::Permute { bits, .. } => Some(Some(bits / 8)),
         Operation::MultiplyAddPairs => Some(Some(2)),
+        Operation::Sha1 { .. } | Operation::Sha256 { .. } => Some(Some(4)),
         Operation::SumAbsoluteDifferences | Operation::Lookup { .. } | Operation::Aes { .. } => {
             Some(Some(1))
         }

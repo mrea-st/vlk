@@ -214,6 +214,12 @@ fn combined(t: &Terms, lane: LaneOp, bits: u32, [a, b]: [Term; 2], count: Term) 
         }
         LaneOp::ShiftVariableUnsigned => either_way("bvlshr", a),
         LaneOp::ShiftVariableSigned => either_way("bvashr", t.signed(a, bits)),
+        LaneOp::RotateLeft => {
+            let count = t.apply("bvand", &[b, t.constant(u64::from(bits) - 1)]);
+            let back = t.apply("bvsub", &[t.constant(u64::from(bits)), count]);
+            let parts = [t.apply("bvshl", &[a, count]), t.apply("bvlshr", &[a, back])];
+            t.apply("bvor", &parts)
+        }
         LaneOp::AddSaturatingUnsigned => saturated(t, "bvadd", false, bits, [a, b]),
         LaneOp::AddSaturatingSigned => saturated(t, "bvadd", true, bits, [a, b]),
         LaneOp::SubSaturatingUnsigned => saturated(t, "bvsub", false, bits, [a, b]),

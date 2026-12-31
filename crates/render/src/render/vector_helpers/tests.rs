@@ -42,6 +42,7 @@ fn lane_helpers_need_no_128_bit_integers_below_64_bit_lanes() {
         ShiftRightSigned,
         ShiftVariableUnsigned,
         ShiftVariableSigned,
+        RotateLeft,
         AddSaturatingSigned,
         AddSaturatingUnsigned,
         SubSaturatingSigned,

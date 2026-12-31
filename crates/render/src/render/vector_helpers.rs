@@ -7,6 +7,7 @@ mod aes;
 mod float_bits;
 mod float_parts;
 mod rounded;
+mod sha;
 
 pub(super) const VALUE_DEFINITION: &str = "struct vlk_vector { union { uint64_t u64; int64_t s64; uint32_t u32; int32_t s32; uint16_t u16; int16_t s16; uint8_t u8; int8_t s8; float f32; double f64; } low, high; };\n\n";
 
@@ -78,6 +79,8 @@ pub(super) fn call(op: Operation, arguments: &str, helpers: &Helpers) -> Printed
 fn definition(op: Operation) -> Option<String> {
     match op {
         Operation::Aes { round, high } => return Some(aes::definition(round, high)),
+        Operation::Sha1 { function, high } => return Some(sha::sha1(op, function, high)),
+        Operation::Sha256 { rounds, part } => return Some(sha::sha256(op, rounds, part)),
         Operation::HalfToFloat { .. }
         | Operation::FloatToHalf(_)
         | Operation::Rounded {
@@ -279,6 +282,7 @@ fn lane_expression(lane: LaneOp, bits: u8) -> &'static str {
         LaneOp::ShiftVariableSigned => {
             "(int8_t)y >= BITS ? 0 : ((int8_t)y >= 0 ? x << (int8_t)y : (uint64_t)(sx >> (-(int8_t)y < BITS ? -(int8_t)y : BITS - 1)))"
         }
+        LaneOp::RotateLeft => "x << (y % BITS) | x >> 1 >> (BITS - 1 - y % BITS)",
         LaneOp::AddSaturatingSigned => {
             "sy > 0 && sx > high - sy ? high : (sy < 0 && sx < low - sy ? low : sx + sy)"
         }

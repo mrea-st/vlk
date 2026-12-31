@@ -1,14 +1,20 @@
 use super::{
     BinOp, Cond, Expr, Halving, Instruction, LaneOp, LaneParity, Lifter, Operand, Operation,
-    Vector, a64, absolute, absolute_difference, by_halves, complement, doubling_multiply_high,
-    halved, held_narrow, high_half, immediate, immediate_lane, inserted, interleaved, lane_shift,
-    lanewise, leading_signs, looked_up, narrowed, negated, neighbours_added, replicated,
-    reverse_lanes, selected, shifted_right, simd, source_halves, transposed, unzip, vector,
-    widened, window, write_narrow,
+    Vector, a64, absolute, absolute_difference, accumulated_high, by_halves, complement, doubled,
+    doubling_multiply_high, halved, held_left, held_narrow, held_shift, high_half, immediate,
+    immediate_lane, inserted, interleaved, lane_shift, lanewise, leading_signs, looked_up,
+    mixed_sum, narrowed, negated, neighbours_added, replicated, reverse_lanes, selected,
+    shifted_right, simd, source_halves, transposed, unzip, variable_shift, vector, widened, window,
+    write_narrow,
 };
+use crate::lift::hashes::{
+    Pair, sha1_rounds, sha256_first, sha256_rounds, sha256_second, sha512_chosen, sha512_majority,
+    sha512_scheduled, sum, xor,
+};
+use crate::lift::lanes::rotated;
 use vlk_arch::arch::RegisterIndex;
-use vlk_ir::ir::AesRound;
 use vlk_ir::ir::semantics::mask;
+use vlk_ir::ir::{AesRound, Sha1Function};
 
 type Halves = (Expr, Expr);
 
@@ -96,6 +102,10 @@ enum Widening {
     /// The product added to the destination, or taken from it.
     MulAdd,
     MulSub,
+    /// Twice the product, all of it held at the lane's limits.
+    MulDouble,
+    MulDoubleAdd,
+    MulDoubleSub,
     AbsoluteDifference,
     AbsoluteDifferenceAdd,
 }
@@ -134,6 +144,12 @@ fn widening(opcode: a64::Opcode) -> Option<(Widening, bool, bool)> {
         O::SMLSL2 => (W::MulSub, true, true),
         O::UMLSL => (W::MulSub, false, false),
         O::UMLSL2 => (W::MulSub, false, true),
+        O::SQDMULL => (W::MulDouble, true, false),
+        O::SQDMULL2 => (W::MulDouble, true, true),
+        O::SQDMLAL => (W::MulDoubleAdd, true, false),
+        O::SQDMLAL2 => (W::MulDoubleAdd, true, true),
+        O::SQDMLSL => (W::MulDoubleSub, true, false),
+        O::SQDMLSL2 => (W::MulDoubleSub, true, true),
         O::SABDL => (W::AbsoluteDifference, true, false),
         O::SABDL2 => (W::AbsoluteDifference, true, true),
         O::UABDL => (W::AbsoluteDifference, false, false),
@@ -240,6 +256,24 @@ pub(super) fn lift_vector(lifter: &mut Lifter, ins: &Instruction) -> Option<()> 
         );
         return Some(());
     }
+    if let Some((lanes, bits)) = one_lane(ins) {
+        let dest = vector(lanes.operands[0])?;
+        let value = match narrowing(ins.opcode) {
+            Some((before, form, _)) => narrow(&lanes, before, form)?,
+            None => lane_by_lane(&lanes, dest).or_else(|| wide(&lanes, dest))?.0,
+        };
+        lifter.write_simd(dest.slot, bits, (value, Expr::number(0)));
+        return Some(());
+    }
+    if let Some((slot, [low, high])) = hashed(lifter, ins) {
+        let whole = Vector {
+            slot,
+            full: true,
+            bits: 64,
+        };
+        lifter.write_vector(whole, low, high);
+        return Some(());
+    }
     let dest = vector(ops[0])?;
     if let Some((before, form, upper)) = narrowing(ins.opcode) {
         let value = narrow(ins, before, form)?;
@@ -253,6 +287,52 @@ pub(super) fn lift_vector(lifter: &mut Lifter, ins: &Instruction) -> Option<()> 
         .or_else(|| cipher(ins, dest))?;
     lifter.write_vector(dest, low, high);
     Some(())
+}
+
+/// An instruction on scalars, of which one is narrower than 64 bits, as the one on the lowest
+/// lanes of vectors that gives the same, and the width of its result.
+fn one_lane(ins: &Instruction) -> Option<(Instruction, u16)> {
+    use a64::Opcode as O;
+    use a64::SIMDSizeCode as Size;
+    if !matches!(
+        ins.opcode,
+        O::SQADD
+            | O::UQADD
+            | O::SQSUB
+            | O::UQSUB
+            | O::SUQADD
+            | O::USQADD
+            | O::SQNEG
+            | O::SQABS
+            | O::SQSHL
+            | O::UQSHL
+            | O::SQSHLU
+            | O::SQRSHL
+            | O::UQRSHL
+            | O::SQDMULL
+            | O::SQDMLAL
+            | O::SQDMLSL
+            | O::SQRDMLAH
+            | O::SQRDMLSH
+            | O::SQXTN
+            | O::SQXTUN
+            | O::UQXTN
+            | O::SQSHRN
+            | O::SQRSHRN
+            | O::SQSHRUN
+            | O::SQRSHRUN
+            | O::UQSHRN
+            | O::UQRSHRN
+    ) {
+        return None;
+    }
+    let (_, bits) = simd(ins.operands[0])?;
+    let operands = ins.operands.map(|operand| match operand {
+        Operand::SIMDRegister(size, number) => Operand::SIMDRegisterElements(Size::D, number, size),
+        operand => operand,
+    });
+    let opcode = ins.opcode;
+    Some((Instruction { opcode, operands }, bits))
 }
 
 /// The product without carries of two 64-bit lanes, which fills a register, and the slot
@@ -350,6 +430,35 @@ fn lane_by_lane(ins: &Instruction, dest: Vector) -> Option<Halves> {
                 doubling_multiply_high(bits, x, y, rounded).0
             })
         }
+        O::SQRDMLAH | O::SQRDMLSH if matches!(bits, 16 | 32) => {
+            let subtract = ins.opcode == O::SQRDMLSH;
+            let old = dest.halves();
+            let (x, y) = (first()?, source_halves(ops[2])?);
+            (
+                accumulated_high(bits, old.0, x.0, y.0, subtract),
+                accumulated_high(bits, old.1, x.1, y.1, subtract),
+            )
+        }
+        O::SUQADD | O::USQADD => {
+            let signed = ins.opcode == O::SUQADD;
+            by_halves(dest.halves(), first()?, |old, x| {
+                mixed_sum(bits, old, x, signed)
+            })
+        }
+        O::SQSHL | O::UQSHL | O::SQSHLU if let Some(count) = immediate(ops[2]) => {
+            let limits = (ins.opcode != O::UQSHL, ins.opcode != O::SQSHL);
+            both(first()?, |x| held_left(bits, count as u8, x, limits).0)
+        }
+        O::SQSHL | O::UQSHL | O::SQRSHL | O::UQRSHL => {
+            let signed = matches!(ins.opcode, O::SQSHL | O::SQRSHL);
+            let round = matches!(ins.opcode, O::SQRSHL | O::UQRSHL);
+            by_halves(first()?, vector(ops[2])?.halves(), |x, count| {
+                held_shift(bits, x, count, (signed, round)).0
+            })
+        }
+        O::SRSHL | O::URSHL => by_halves(first()?, vector(ops[2])?.halves(), |x, count| {
+            variable_shift(bits, x, count, (ins.opcode == O::SRSHL, true))
+        }),
         O::CMLT | O::CMLE => {
             let op = if ins.opcode == O::CMLT {
                 LaneOp::GreaterSigned
@@ -598,12 +707,17 @@ fn wide(ins: &Instruction, dest: Vector) -> Option<Halves> {
                 absolute_difference(wide, signed, x, y)
             }
             W::Mul | W::MulAdd | W::MulSub => lanewise(LaneOp::Mul, wide, x, y),
+            W::MulDouble | W::MulDoubleAdd | W::MulDoubleSub => {
+                doubled(wide, lanewise(LaneOp::Mul, wide, x, y)).0
+            }
             // The low half of the wide product is all of the narrow one.
             W::MulCarryless => lanewise(LaneOp::MulCarryless, wide, x, y),
         });
         return Some(match form {
             W::MulAdd | W::AbsoluteDifferenceAdd => accumulate(LaneOp::Add, value),
             W::MulSub => accumulate(LaneOp::Sub, value),
+            W::MulDoubleAdd => accumulate(LaneOp::AddSaturatingSigned, value),
+            W::MulDoubleSub => accumulate(LaneOp::SubSaturatingSigned, value),
             _ => value,
         });
     }
@@ -795,4 +909,100 @@ fn cipher(ins: &Instruction, dest: Vector) -> Option<Halves> {
         )
     };
     Some((half(false), half(true)))
+}
+
+/// A step of a hash or a mix of whole registers: the slot it writes and its halves.
+fn hashed(lifter: &mut Lifter, ins: &Instruction) -> Option<(RegisterIndex, Pair)> {
+    use a64::Opcode as O;
+    let slot = |index: usize| match ins.operands[index] {
+        Operand::SIMDRegisterElements(_, number, _) | Operand::SIMDRegister(_, number) => {
+            Some(vlk_arch::arch::aarch64::V0 + 2 * RegisterIndex::from(number))
+        }
+        _ => None,
+    };
+    let source = |index| slot(index).map(|slot| [slot, slot + 1].map(|half| Expr::reg(half, 64)));
+    let rounds = |function| {
+        let [e, _] = source(1)?;
+        Some(sha1_rounds(function, source(0)?, e, source(2)?))
+    };
+    let result = match ins.opcode {
+        O::SHA1C => rounds(Sha1Function::Choose)?,
+        O::SHA1P => rounds(Sha1Function::Parity)?,
+        O::SHA1M => rounds(Sha1Function::Majority)?,
+        O::SHA1H => {
+            let [e, _] = source(1)?;
+            let e = rotated(32, e, 30);
+            [
+                Expr::bin(BinOp::And, e, Expr::number(mask(32))),
+                Expr::number(0),
+            ]
+        }
+        O::SHA1SU0 => {
+            let ([a, b], [c, _], [x, y]) = (source(0)?, source(1)?, source(2)?);
+            [xor(xor(b.clone(), a), x), xor(xor(c, b), y)]
+        }
+        // The last word also takes the first one of the result, rotated once more.
+        O::SHA1SU1 => {
+            let ([a, b], words) = (source(0)?, source(1)?);
+            let first = xor(a, window(&words, 32));
+            let carried = Expr::bin(BinOp::Shl, rotated(32, first.clone(), 2), Expr::number(32));
+            let last = rotated(32, xor(b, window(&words, 96)), 1);
+            [rotated(32, first, 1), xor(last, carried)]
+        }
+        O::SHA256H => sha256_rounds([source(0)?, source(1)?], &source(2)?, [0, 1]),
+        O::SHA256H2 => sha256_rounds([source(1)?, source(0)?], &source(2)?, [2, 3]),
+        O::SHA256SU0 => {
+            let [next, _] = source(1)?;
+            sha256_first(source(0)?, next)
+        }
+        O::SHA256SU1 => {
+            let ([a, b], [x, y], [low, high]) = (source(0)?, source(1)?, source(2)?);
+            let parts = [x, y, low];
+            let sums = [sum(a, window(&parts, 32)), sum(b, window(&parts, 96))];
+            sha256_second(sums, &high, |value| value)
+        }
+        O::SHA512H => {
+            let ([a, b], [f, g], [d, e]) = (source(0)?, source(1)?, source(2)?);
+            let high = lifter.hold(sha512_chosen(&e, f.clone(), g, b));
+            let next = Expr::bin(BinOp::Add, high.clone(), d);
+            [sha512_chosen(&next, e, f, a), high]
+        }
+        O::SHA512H2 => {
+            let ([x, y], [c, _], [a, b]) = (source(0)?, source(1)?, source(2)?);
+            let high = lifter.hold(sha512_majority(&a, b.clone(), c, y));
+            [sha512_majority(&high, a, b, x), high]
+        }
+        O::SHA512SU0 => {
+            let ([a, b], [next, _]) = (source(0)?, source(1)?);
+            [
+                sha512_scheduled(a, &b, false),
+                sha512_scheduled(b, &next, false),
+            ]
+        }
+        O::SHA512SU1 => {
+            let ([a, b], [x, y], [c, d]) = (source(0)?, source(1)?, source(2)?);
+            [(a, x, c), (b, y, d)].map(|(old, before, word)| {
+                Expr::bin(BinOp::Add, sha512_scheduled(old, &before, true), word)
+            })
+        }
+        O::EOR3 | O::BCAX | O::RAX1 | O::XAR => {
+            let ([a, b], [c, d]) = (source(1)?, source(2)?);
+            let third = source(3);
+            let third = |half: usize| third.as_ref().map(|halves| halves[half].clone());
+            let combined = |half, x, y| {
+                Some(match (ins.opcode, ins.operands[3]) {
+                    (O::EOR3, _) => xor(xor(x, y), third(half)?),
+                    (O::BCAX, _) => xor(x, Expr::bin(BinOp::And, y, complement(third(half)?))),
+                    (O::RAX1, _) => xor(x, rotated(64, y, 1)),
+                    (_, Operand::Imm16(count)) => {
+                        rotated(64, xor(x, y), 64 - u64::from(count % 64))
+                    }
+                    _ => return None,
+                })
+            };
+            [combined(0, a, c)?, combined(1, b, d)?]
+        }
+        _ => return None,
+    };
+    Some((slot(0)?, result))
 }

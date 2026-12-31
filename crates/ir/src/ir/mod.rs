@@ -368,6 +368,14 @@ pub enum AesRound {
     InverseMixColumns,
 }
 
+/// The function of b, c and d in a round of SHA-1.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum Sha1Function {
+    Choose,
+    Parity,
+    Majority,
+}
+
 /// An operation on each pair of lanes of two vectors' halves.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum LaneOp {
@@ -396,6 +404,9 @@ pub enum LaneOp {
     ShiftVariableUnsigned,
     /// The same, but arithmetic right, which fills the lane with its sign.
     ShiftVariableSigned,
+    /// Each lane rotated left by the count in the same lane of the second, which wraps at
+    /// the width of the lane.
+    RotateLeft,
     /// Sums and differences held at the lane's limits instead of wrapping.
     AddSaturatingSigned,
     AddSaturatingUnsigned,
@@ -593,6 +604,18 @@ pub enum Operation {
     Aes {
         round: AesRound,
         high: bool,
+    },
+    /// Four rounds of SHA-1 on the words a to d in two halves, the first lowest, on e and on
+    /// four sums of a word and its round's constant: the half of the new a to d.
+    Sha1 {
+        function: Sha1Function,
+        high: bool,
+    },
+    /// `rounds` of SHA-256 on the words a to h in four halves, the first lowest, and on as
+    /// many sums of a word and its round's constant: the half `part` of the new a to h.
+    Sha256 {
+        rounds: u8,
+        part: u8,
     },
     /// The lanes of `bits` of the first argument each choosing, by its low
     /// bits, a lane of the table the other arguments hold: `tables` halves
@@ -854,6 +877,8 @@ impl Operation {
             | Operation::ReciprocalEstimate { .. } => 1,
             Operation::Permute { tables, .. } => 1 + usize::from(tables),
             Operation::Lookup { tables } => 2 + usize::from(tables),
+            Operation::Sha1 { .. } => 5,
+            Operation::Sha256 { rounds, .. } => 4 + usize::from(rounds / 2),
             Operation::LongDouble => 2,
             Operation::Compress { parts, .. } | Operation::Expand { parts, .. } => {
                 2 + usize::from(parts)
@@ -1345,6 +1370,19 @@ pub enum MachineInstruction {
         field: u8,
         value: u8,
     },
+    /// `sys` of `AArch64` on the caches or the address translation, by its operands op1, CRn, CRm
+    /// and op2. The input, where there is one, is the address or what else it applies to.
+    ArmMaintenance {
+        op1: u8,
+        crn: u8,
+        crm: u8,
+        op2: u8,
+    },
+    /// `ldtr` or `sttr`, an access checked as one of the lowest privilege.
+    ArmUnprivileged {
+        width: u8,
+        write: bool,
+    },
     /// Orders the memory accesses before it and after it for other threads.
     Fence(Ordering),
     /// `sfence`, which orders stores that bypass the caches, or `lfence`, which
@@ -1497,6 +1535,12 @@ impl MachineInstruction {
                     writes: matches!(self, Self::StoreLanes { .. }),
                 })
             }
+            Self::ArmUnprivileged { width, write } => MachineAccess::Known(Accessed {
+                bytes: *width,
+                element: *width,
+                reads: !*write,
+                writes: *write,
+            }),
             Self::Kept { bytes } => MachineAccess::Known(Accessed {
                 bytes: *bytes,
                 element: *bytes,
@@ -1530,6 +1574,7 @@ impl MachineInstruction {
             | Self::ArmBarrier { .. }
             | Self::ArmHint { .. }
             | Self::ArmState { .. }
+            | Self::ArmMaintenance { .. }
             | Self::Fence(_)
             | Self::X86Fence { .. }
             | Self::ArmPacGeneric
@@ -1567,6 +1612,7 @@ impl MachineInstruction {
             | Self::ArmBarrier { .. }
             | Self::ArmHint { .. }
             | Self::ArmState { .. }
+            | Self::ArmMaintenance { .. }
             | Self::ArmSpecial { .. }
             | Self::ArmStateChange(_)
             | Self::ArmCoprocessor { .. }
@@ -1582,6 +1628,7 @@ impl MachineInstruction {
             | Self::PowerPcFloatStatus(_)
             | Self::X87Word { .. }
             | Self::ArmCacheZero
+            | Self::ArmUnprivileged { .. }
             | Self::ArmSemihost { .. }
             | Self::LoadLanes { .. }
             | Self::StoreLanes { .. }

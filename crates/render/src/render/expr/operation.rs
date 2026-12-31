@@ -386,6 +386,8 @@ pub(super) fn operation(op: Operation, args: &[Expr], ctx: &Ctx<'_>) -> Printed 
         | Operation::SignBits(_)
         | Operation::SumLanes(_)
         | Operation::Aes { .. }
+        | Operation::Sha1 { .. }
+        | Operation::Sha256 { .. }
         | Operation::QuadAdd { .. }
         | Operation::Pack { .. }
         | Operation::MultiplyAddPairs
