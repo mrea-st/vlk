@@ -24,6 +24,26 @@ cannot express, such as `cpuid`, is printed as a compiler intrinsic.
     arithmetic after a function sets the precision itself, and in a program that keeps a double's
     bits after it loads wider values.
 
+## x86-32 and x86-64
+
+- **System instructions:** accesses of control, debug, segment and model-specific registers, ports,
+  descriptor tables and caches are printed as inline assembly, in their order.
+- **SSE rounding:** arithmetic rounds by the mode the function loads into MXCSR, followed through
+  memory. Where the mode cannot be known, the arithmetic is marked unsupported.
+- **x87 functions:** `fsin`, `fpatan`, `fyl2x` and their relatives give results that differ between
+  processors in their last digits, so they are printed as calls of functions such as `vlk_fsin`,
+  which run the instruction.
+- **Estimates:** `rcpps`, `rsqrtps` and their relatives give results that differ between processors,
+  so they are printed as calls of functions such as `vlk_rcpps`, which the output defines with the
+  instruction when compiled for x86 and leaves to the environment elsewhere.
+- **Multimedia registers:** they share the storage of the x87 stack, and their instructions are
+  lifted where the stack is known to be empty before the first of them.
+- **Software interrupts and hypervisor calls:** the instruction is printed, with a note that the
+  registers it takes and gives back are not known.
+- **Not supported:** the instructions that save and restore the whole state of the unit (`fxsave`,
+  `xsave`, `fnstenv`), transactional memory, `enter` with a nesting level, and on x86-32 loads of fs
+  and gs.
+
 ## AArch64
 
 - **arm64e:** pointer-authentication instructions are lifted as if authentication succeeds: signing

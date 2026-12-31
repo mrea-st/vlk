@@ -1617,9 +1617,12 @@ pub(crate) fn modeled(op: Operation) -> bool {
         | Operation::Crc32 { .. }
         | Operation::GatherBits
         | Operation::ScatterBits
+        | Operation::FromDecimal
+        | Operation::ToDecimal
         | Operation::Aes { .. }
         | Operation::Sha1 { .. }
         | Operation::Sha256 { .. }
+        | Operation::CompareStrings(_)
         | Operation::QuadAdd { .. }
         | Operation::WideDivide { .. } => false,
     }

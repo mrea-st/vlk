@@ -1,6 +1,6 @@
 //! The system instructions of 32-bit ARM, which print as themselves and keep their order.
 
-use crate::common;
+use crate::common::{self, in_order};
 use vlk::service::Binary;
 
 const M_PROFILE: &str = "thumbv7em-none-eabi";
@@ -30,17 +30,6 @@ fn printed(target: &str, code: &str) -> String {
         &code,
     );
     common::body(&code).to_owned()
-}
-
-/// Asserts that `parts` stand in `code` in this order, one after another.
-fn in_order(code: &str, parts: &[&str]) {
-    let mut rest = code;
-    for part in parts {
-        let at = rest
-            .find(part)
-            .unwrap_or_else(|| panic!("no {part:?} in its place:\n{code}"));
-        rest = &rest[at + part.len()..];
-    }
 }
 
 #[test]

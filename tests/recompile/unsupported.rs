@@ -514,7 +514,7 @@ fn printed_arm64_entry_stack_pointer_uses_the_interpreter_frame() {
 
 #[test]
 fn printed_cipher_and_hash_helpers_preserve_results() {
-    use vlk::ir::{AesRound, LaneOp, Sha1Function};
+    use vlk::ir::{AesRound, Inverted, LaneOp, Sha1Function, StringRelation, StringsCompared};
     let halves = [false, true];
     let aes = [
         AesRound::Encrypt,
@@ -538,8 +538,32 @@ fn printed_cipher_and_hash_helpers_preserve_results() {
         operations.extend([0, 1, 2, 3].map(|part| Operation::Sha256 { rounds, part }));
     }
     operations.extend([8, 16, 32, 64].map(|bits| Operation::Lanes(LaneOp::RotateLeft, bits)));
+    for relation in [
+        StringRelation::Any,
+        StringRelation::Ranges,
+        StringRelation::Each,
+        StringRelation::Within,
+    ] {
+        for (bits, signed, inverted) in [
+            (8, false, Inverted::Never),
+            (8, true, Inverted::Always),
+            (16, true, Inverted::InString),
+            (16, false, Inverted::Never),
+        ] {
+            operations.push(Operation::CompareStrings(StringsCompared {
+                relation,
+                bits,
+                signed,
+                inverted,
+            }));
+        }
+    }
     let mut candidates = Vec::new();
     for (index, operation) in operations.into_iter().enumerate() {
+        let elements = match operation {
+            Operation::CompareStrings(compared) => Some(compared.elements()),
+            _ => None,
+        };
         let count = operation.arity().unwrap() as u32;
         let params = (0..count)
             .map(|index| Param::new(index, format!("arg{index}"), CType::U64))
@@ -557,8 +581,15 @@ fn printed_cipher_and_hash_helpers_preserve_results() {
             .map(|trial| {
                 (0..u64::from(count))
                     .map(|index| match trial {
+                        _ if index % 3 == 2
+                            && let Some(elements) = elements =>
+                        {
+                            eval::hash(trial, index) % u64::from(elements + 1)
+                        }
                         0 => 0,
                         1 => u64::MAX,
+                        // Few elements that differ.
+                        _ if elements.is_some() => eval::hash(trial, index) & 0x8001_0000_8001_0001,
                         _ => eval::hash(trial, index),
                     })
                     .collect()

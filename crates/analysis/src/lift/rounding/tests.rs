@@ -118,6 +118,50 @@ fn arithmetic_rounds_as_the_control_register_says_until_it_is_restored() {
     }
 }
 
+/// The words of x86 code, filled up behind its return.
+fn padded(code: &[&[u8]]) -> Vec<u32> {
+    let mut bytes = code.concat();
+    bytes.resize(bytes.len().next_multiple_of(4), 0x90);
+    let words = bytes.as_chunks::<4>().0;
+    words.iter().copied().map(u32::from_le_bytes).collect()
+}
+
+const ADDSD: &[u8] = &[0xf2, 0x0f, 0x58, 0xc1];
+
+#[test]
+fn the_mode_of_sse_arithmetic_passes_through_memory() {
+    let changed = padded(&[
+        &[0x0f, 0xae, 0x5c, 0x24, 0xfc], // stmxcsr [rsp - 4]
+        &[0x8b, 0x44, 0x24, 0xfc],       // mov eax, [rsp - 4]
+        &[0x0d, 0x00, 0x60, 0x00, 0x00], // or eax, 0x6000
+        &[0x89, 0x44, 0x24, 0xf8],       // mov [rsp - 8], eax
+        &[0x0f, 0xae, 0x54, 0x24, 0xf8], // ldmxcsr [rsp - 8]
+        ADDSD,
+        &[0x0f, 0xae, 0x54, 0x24, 0xfc], // ldmxcsr [rsp - 4]
+        ADDSD,
+        &[0xc3],
+    ]);
+    let constant = padded(&[
+        &[0xc7, 0x44, 0x24, 0xfc, 0x80, 0x7f, 0x00, 0x00], // mov dword [rsp - 4], 0x7f80
+        &[0x0f, 0xae, 0x54, 0x24, 0xfc],                   // ldmxcsr [rsp - 4]
+        ADDSD,
+        &[0xc3],
+    ]);
+    let argument = padded(&[
+        &[0x0f, 0xae, 0x17], // ldmxcsr [rdi]
+        ADDSD,
+        &[0xc3],
+    ]);
+    for (words, expected) in [
+        (changed, &ZERO_THEN_NEAREST[..]),
+        (constant, &ZERO_THEN_NEAREST[..1]),
+        (argument, &[None]),
+    ] {
+        let (found, ir) = additions(Isa::X86_64, &words);
+        assert_eq!(found, expected, "{}", ir.render());
+    }
+}
+
 #[test]
 fn arithmetic_is_left_as_it_is_where_the_mode_is_not_known() {
     for (name, isa, words) in [

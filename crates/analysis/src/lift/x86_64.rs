@@ -2,16 +2,19 @@ mod atomic;
 mod bits;
 mod float;
 mod integer;
+mod legacy;
 mod machine;
 mod operands;
 pub(super) mod string;
+mod system;
 mod vector;
 mod wide_registers;
 mod x87;
 
 use integer::{
-    binary, condition, hold, lift_bits, lift_count, lift_exchange, lift_lahf, lift_mul_high, shift,
-    signed_product_lost, stack_adjust, stack_reads_before, unknown_flags, wide_divide, with_carry,
+    add_through, binary, condition, hold, lift_bits, lift_count, lift_exchange, lift_lahf,
+    lift_mul_high, shift, signed_product_lost, stack_adjust, stack_reads_before, unknown_flags,
+    wide_divide, with_carry,
 };
 use operands::{
     effective_address, gpr, in_segment, load_at, memory_address, memory_width, operand,
@@ -361,6 +364,7 @@ fn lift_instruction(
     }
     let mnemonic = ins.mnemonic();
     match mnemonic {
+        Mov if system::is_move(ins) => system::lift(lifter, ins)?,
         Mov => write_destination(lifter, ins, operand(ins, 1)?)?,
         Lea => {
             let (index, width) = gpr(ins.op0_register())?;
@@ -454,6 +458,7 @@ fn lift_instruction(
         }
         Adc => with_carry(lifter, ins, false)?,
         Sbb => with_carry(lifter, ins, true)?,
+        Adcx | Adox => add_through(lifter, ins)?,
         Xchg | Xadd | Cmpxchg => lift_exchange(lifter, ins)?,
         Rol | Ror | Rcl | Rcr | Shld | Shrd | Bswap | Bt | Bts | Btr | Btc => {
             lift_bits(lifter, ins)?
@@ -471,10 +476,14 @@ fn lift_instruction(
         Push => {
             let bytes = ins.stack_pointer_increment().unsigned_abs() as u8;
             // The value is read before the stack pointer moves.
-            let value = stack_reads_before(operand(ins, 0)?, bytes.into());
+            let value = match system::segment(lifter, ins.op0_register()) {
+                Some(selector) => selector,
+                None => stack_reads_before(operand(ins, 0)?, bytes.into()),
+            };
             stack_adjust(lifter, -i64::from(bytes));
             lifter.out.store(Lifter::read_reg(RSP, 64), value, bytes);
         }
+        Pop if ins.op0_register().is_segment_register() => system::pop_segment(lifter, ins)?,
         Pop => {
             let bytes = operand_width(ins, 0)? / 8;
             let value = load_at(Lifter::read_reg(RSP, 64), bytes);
@@ -529,13 +538,13 @@ fn lift_instruction(
         }
         // `hlt` faults outside the kernel. In it, execution goes on after an
         // interrupt, which `sti` before it lets in.
-        Hlt if lifter.interruptible.contains(&ins.ip()) => return None,
+        Hlt if lifter.interruptible.contains(&ins.ip()) => system::lift(lifter, ins)?,
         // Vector 0x29 is the fast failure of a PE image's system, which ends the
         // process.
         Int if ins.immediate8() != 3
             && !(ins.immediate8() == 0x29 && lifter.image.format == Format::Pe) =>
         {
-            return None;
+            system::lift(lifter, ins)?;
         }
         Int | Int3 | Ud2 | Hlt => {
             lifter.out.stmts.push(Stmt::trap());
@@ -600,6 +609,8 @@ fn lift_instruction(
         _ => {
             if vector::lift(lifter, ins).is_none()
                 && machine::lift(lifter, mnemonic).is_none()
+                && system::lift(lifter, ins).is_none()
+                && legacy::lift(lifter, ins).is_none()
                 && lift_x87(lifter, ins).is_none()
             {
                 bits::lift(lifter, ins)?;
@@ -845,7 +856,9 @@ impl Machine for Lifter<'_> {
     fn step(&mut self, instruction: &Instruction, pc: u64) -> bool {
         let relocation_target = self.image.relocations.get(&pc).copied();
         let from = self.out.stmts.len();
-        match lift_instruction(self, instruction, relocation_target) {
+        match lift_instruction(self, instruction, relocation_target)
+            .filter(|_| self.out.rounds_as_known())
+        {
             Some(ended) => {
                 let flags =
                     self.out.flags.written || instruction.rflags_read() & CONDITION_FLAGS != 0;

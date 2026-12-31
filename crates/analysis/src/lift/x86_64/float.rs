@@ -17,7 +17,7 @@ pub(super) fn lift(form: &Form, lifter: &mut Lifter) -> Option<()> {
     use Precision::{Double, Single};
     let ins = form.instruction();
     let mnemonic = ins.mnemonic();
-    if let Some(fused) = FusedMultiply::of(form).filter(FusedMultiply::scalar) {
+    if let Some(fused) = FusedMultiply::of(form, lifter).filter(FusedMultiply::scalar) {
         let bits = fused.floats.bits;
         let [a, b, c] = fused.read(|index| Some(vec![form.lowest(lifter, index, bits)?]))?;
         let (a, b, c) = (a.into_iter(), b.into_iter(), c.into_iter());
@@ -40,7 +40,7 @@ pub(super) fn lift(form: &Form, lifter: &mut Lifter) -> Option<()> {
             bits: operand_width(ins, index)?,
             to,
         };
-        let value = Expr::apply(op.rounded(form.rounding), vec![operand(ins, index)?]);
+        let value = Expr::apply(form.rounded(lifter, op), vec![operand(ins, index)?]);
         return form.write_low(lifter, value, to.bits().into());
     }
     let Some(floats) = Floats::scalar(ins) else {
@@ -67,7 +67,7 @@ pub(super) fn lift(form: &Form, lifter: &mut Lifter) -> Option<()> {
                 Cvttsd2si | Vcvttsd2si | Cvttss2si | Vcvttss2si | Vcvttsd2usi | Vcvttss2usi => {
                     Rounding::TowardZero
                 }
-                _ => form.rounding,
+                _ => form.rounding(lifter),
             };
             let signed = !matches!(
                 mnemonic,
@@ -86,22 +86,26 @@ pub(super) fn lift(form: &Form, lifter: &mut Lifter) -> Option<()> {
             let op = Operation::FloatConvert {
                 from: precision,
                 to,
-            }
-            .rounded(form.rounding);
+            };
+            let op = form.rounded(lifter, op);
             (Expr::apply(op, vec![second(lifter)?]), to.bits().into())
         }
         Sqrtsd | Vsqrtsd | Sqrtss | Vsqrtss | Vsqrtsh => {
             let op = Operation::FloatSqrt(precision);
             let value = second(lifter)?;
-            (floats.apply(op, form.rounding, vec![value]), bits)
+            (floats.apply(op, form.rounding(lifter), vec![value]), bits)
         }
         Roundsd | Vroundsd | Roundss | Vroundss => {
-            let op = Operation::FloatRound(precision, rounding(ins.immediate8()));
+            let op = Operation::FloatRound(precision, rounding(lifter, ins.immediate8()));
             (Expr::apply(op, vec![second(lifter)?]), bits)
         }
         Vrndscalesd | Vrndscaless | Vrndscalesh => {
             let value = second(lifter)?;
-            (round_scaled(floats, ins.immediate8(), vec![value]), bits)
+            let rounding = rounding(lifter, ins.immediate8());
+            (
+                round_scaled(floats, rounding, ins.immediate8(), vec![value]),
+                bits,
+            )
         }
         Minsd | Vminsd | Minss | Vminss | Vminsh => {
             let (a, b) = (first(lifter)?, second(lifter)?);
@@ -130,7 +134,7 @@ pub(super) fn lift(form: &Form, lifter: &mut Lifter) -> Option<()> {
                 _ => return half(form, lifter),
             };
             let args = vec![first(lifter)?, second(lifter)?];
-            (floats.apply(op, form.rounding, args), bits)
+            (floats.apply(op, form.rounding(lifter), args), bits)
         }
     };
     form.write_low(lifter, value, written)
@@ -143,7 +147,7 @@ fn half(form: &Form, lifter: &mut Lifter) -> Option<()> {
     use Precision::{Double, Single};
     let ins = form.instruction();
     let mnemonic = ins.mnemonic();
-    let apply = |op: Operation, value| Expr::apply(op.rounded(form.rounding), vec![value]);
+    let apply = |lifter: &Lifter, op, value| Expr::apply(form.rounded(lifter, op), vec![value]);
     let (value, bits) = match mnemonic {
         Vcvtsh2ss | Vcvtsh2sd => {
             let to = if mnemonic == Vcvtsh2ss {
@@ -153,7 +157,7 @@ fn half(form: &Form, lifter: &mut Lifter) -> Option<()> {
             };
             let value = form.lowest(lifter, 2, 16)?;
             (
-                apply(Operation::HalfToFloat { to, quiet: true }, value),
+                apply(lifter, Operation::HalfToFloat { to, quiet: true }, value),
                 to.bits().into(),
             )
         }
@@ -164,7 +168,7 @@ fn half(form: &Form, lifter: &mut Lifter) -> Option<()> {
                 Double
             };
             let value = form.lowest(lifter, 2, from.bits().into())?;
-            (apply(Operation::FloatToHalf(from), value), 16)
+            (apply(lifter, Operation::FloatToHalf(from), value), 16)
         }
         Vcvtsi2sh | Vcvtusi2sh => {
             let op = Operation::IntToFloat {
@@ -173,23 +177,22 @@ fn half(form: &Form, lifter: &mut Lifter) -> Option<()> {
                 to: Double,
             };
             let double = Expr::apply(op, vec![operand(ins, 2)?]);
-            (apply(Operation::FloatToHalf(Double), double), 16)
+            (apply(lifter, Operation::FloatToHalf(Double), double), 16)
         }
         Vcvtsh2si | Vcvttsh2si | Vcvtsh2usi | Vcvttsh2usi => {
             let (index, bits) = gpr(ins.op0_register())?;
             let rounding = if matches!(mnemonic, Vcvttsh2si | Vcvttsh2usi) {
                 Rounding::TowardZero
             } else {
-                form.rounding
+                form.rounding(lifter)
             };
             let signed = matches!(mnemonic, Vcvtsh2si | Vcvttsh2si);
-            let double = apply(
-                Operation::HalfToFloat {
-                    to: Double,
-                    quiet: true,
-                },
-                form.lowest(lifter, 1, 16)?,
-            );
+            let half = form.lowest(lifter, 1, 16)?;
+            let widen = Operation::HalfToFloat {
+                to: Double,
+                quiet: true,
+            };
+            let double = Expr::apply(widen, vec![half]);
             let op = to_integer(Double, signed, bits, rounding);
             lifter.assign(index, bits, Expr::apply(op, vec![double]));
             return Some(());

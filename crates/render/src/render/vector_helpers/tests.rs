@@ -65,7 +65,12 @@ fn lane_helpers_need_no_128_bit_integers_below_64_bit_lanes() {
 /// The functions compute, compiled, what the operations do.
 #[test]
 fn lane_moves_compute_what_their_operations_do() {
-    let mut operations = vec![Operation::GatherBits, Operation::ScatterBits];
+    let mut operations = vec![
+        Operation::GatherBits,
+        Operation::ScatterBits,
+        Operation::FromDecimal,
+        Operation::ToDecimal,
+    ];
     for bits in [8, 16, 32, 64] {
         operations.push(Operation::LaneMask(bits));
         operations.extend(

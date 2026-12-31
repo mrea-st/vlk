@@ -1,7 +1,8 @@
 use super::{
-    AesRound, BinOp, Call, CallOutput, ChosenSign, Estimated, Expr, ExtendedArithmetic, ExtendedOp,
-    FunctionIr, LaneOp, Limit, Operation, Rounding, Select, Sha1Function, SignificandInterval,
-    Stmt, StmtKind, StringFunction, Unrepresentable, reg_name,
+    AesRound, Approximated, BinOp, Call, CallOutput, ChosenSign, Estimated, Expr,
+    ExtendedArithmetic, ExtendedOp, FunctionIr, Inverted, LaneOp, Limit, Operation, Rounding,
+    Select, Sha1Function, SignificandInterval, Stmt, StmtKind, StringFunction, StringRelation,
+    Unrepresentable, reg_name,
 };
 use vlk_base::target::Isa;
 use vlk_types::types::{Param, Precision};
@@ -51,6 +52,17 @@ fn arithmetic_name(op: ExtendedArithmetic) -> String {
         ExtendedArithmetic::Scale => "scale",
         ExtendedArithmetic::PartialRemainder { nearest: false } => "partial_remainder",
         ExtendedArithmetic::PartialRemainder { nearest: true } => "partial_remainder.even",
+        ExtendedArithmetic::Exponent => "exponent",
+        ExtendedArithmetic::Fraction => "fraction",
+        ExtendedArithmetic::Approximate(of) => match of {
+            Approximated::Sine => "approximate_sine",
+            Approximated::Cosine => "approximate_cosine",
+            Approximated::Tangent => "approximate_tangent",
+            Approximated::ArcTangent => "approximate_arc_tangent",
+            Approximated::TimesLogarithm => "approximate_times_logarithm",
+            Approximated::TimesLogarithmOfNext => "approximate_times_logarithm_of_next",
+            Approximated::PowerLessOne => "approximate_power_less_one",
+        },
     };
     name.to_owned()
 }
@@ -193,6 +205,7 @@ pub fn operation_name(op: Operation) -> String {
             ExtendedOp::LessEqual => "extended_less_equal".to_owned(),
             ExtendedOp::Unordered => "extended_unordered".to_owned(),
             ExtendedOp::Relation => "extended_relation".to_owned(),
+            ExtendedOp::Class => "extended_class".to_owned(),
             ExtendedOp::RemainderStatus { nearest } => format!(
                 "extended_{}_status",
                 arithmetic_name(ExtendedArithmetic::PartialRemainder { nearest })
@@ -276,6 +289,8 @@ pub fn operation_name(op: Operation) -> String {
         }
         Operation::GatherBits => "gather_bits".to_owned(),
         Operation::ScatterBits => "scatter_bits".to_owned(),
+        Operation::FromDecimal => "from_decimal".to_owned(),
+        Operation::ToDecimal => "to_decimal".to_owned(),
         Operation::SumAbsoluteDifferences => "sum_absolute_differences8".to_owned(),
         Operation::Permute { bits, tables } => format!("permute{bits}_from{tables}"),
         Operation::Lookup { tables } => format!("lookup8_from{tables}"),
@@ -328,6 +343,22 @@ pub fn operation_name(op: Operation) -> String {
                 Sha1Function::Majority => "majority",
             },
             if high { "cd" } else { "ab" }
+        ),
+        Operation::CompareStrings(compared) => format!(
+            "strings_{}_{}{}{}",
+            match compared.relation {
+                StringRelation::Any => "any",
+                StringRelation::Ranges => "ranges",
+                StringRelation::Each => "each",
+                StringRelation::Within => "within",
+            },
+            if compared.signed { "s" } else { "u" },
+            compared.bits,
+            match compared.inverted {
+                Inverted::Never => "",
+                Inverted::Always => "_not",
+                Inverted::InString => "_not_in_string",
+            }
         ),
         Operation::Sha256 { rounds, part } => format!(
             "sha256_rounds{rounds}_{}",

@@ -6,6 +6,7 @@ mod extended;
 mod parts;
 mod quad;
 mod rounded;
+mod strings;
 
 use extended::Format;
 pub use parts::FIXED;
@@ -76,6 +77,7 @@ pub fn width(expr: &Expr) -> u32 {
             | Operation::Aes { .. }
             | Operation::Sha1 { .. }
             | Operation::Sha256 { .. }
+            | Operation::CompareStrings(_)
             | Operation::QuadAdd { .. }
             | Operation::Pack { .. }
             | Operation::MultiplyAddPairs
@@ -88,6 +90,8 @@ pub fn width(expr: &Expr) -> u32 {
             | Operation::LaneMask(_)
             | Operation::GatherBits
             | Operation::ScatterBits
+            | Operation::FromDecimal
+            | Operation::ToDecimal
             | Operation::Results
             | Operation::LongDouble
             | Operation::VaList
@@ -111,7 +115,7 @@ pub fn width(expr: &Expr) -> u32 {
                 | ExtendedOp::Less
                 | ExtendedOp::LessEqual
                 | ExtendedOp::Unordered => 1,
-                ExtendedOp::Relation | ExtendedOp::RemainderStatus { .. } => 16,
+                ExtendedOp::Relation | ExtendedOp::RemainderStatus { .. } | ExtendedOp::Class => 16,
             },
             Operation::WideDivide { bits, .. } => u32::from(*bits),
             Operation::SignBits(bits) => 64 / u32::from(*bits),
@@ -427,6 +431,7 @@ pub fn scalar(op: BinOp, a: u64, b: u64, bits: u32) -> Option<u64> {
 /// what it is.
 pub fn fold(op: Operation, args: &[u64]) -> Option<u64> {
     if faults(op, args)
+        || op.is_approximate()
         || matches!(
             op,
             Operation::Undefined
@@ -632,6 +637,7 @@ pub fn argument_mask(op: Operation) -> u64 {
         | Operation::Aes { .. }
         | Operation::Sha1 { .. }
         | Operation::Sha256 { .. }
+        | Operation::CompareStrings(_)
         | Operation::QuadAdd { .. }
         | Operation::Pack { .. }
         | Operation::MultiplyAddPairs
@@ -646,6 +652,8 @@ pub fn argument_mask(op: Operation) -> u64 {
         | Operation::LaneMask(_)
         | Operation::GatherBits
         | Operation::ScatterBits
+        | Operation::FromDecimal
+        | Operation::ToDecimal
         | Operation::Results
         | Operation::LongDouble
         | Operation::VaList
@@ -994,6 +1002,14 @@ pub fn apply(op: Operation, args: &[u64]) -> u64 {
             });
             out | ((transformed ^ u64::from(constant)) << (8 * byte))
         }),
+        Operation::FromDecimal => (0..64)
+            .step_by(4)
+            .rev()
+            .fold(0, |value, place| 10 * value + (args[0] >> place & 0xf)),
+        Operation::ToDecimal => {
+            let digits = (0..16).map(|place| args[0] / 10u64.pow(place) % 10 << (4 * place));
+            digits.sum()
+        }
         Operation::GatherBits | Operation::ScatterBits => (0..64)
             .filter(|at| (args[1] >> at) & 1 == 1)
             .enumerate()
@@ -1081,6 +1097,7 @@ pub fn apply(op: Operation, args: &[u64]) -> u64 {
                 ExtendedOp::RemainderStatus { nearest } => {
                     extended::arithmetic::remainder_status(pair(0), pair(2), nearest)
                 }
+                ExtendedOp::Class => extended::arithmetic::class(pair(0)),
                 ExtendedOp::Relation => {
                     let [greater, less, equal, unordered] = super::RELATIONS;
                     if extended::arithmetic::unordered(pair(0), pair(2)) {
@@ -1115,6 +1132,7 @@ pub fn apply(op: Operation, args: &[u64]) -> u64 {
             let sum = quad::add(whole(args[0], args[1]), whole(args[2], args[3]));
             (sum >> if high { 64 } else { 0 }) as u64
         }
+        Operation::CompareStrings(compared) => compared.apply(args),
         Operation::Sha1 { function, high } => {
             let state = sha1_rounds(function, &words(args));
             joined(state[usize::from(high)])

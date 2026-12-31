@@ -10,6 +10,25 @@ use vlk_ir::ir::semantics::mask;
 /// that set the flags.
 pub(super) fn lift(lifter: &mut Lifter, ins: &Instruction) -> Option<()> {
     use Mnemonic::*;
+    if let Some(half) = match ins.mnemonic() {
+        Kunpckbw => Some(8),
+        Kunpckwd => Some(16),
+        Kunpckdq => Some(32),
+        _ => None,
+    } {
+        let low = |index| {
+            let slot = mask_slot(ins.op_register(index))?;
+            Some(Expr::bin(
+                BinOp::And,
+                Expr::reg(slot, 64),
+                Expr::number(mask(half)),
+            ))
+        };
+        let above = Expr::bin(BinOp::Shl, low(1)?, Expr::number(half.into()));
+        let value = Expr::bin(BinOp::Or, above, low(2)?);
+        lifter.assign(mask_slot(ins.op0_register())?, 64, value);
+        return Some(());
+    }
     let bits = match ins.mnemonic() {
         Kmovb | Kandb | Kandnb | Korb | Kxorb | Kxnorb | Knotb | Kortestb | Ktestb | Kshiftlb
         | Kshiftrb | Kaddb => 8,

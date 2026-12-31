@@ -757,6 +757,34 @@ pub(super) fn unknown_flags(
     Some(())
 }
 
+/// `adcx` and `adox`, which add with and into the carry or the overflow alone.
+pub(super) fn add_through(lifter: &mut Lifter, instruction: &Instruction) -> Option<()> {
+    let (a, b, width) = (
+        operand(instruction, 0)?,
+        operand(instruction, 1)?,
+        operand_width(instruction, 0)?,
+    );
+    let (through, cond) = if instruction.mnemonic() == Mnemonic::Adcx {
+        (CARRY, Cond::Cc)
+    } else {
+        (OVERFLOW, Cond::Vs)
+    };
+    let carry = lifter.test(cond);
+    let Some(carry) = carry.select(Expr::number(1), Expr::number(0)) else {
+        return unknown_flags(lifter, instruction, through);
+    };
+    let carry = hold(lifter, carry);
+    let out = super::flags::carry_out(&a, &b, carry.clone(), width);
+    let flags = if through == CARRY {
+        Flags::carry_if_known(Some(out))
+    } else {
+        Flags::overflow(out)
+    };
+    lifter.set_flags(flags.keeping(ALL & !through, lifter.earlier()));
+    let sum = Expr::bin(BinOp::Add, Expr::bin(BinOp::Add, a, b), carry);
+    write_destination(lifter, instruction, sum)
+}
+
 /// The count a shift or rotate uses: its low six bits for a 64-bit operand,
 /// its low five bits otherwise.
 fn shift_count(amount: Expr, width: u8) -> Expr {

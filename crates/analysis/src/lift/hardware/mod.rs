@@ -14,6 +14,8 @@ mod i386;
 mod mips32;
 mod mips64;
 mod mips_r6;
+#[cfg(unix)]
+mod packed;
 mod pairs;
 mod powerpc;
 mod powerpc64;
@@ -33,7 +35,7 @@ use super::testing::setup;
 use crate::analysis::lifts::lift;
 use vlk_base::target::Isa;
 use vlk_eval::eval::{self, hash};
-use vlk_ir::ir::{FunctionIr, StmtKind};
+use vlk_ir::ir::{FunctionIr, MachineInstruction, StmtKind};
 use vlk_loader::loader::Image;
 
 fn value(seed: u64, key: u64) -> u64 {
@@ -139,6 +141,8 @@ fn lifted(isa: Isa, code: Vec<u8>) -> Option<FunctionIr> {
     Some(ir)
 }
 
+/// What of the code cannot be compared: an instruction without a meaning, or one whose result
+/// depends on the processor.
 fn unsupported(ir: &FunctionIr) -> Option<String> {
     ir.code
         .blocks
@@ -148,6 +152,10 @@ fn unsupported(ir: &FunctionIr) -> Option<String> {
             StmtKind::Unsupported { text, .. } => {
                 Some(text.split(' ').next().unwrap_or(text).to_owned())
             }
+            StmtKind::Machine {
+                instruction: MachineInstruction::X86System(system),
+                ..
+            } => Some(format!("{system:?}")),
             _ => None,
         })
 }

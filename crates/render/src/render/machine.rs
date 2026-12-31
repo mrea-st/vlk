@@ -3,6 +3,7 @@ use super::int::Printed;
 use super::lines::{Body, Code, Line};
 use super::stmt::Assignment;
 use vlk_ir::ir::arm32::Coprocessor;
+use vlk_ir::ir::x86::System;
 use vlk_ir::ir::{AtomicOp, Expr, FloatStatus, MachineInstruction, Ordering, RegRef};
 
 /// A generic authentication code, made with a key only the machine the
@@ -22,11 +23,14 @@ fn lanes_name(load: bool, lanes: u8, bits: u8) -> String {
     format!("vlk_{access}_lanes_{lanes}x{bits}")
 }
 
-/// The definition of the function a masked load or store calls.
-pub(super) fn lanes_definition(instruction: &MachineInstruction) -> Option<(String, String)> {
+/// The name and the definition of the function that an instruction is printed as a call of.
+pub(super) fn called_definition(instruction: &MachineInstruction) -> Option<(String, String)> {
     let (load, lanes, bits) = match *instruction {
         MachineInstruction::LoadLanes { lanes, bits } => (true, lanes, bits),
         MachineInstruction::StoreLanes { lanes, bits } => (false, lanes, bits),
+        MachineInstruction::X86System(System::Estimate(estimate)) => {
+            return Some(super::x86_system::estimate_definition(estimate));
+        }
         _ => return None,
     };
     let name = lanes_name(load, lanes, bits);
@@ -605,6 +609,9 @@ pub(super) fn render(
                 output(0),
                 output(1)
             )
+        }
+        MachineInstruction::X86System(system) => {
+            return super::x86_system::render(system, inputs, outputs, ctx, &mut reserved);
         }
         MachineInstruction::ReadFlags => {
             return assign(

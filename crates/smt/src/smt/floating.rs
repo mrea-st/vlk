@@ -358,6 +358,27 @@ fn extended_operation(t: &Terms, op: ExtendedOp, args: &[Term]) -> Option<Term> 
         ExtendedOp::Significand(_) | ExtendedOp::Top(_) | ExtendedOp::RemainderStatus { .. } => {
             None
         }
+        ExtendedOp::Class => {
+            let significand = parts.bind("a", args[0]);
+            let field = parts.bind("field", t.extract(args[1], 14, 0));
+            let kind = |bits: u64| t.number(bits.into(), 16);
+            let unnormal = t.equal(t.extract(significand, 63, 63), t.zeros(1));
+            let whole = t.equal(t.extract(significand, 62, 0), t.zeros(63));
+            let special = t.choose(whole, kind(0x500), kind(0x100));
+            let number = t.choose(t.equal(field, t.ones(15)), special, kind(0x400));
+            let small = t.choose(
+                t.equal(significand, t.zeros(64)),
+                kind(0x4000),
+                kind(0x4400),
+            );
+            let class = t.choose(
+                t.equal(field, t.zeros(15)),
+                small,
+                t.choose(unnormal, kind(0), number),
+            );
+            let sign = t.choose(t.set(args[1], 15), kind(0x200), kind(0));
+            Some(parts.word(t.apply("bvor", &[class, sign])))
+        }
         ExtendedOp::IntegerSignificand | ExtendedOp::IntegerTop => {
             let x = parts.bind("x", args[0]);
             let sign = parts.bind("sign", t.extract(x, 63, 63));

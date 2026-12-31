@@ -5,7 +5,7 @@ use super::super::{Cond, Expr, Lifter, Mnemonic, Operation, Precision, memory_ad
 use super::floats::{Floats, fraction_rounded, rounding};
 use super::form::{Form, lane, packed};
 use crate::lift::constant_data::constant;
-use vlk_ir::ir::{ChosenSign, SignificandInterval};
+use vlk_ir::ir::{ChosenSign, Rounding, SignificandInterval};
 
 /// The operands an instruction computes with, but for the table of a fix-up.
 fn operands(mnemonic: Mnemonic) -> Option<&'static [u32]> {
@@ -81,10 +81,14 @@ pub(super) fn lift(form: &Form, lifter: &mut Lifter) -> Option<()> {
     let immediate = form.ins.immediate8();
     let operation = operation(mnemonic, precision, immediate);
     let fixes_up = matches!(operation, Some(Operation::FloatFixup(_)));
+    let rounding = match operation {
+        Some(_) => Rounding::NearestEven,
+        None => rounding(lifter, immediate),
+    };
     let computed = |lanes| {
-        floats.through(rounding(immediate), lanes, |mut args| match operation {
+        floats.through(rounding, lanes, |mut args| match operation {
             Some(operation) => Expr::apply(operation, args),
-            None => reduced(precision, immediate, args.remove(0)),
+            None => reduced(precision, rounding, immediate, args.remove(0)),
         })
     };
     if floats.scalar {
@@ -118,14 +122,14 @@ pub(super) fn lift(form: &Form, lifter: &mut Lifter) -> Option<()> {
 
 /// What rounding to as many bits after the point as the immediate says takes from a float;
 /// zero for an infinity.
-fn reduced(precision: Precision, immediate: u8, value: Expr) -> Expr {
+fn reduced(precision: Precision, rounding: Rounding, immediate: u8, value: Expr) -> Expr {
     let infinity = match precision {
         Precision::Double => f64::INFINITY.to_bits(),
         Precision::Single => f32::INFINITY.to_bits().into(),
     };
     let magnitude = Expr::apply(Operation::FloatAbs(precision), vec![value.clone()]);
-    let subtract = Operation::FloatSub(precision).rounded(rounding(immediate));
-    let kept = fraction_rounded(precision, immediate, value.clone());
+    let subtract = Operation::FloatSub(precision).rounded(rounding);
+    let kept = fraction_rounded(precision, rounding, immediate, value.clone());
     Expr::select(
         Cond::Eq,
         64,

@@ -2,7 +2,9 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use vlk_arch::arch::RegisterIndex;
 
 use vlk_ir::ir::memory::{NARROW_FRAME, split_offset};
-use vlk_ir::ir::{BinOp, Cond, Expr, FunctionIr, Operation, Origin, Select, Stmt, StmtKind};
+use vlk_ir::ir::{
+    BinOp, Cond, Expr, FunctionIr, MachineInstruction, Operation, Origin, Select, Stmt, StmtKind,
+};
 
 mod words;
 
@@ -347,6 +349,9 @@ fn simplify_stmt(stmt: &mut Stmt, constants: &mut FxHashMap<RegisterIndex, Expr>
             for output in outputs {
                 constants.remove(&output.index);
             }
+            if let Some(access) = whole_access(&stmt.kind) {
+                stmt.kind = access;
+            }
         }
         StmtKind::Call(_) | StmtKind::Unsupported { .. } => constants.clear(),
         StmtKind::Br { .. }
@@ -357,6 +362,49 @@ fn simplify_stmt(stmt: &mut Stmt, constants: &mut FxHashMap<RegisterIndex, Expr>
         | StmtKind::Trap(_)
         | StmtKind::ExceptionReturn => {}
     }
+}
+
+/// The plain access that one of a single slot is where its mask selects every lane.
+fn whole_access(access: &StmtKind) -> Option<StmtKind> {
+    let StmtKind::Machine {
+        instruction,
+        inputs,
+        outputs,
+        ..
+    } = access
+    else {
+        return None;
+    };
+    let (MachineInstruction::LoadLanes { lanes, bits }
+    | MachineInstruction::StoreLanes { lanes, bits }) = *instruction
+    else {
+        return None;
+    };
+    let Expr::Const(selected, _) = inputs.get(1)? else {
+        return None;
+    };
+    let every = vlk_ir::ir::semantics::mask(lanes.into());
+    let width = lanes.checked_mul(bits / 8).filter(|width| *width <= 8)?;
+    if selected & every != every || !width.is_power_of_two() {
+        return None;
+    }
+    let addr = inputs[0].clone();
+    let whole = match outputs[..] {
+        [slot] => {
+            let addr = Box::new(addr);
+            let signed = false;
+            Stmt::assign(
+                slot,
+                Expr::Load {
+                    addr,
+                    width,
+                    signed,
+                },
+            )
+        }
+        _ => Stmt::store(addr, inputs.get(2)?.clone(), width),
+    };
+    Some(whole.kind)
 }
 
 /// Drops from `expr`, of which only the bits `kept` are read, a mask that

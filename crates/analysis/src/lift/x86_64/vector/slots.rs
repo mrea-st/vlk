@@ -31,15 +31,18 @@ enum Slot {
     },
     /// Each lane rotated right by the count in the same lane of the second source.
     RotateRight,
+    /// The first source's lanes, negated where the second's are negative and zero where these are.
+    Sign,
     /// The magnitude of the second source's lanes.
     Magnitude,
-    PopCount,
+    /// The bits of each lane of the second source counted.
+    Count(LaneOp),
 }
 
 /// The operation, and the width of the lanes an opmask selects.
 fn operation(mnemonic: Mnemonic) -> Option<(Slot, u32)> {
     use Mnemonic::*;
-    use Slot::{AndNot, Lanes, LongMultiply, Magnitude, MixedProducts, PopCount, Whole};
+    use Slot::{AndNot, Count, Lanes, LongMultiply, Magnitude, MixedProducts, Sign, Whole};
     Some(match mnemonic {
         Pand | Vpand | Vpandd | Andps | Vandps => (Whole(BinOp::And), 32),
         Vpandq | Andpd | Vandpd => (Whole(BinOp::And), 64),
@@ -119,10 +122,15 @@ fn operation(mnemonic: Mnemonic) -> Option<(Slot, u32)> {
         Vprolvq => (Lanes(LaneOp::RotateLeft), 64),
         Vprorvd => (Slot::RotateRight, 32),
         Vprorvq => (Slot::RotateRight, 64),
-        Vpopcntb => (PopCount, 8),
-        Vpopcntw => (PopCount, 16),
-        Vpopcntd => (PopCount, 32),
-        Vpopcntq => (PopCount, 64),
+        Psignb | Vpsignb => (Sign, 8),
+        Psignw | Vpsignw => (Sign, 16),
+        Psignd | Vpsignd => (Sign, 32),
+        Vpopcntb => (Count(LaneOp::PopCount), 8),
+        Vpopcntw => (Count(LaneOp::PopCount), 16),
+        Vpopcntd => (Count(LaneOp::PopCount), 32),
+        Vpopcntq => (Count(LaneOp::PopCount), 64),
+        Vplzcntd => (Count(LaneOp::CountLeadingZeros), 32),
+        Vplzcntq => (Count(LaneOp::CountLeadingZeros), 64),
         _ => return None,
     })
 }
@@ -193,13 +201,115 @@ impl Slot {
                 let left = lanewise(LaneOp::Sub, bits, Expr::number(0), y);
                 lanewise(LaneOp::RotateLeft, bits, x, left)
             }
+            Slot::Sign => {
+                let zero = lanewise(LaneOp::Equal, bits, y.clone(), Expr::number(0));
+                let last = u64::from(bits) - 1;
+                let negative = lane_shift(LaneOp::ShiftRightSigned, bits, y, last);
+                let flipped = Expr::bin(BinOp::Xor, x, negative.clone());
+                let negated = lanewise(LaneOp::Sub, bits, flipped, negative);
+                Expr::bin(BinOp::And, negated, complement(zero))
+            }
             Slot::Magnitude => {
                 let negated = lanewise(LaneOp::Sub, bits, Expr::number(0), y.clone());
                 lanewise(LaneOp::MaxSigned, bits, y, negated)
             }
-            Slot::PopCount => lanewise(LaneOp::PopCount, bits, y, Expr::number(0)),
+            Slot::Count(op) => lanewise(op, bits, y, Expr::number(0)),
         }
     }
+}
+
+/// The low or the high half of the product, of 104 bits, of the low 52 bits of two slots.
+fn product_of_52(a: Expr, b: Expr, high: bool) -> Expr {
+    let (a, b) = (low_bits(a, 52), low_bits(b, 52));
+    let low = Expr::bin(BinOp::Mul, a.clone(), b.clone());
+    if !high {
+        return low_bits(low, 52);
+    }
+    let above = lanewise(LaneOp::MulHighUnsigned, 64, a, b);
+    Expr::bin(
+        BinOp::Or,
+        Expr::bin(BinOp::Shl, above, Expr::number(12)),
+        Expr::bin(BinOp::Shr, low, Expr::number(52)),
+    )
+}
+
+/// The width of the lanes that are shifted through those of another source, whether to the
+/// left, and whether each lane has a count of its own.
+fn double_shift(mnemonic: Mnemonic) -> Option<(u32, bool, bool)> {
+    use Mnemonic::*;
+    Some(match mnemonic {
+        Vpshldw => (16, true, false),
+        Vpshldd => (32, true, false),
+        Vpshldq => (64, true, false),
+        Vpshrdw => (16, false, false),
+        Vpshrdd => (32, false, false),
+        Vpshrdq => (64, false, false),
+        Vpshldvw => (16, true, true),
+        Vpshldvd => (32, true, true),
+        Vpshldvq => (64, true, true),
+        Vpshrdvw => (16, false, true),
+        Vpshrdvd => (32, false, true),
+        Vpshrdvq => (64, false, true),
+        _ => return None,
+    })
+}
+
+/// The lanes of one source shifted, the bits that become free taken from the other end of
+/// those of another. The count wraps at the width of the lanes.
+fn shift_doubled(
+    form: &Form,
+    lifter: &mut Lifter,
+    bits: u32,
+    left: bool,
+    variable: bool,
+) -> Option<()> {
+    let (toward, back) = if left {
+        (LaneOp::ShiftLeft, LaneOp::ShiftRight)
+    } else {
+        (LaneOp::ShiftRight, LaneOp::ShiftLeft)
+    };
+    let width = bits as u8;
+    let (first, second) = form.lane_sources(lifter, bits)?;
+    let either = |a, b| Expr::bin(BinOp::Or, a, b);
+    let values = if variable {
+        let every = |value: u32| Expr::number(replicated(value.into(), width));
+        // The operation shifts left, or right by a negative count.
+        let shifted = |value, count| lanewise(LaneOp::ShiftVariableUnsigned, width, value, count);
+        let less = |a, b| lanewise(LaneOp::Sub, width, a, b);
+        form.old()?
+            .into_iter()
+            .zip(first.into_iter().zip(second))
+            .map(|(value, (other, count))| {
+                let count = Expr::bin(BinOp::And, count, every(bits - 1));
+                let (toward, back) = if left {
+                    (count.clone(), less(count, every(bits)))
+                } else {
+                    (
+                        less(Expr::number(0), count.clone()),
+                        less(every(bits), count),
+                    )
+                };
+                either(shifted(value, toward), shifted(other, back))
+            })
+            .collect()
+    } else {
+        let count = u64::from(form.ins.immediate8()) & u64::from(bits - 1);
+        if count == 0 {
+            first
+        } else {
+            first
+                .into_iter()
+                .zip(second)
+                .map(|(value, other)| {
+                    either(
+                        lane_shift(toward, width, value, count),
+                        lane_shift(back, width, other, u64::from(bits) - count),
+                    )
+                })
+                .collect()
+        }
+    };
+    form.write(lifter, values, bits)
 }
 
 fn shift(mnemonic: Mnemonic) -> Option<(LaneOp, u32)> {
@@ -256,9 +366,23 @@ pub(super) fn lift(form: &Form, lifter: &mut Lifter) -> Option<()> {
             .collect();
         return form.write(lifter, turned, bits);
     }
+    if let Some((bits, left, variable)) = double_shift(mnemonic) {
+        return shift_doubled(form, lifter, bits, left, variable);
+    }
+    if matches!(mnemonic, Mnemonic::Vpmadd52luq | Mnemonic::Vpmadd52huq) {
+        let sums = form.old()?;
+        let (a, b) = form.lane_sources(lifter, 64)?;
+        let high = mnemonic == Mnemonic::Vpmadd52huq;
+        let values = sums
+            .into_iter()
+            .zip(a.into_iter().zip(b))
+            .map(|(sum, (a, b))| Expr::bin(BinOp::Add, sum, product_of_52(a, b, high)))
+            .collect();
+        return form.write(lifter, values, 64);
+    }
     let (op, bits) = operation(mnemonic)?;
     let (a, b) = match op {
-        Slot::Magnitude | Slot::PopCount => {
+        Slot::Magnitude | Slot::Count(_) => {
             let source = form.read_each(lifter, 1, bits)?;
             (source.clone(), source)
         }

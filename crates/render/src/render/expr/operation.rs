@@ -388,6 +388,7 @@ pub(super) fn operation(op: Operation, args: &[Expr], ctx: &Ctx<'_>) -> Printed 
         | Operation::Aes { .. }
         | Operation::Sha1 { .. }
         | Operation::Sha256 { .. }
+        | Operation::CompareStrings(_)
         | Operation::QuadAdd { .. }
         | Operation::Pack { .. }
         | Operation::MultiplyAddPairs
@@ -396,6 +397,8 @@ pub(super) fn operation(op: Operation, args: &[Expr], ctx: &Ctx<'_>) -> Printed 
         | Operation::Crc32 { .. }
         | Operation::GatherBits
         | Operation::ScatterBits
+        | Operation::FromDecimal
+        | Operation::ToDecimal
         | Operation::Permute { .. }
         | Operation::Lookup { .. }
         | Operation::Gf2Affine(_)

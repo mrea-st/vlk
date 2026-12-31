@@ -121,6 +121,20 @@ pub(in crate::ir::semantics) fn arithmetic(op: ExtendedArithmetic, args: &[u64])
         ExtendedArithmetic::Round(rounding) => return integral(values[0], rounding),
         ExtendedArithmetic::Scale => scaled(a, values[1]),
         ExtendedArithmetic::PartialRemainder { nearest } => partial_remainder(a, b, nearest).0,
+        ExtendedArithmetic::Exponent => match value(values[0]) {
+            Value::Finite { power, .. } => return from_integer(i64::from(power + 63) as u64),
+            of => Exact::Infinity {
+                negative: matches!(of, Value::Zero),
+            },
+        },
+        ExtendedArithmetic::Fraction => match value(values[0]) {
+            Value::Finite { significand, .. } => {
+                return (significand, signed(negative(values[0]), 0x3fff));
+            }
+            _ => return values[0],
+        },
+        // The caller asks `Operation::is_approximate` first.
+        ExtendedArithmetic::Approximate(_) => Exact::Invalid,
     };
     result
         .rounded(&LAYOUT, Rounding::NearestEven)
@@ -203,6 +217,19 @@ fn partial_remainder(a: Exact, b: Exact, nearest: bool) -> (Exact, u64) {
 
 pub(in crate::ir::semantics) fn remainder_status(a: Extended, b: Extended, nearest: bool) -> u64 {
     partial_remainder(exact(a), exact(b), nearest).1
+}
+
+/// The condition bits `fxam` gives.
+pub(in crate::ir::semantics) fn class(source: Extended) -> u64 {
+    let kind = match value(source) {
+        Value::Unsupported => 0,
+        Value::NaN => 0x100,
+        Value::Finite { .. } if source.1 & SPECIAL != 0 => 0x400,
+        Value::Infinity => 0x500,
+        Value::Zero => 0x4000,
+        Value::Finite { .. } => 0x4400,
+    };
+    kind | u64::from(negative(source)) << 9
 }
 
 /// The signed 64-bit integer of `bits`, which the format holds exactly.

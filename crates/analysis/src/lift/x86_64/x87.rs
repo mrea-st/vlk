@@ -19,7 +19,11 @@ use rustc_hash::FxHashSet;
 use vlk_arch::arch::RegisterIndex;
 use vlk_arch::arch::x86::{X87_RESULT, X87_STATUS, st};
 use vlk_ir::ir::temporaries::X86_HELD;
-use vlk_ir::ir::{BinOp, CallOutput, ExtendedArithmetic, ExtendedOp, Operation, RegRef, Rounding};
+use vlk_ir::ir::x86::{Plain, System};
+use vlk_ir::ir::{
+    Approximated, BinOp, CallOutput, Cond, ExtendedArithmetic, ExtendedOp, Operation, RegRef,
+    Rounding,
+};
 use vlk_loader::loader::X87Precision;
 use vlk_types::types::Precision;
 
@@ -39,13 +43,13 @@ pub(super) struct Stack {
     remainders: Remainders,
 }
 
-/// Where the status word tells of a remainder.
+/// Where C1 of the status word tells of a remainder or of the sign of a value examined.
 #[derive(Default)]
 struct Remainders {
-    /// Whether the function computes any.
+    /// Whether the function computes or examines any.
     any: bool,
-    /// The instructions with nothing but a wait between them and the remainder on the
-    /// only way there: C1, which most x87 instructions clear, is still of its quotient.
+    /// The instructions with nothing but a wait between them and that one on the only way
+    /// there: C1, which most x87 instructions clear, is still its.
     after: FxHashSet<u64>,
 }
 
@@ -58,7 +62,7 @@ impl Remainders {
         let computes = |decoded: &Decoded<Instruction>| {
             matches!(
                 decoded.instruction.mnemonic(),
-                Mnemonic::Fprem | Mnemonic::Fprem1
+                Mnemonic::Fprem | Mnemonic::Fprem1 | Mnemonic::Fxam
             )
         };
         if !decoded.iter().any(computes) {
@@ -178,32 +182,10 @@ pub(super) fn is_x87(instruction: &Instruction) -> bool {
 }
 
 impl Lifter<'_> {
-    /// The slot of the multimedia register `register` where `instruction` works on it.
-    /// None where a value on the stack leaves open which register is its top.
-    pub(super) fn multimedia(
-        &self,
-        instruction: &Instruction,
-        register: Register,
-    ) -> Option<RegisterIndex> {
-        self.x87
-            .depths
-            .at_first(instruction.ip())
-            .then(|| st(register.number() as u16, false))
-    }
-
-    /// Writes the multimedia register `instruction` has as its destination, and with it
-    /// ones to the sign and exponent of the x87 register.
-    pub(super) fn write_multimedia(
-        &mut self,
-        instruction: &Instruction,
-        value: Expr,
-    ) -> Option<()> {
-        let register = instruction.op0_register();
-        let slot = self.multimedia(instruction, register)?;
-        self.assign(slot, 64, value);
-        let top = st(register.number() as u16, true);
-        self.assign(top, 64, Expr::number(0xffff));
-        Some(())
+    /// Whether the registers of the stack stand where `instruction` works on them as
+    /// multimedia registers; a value on the stack leaves open which is its top.
+    pub(super) fn multimedia_in_place(&self, instruction: &Instruction) -> bool {
+        self.x87.depths.at_first(instruction.ip())
     }
 }
 
@@ -299,10 +281,9 @@ pub(super) fn lift_x87(lifter: &mut Lifter, instruction: &Instruction) -> Option
                 Operation::Extended(ExtendedOp::RemainderStatus { nearest }),
                 vec![a, a_top, b, b_top],
             );
-            lifter.out.preserve(Write::Register(X87_STATUS, None));
-            let out = &mut lifter.out.stmts;
-            assign(out, X87_STATUS, status);
-            replace_top(out, ExtendedArithmetic::PartialRemainder { nearest });
+            set_status(lifter, status);
+            let op = ExtendedArithmetic::PartialRemainder { nearest };
+            replace_top(&mut lifter.out.stmts, op);
             Some(())
         }
         mnemonic if operation(mnemonic).is_some() => calculated(lifter, instruction, live),
@@ -328,6 +309,69 @@ pub(super) fn lift_x87(lifter: &mut Lifter, instruction: &Instruction) -> Option
             })
         }
         Mnemonic::Fnstsw => stored_status(lifter, instruction),
+        // Of an empty register it tells that, and which are empty is not known everywhere.
+        Mnemonic::Fxam => match lifter.x87.depths.before(instruction.ip()) {
+            Some(1..) => {
+                let value = Vec::from(<[Expr; 2]>::from(slot(0)));
+                let class = Expr::apply(Operation::Extended(ExtendedOp::Class), value);
+                set_status(lifter, class);
+                Some(())
+            }
+            _ => None,
+        },
+        Mnemonic::Fninit => {
+            plain(lifter, Plain::ResetFloats);
+            set_status(lifter, Expr::number(0));
+            for position in 0..8 {
+                set(&mut lifter.out.stmts, position, (empty(), empty()));
+            }
+            Some(())
+        }
+        Mnemonic::Fnclex => {
+            plain(lifter, Plain::ClearFloatExceptions);
+            Some(())
+        }
+        Mnemonic::Ffree => position(instruction.op0_register()).map(|freed| {
+            set(&mut lifter.out.stmts, freed, (empty(), empty()));
+        }),
+        // These two move the top without a value: every register takes another place.
+        Mnemonic::Fincstp => {
+            let out = &mut lifter.out.stmts;
+            hold(out, &[0]);
+            for position in 0..7 {
+                set(out, position, slot(position + 1));
+            }
+            set(out, 7, held(0));
+            Some(())
+        }
+        Mnemonic::Fdecstp => {
+            let out = &mut lifter.out.stmts;
+            hold(out, &[7]);
+            for position in (1..8).rev() {
+                set(out, position, slot(position - 1));
+            }
+            set(out, 0, held(0));
+            Some(())
+        }
+        Mnemonic::Fxtract => {
+            let out = &mut lifter.out.stmts;
+            let of = |op| parts(op, slot(0));
+            let (exponent, fraction) = (
+                of(ExtendedArithmetic::Exponent),
+                of(ExtendedArithmetic::Fraction),
+            );
+            set_held(out, 0, exponent);
+            set_held(out, 1, fraction);
+            set(out, 0, held(0));
+            push(out, live, held(1));
+            Some(())
+        }
+        Mnemonic::Fbld => loaded_decimal(lifter, instruction)
+            .map(|value| push(&mut lifter.out.stmts, live, value)),
+        Mnemonic::Fbstp => {
+            stored_decimal(lifter, instruction).map(|()| pop(&mut lifter.out.stmts, live))
+        }
+        mnemonic if approximated(mnemonic).is_some() => approximate(lifter, instruction, live),
         Mnemonic::Fnop | Mnemonic::Wait => Some(()),
         _ => None,
     };
@@ -347,6 +391,198 @@ fn replace_top(out: &mut Vec<Stmt>, op: ExtendedArithmetic) {
     assign(out, low, of(ExtendedOp::Significand(op)));
     assign(out, high, of(ExtendedOp::Top(op)));
     set(out, 0, held(0));
+}
+
+/// Both halves of what `op` makes of `value`.
+fn parts(op: ExtendedArithmetic, value: Extended) -> Extended {
+    let args = Vec::from(<[Expr; 2]>::from(value));
+    let of = |half| Expr::apply(Operation::Extended(half), args.clone());
+    (of(ExtendedOp::Significand(op)), of(ExtendedOp::Top(op)))
+}
+
+/// The functions an instruction approximates: of the top, or of the next register and the
+/// top.
+fn approximated(mnemonic: Mnemonic) -> Option<&'static [Approximated]> {
+    use Approximated::*;
+    Some(match mnemonic {
+        Mnemonic::Fsin => &[Sine],
+        Mnemonic::Fcos => &[Cosine],
+        Mnemonic::Fsincos => &[Sine, Cosine],
+        Mnemonic::Fptan => &[Tangent],
+        Mnemonic::Fpatan => &[ArcTangent],
+        Mnemonic::Fyl2x => &[TimesLogarithm],
+        Mnemonic::Fyl2xp1 => &[TimesLogarithmOfNext],
+        Mnemonic::F2xm1 => &[PowerLessOne],
+        _ => return None,
+    })
+}
+
+fn approximate(lifter: &mut Lifter, instruction: &Instruction, live: u16) -> Option<()> {
+    if lifter.x87.rounding(instruction)? != Rounding::NearestEven {
+        return None;
+    }
+    let functions = approximated(instruction.mnemonic())?;
+    let op = ExtendedArithmetic::Approximate(functions[0]);
+    if op.values() == 2 {
+        let args: Vec<Expr> = [slot(1), slot(0)]
+            .into_iter()
+            .flat_map(<[Expr; 2]>::from)
+            .collect();
+        let of = |half| Expr::apply(Operation::Extended(half), args.clone());
+        let result = (of(ExtendedOp::Significand(op)), of(ExtendedOp::Top(op)));
+        let out = &mut lifter.out.stmts;
+        set_held(out, 0, result);
+        set(out, 1, held(0));
+        pop(out, live);
+        return Some(());
+    }
+    if functions[0] == Approximated::PowerLessOne {
+        replace_top(&mut lifter.out.stmts, op);
+        return Some(());
+    }
+    // C2 says that the value is too large, and stays, with nothing pushed.
+    let size = Expr::bin(BinOp::And, slot(0).1, Expr::number(0x7fff));
+    let compared = |op, a: Extended, b: Extended| {
+        Expr::apply(Operation::Extended(op), vec![a.0, a.1, b.0, b.1])
+    };
+    let limit = constant(1 << 63, 0x403e);
+    let infinity = constant(1 << 63, 0x7fff);
+    let finite = compared(ExtendedOp::Less, (slot(0).0, size.clone()), infinity);
+    let large = compared(ExtendedOp::LessEqual, limit, (slot(0).0, size));
+    let too_large = lifter.out.hold(Expr::bin(BinOp::And, large, finite));
+    let choose = |large: Expr, else_: Expr| {
+        Expr::select(
+            Cond::Ne,
+            64,
+            too_large.clone(),
+            Expr::number(0),
+            large,
+            else_,
+        )
+    };
+    set_status(lifter, choose(Expr::number(0x400), Expr::number(0)));
+    // `fptan` pushes a one, or the NaN that it gives for what has no tangent.
+    let pushed = match instruction.mnemonic() {
+        Mnemonic::Fsincos => Some(parts(
+            ExtendedArithmetic::Approximate(Approximated::Cosine),
+            slot(0),
+        )),
+        Mnemonic::Fptan => Some(tangent_one(slot(0))),
+        _ => None,
+    };
+    let out = &mut lifter.out.stmts;
+    let Some(pushed) = pushed else {
+        replace_top(out, op);
+        return Some(());
+    };
+    set_held(out, 0, parts(op, slot(0)));
+    set_held(out, 1, pushed);
+    // Where a value below is held, it is the next one when nothing is pushed.
+    let either =
+        |stays: Extended, moves: Extended| (choose(stays.0, moves.0), choose(stays.1, moves.1));
+    for position in (2..=live.min(7)).rev() {
+        let moved = slot(position - 1);
+        let value = if position < live {
+            either(slot(position), moved)
+        } else {
+            moved
+        };
+        set(out, position, value);
+    }
+    let below = if live > 1 {
+        either(slot(1), held(0))
+    } else {
+        held(0)
+    };
+    set(out, 1, below);
+    set(out, 0, held(1));
+    Some(())
+}
+
+/// What `fptan` leaves on the top: one, but the value itself where it stays, and the NaN
+/// it gives instead of a tangent.
+fn tangent_one(value: Extended) -> Extended {
+    let tangent = parts(
+        ExtendedArithmetic::Approximate(Approximated::Tangent),
+        value.clone(),
+    );
+    let (significand, top) = value;
+    let size = Expr::bin(BinOp::And, top, Expr::number(0x7fff));
+    let limit = constant(1 << 63, 0x403e);
+    let small = Expr::apply(
+        Operation::Extended(ExtendedOp::Less),
+        vec![significand, size, limit.0, limit.1],
+    );
+    let small = |one: u64, other: Expr| {
+        let zero = Expr::number(0);
+        Expr::select(Cond::Ne, 64, small.clone(), zero, Expr::number(one), other)
+    };
+    (small(1 << 63, tangent.0), small(0x3fff, tangent.1))
+}
+
+/// The number of 18 decimal digits, each in four bits, and the sign above them.
+fn loaded_decimal(lifter: &mut Lifter, instruction: &Instruction) -> Option<Extended> {
+    let out = &mut lifter.out.stmts;
+    set_held(out, 0, memory(memory_address(instruction)?));
+    let (digits, top) = held(0);
+    let number = |digits| Expr::apply(Operation::FromDecimal, vec![digits]);
+    let first = Expr::bin(BinOp::And, top.clone(), Expr::number(0xff));
+    let first = Expr::bin(BinOp::Mul, number(first), Expr::number(DIGITS_BELOW));
+    let value = Expr::bin(BinOp::Add, first, number(digits));
+    assign(out, held_registers(0).0, value);
+    let of = |op| Expr::apply(Operation::Extended(op), vec![held(0).0]);
+    let sign = Expr::bin(BinOp::And, top, Expr::number(0x8000));
+    Some((
+        of(ExtendedOp::IntegerSignificand),
+        Expr::bin(BinOp::Or, of(ExtendedOp::IntegerTop), sign),
+    ))
+}
+
+/// What the first two of the 18 digits count.
+const DIGITS_BELOW: u64 = 10u64.pow(16);
+
+fn stored_decimal(lifter: &mut Lifter, instruction: &Instruction) -> Option<()> {
+    let rounding = lifter.x87.rounding(instruction)?;
+    let address = memory_address(instruction)?;
+    let (significand, top) = slot(0);
+    let sign = Expr::bin(BinOp::And, top.clone(), Expr::number(0x8000));
+    let integer = ExtendedOp::ToInteger { bits: 64, rounding };
+    let integer = Expr::apply(Operation::Extended(integer), vec![significand, top]);
+    let integer = lifter.out.hold(integer);
+    let zero = Expr::number(0);
+    let negated = Expr::bin(BinOp::Sub, zero.clone(), integer.clone());
+    let size = Expr::select(Cond::Lt, 64, integer.clone(), zero, negated, integer);
+    let size = lifter.out.hold(size);
+    let digits = |value| Expr::apply(Operation::ToDecimal, vec![value]);
+    // More digits, and what is no number, give a pattern of its own.
+    let fitting = |then, or: u64| {
+        let limit = Expr::number(100 * DIGITS_BELOW);
+        Expr::select(Cond::Cc, 64, size.clone(), limit, then, Expr::number(or))
+    };
+    let first = Expr::bin(BinOp::DivU, size.clone(), Expr::number(DIGITS_BELOW));
+    let first = Expr::bin(BinOp::Or, digits(first), sign);
+    let (low, high) = (
+        fitting(digits(size.clone()), 0xc000 << 48),
+        fitting(first, 0xffff),
+    );
+    let next = Expr::bin(BinOp::Add, address.clone(), Expr::number(8));
+    lifter.out.store(address, low, 8);
+    lifter.out.store(next, high, 2);
+    Some(())
+}
+
+fn set_status(lifter: &mut Lifter, status: Expr) {
+    lifter.out.preserve(Write::Register(X87_STATUS, None));
+    assign(&mut lifter.out.stmts, X87_STATUS, status);
+}
+
+fn plain(lifter: &mut Lifter, instruction: Plain) {
+    lifter.out.preserve(Write::Memory);
+    lifter.out.stmts.push(Stmt::machine(
+        vlk_ir::ir::MachineInstruction::X86System(System::Plain(instruction)),
+        Vec::new(),
+        Vec::new(),
+    ));
 }
 
 /// When `fcmov` moves the other register to the top.
@@ -509,7 +745,10 @@ fn calculated(lifter: &mut Lifter, instruction: &Instruction, live: u16) -> Opti
                 ExtendedArithmetic::Sqrt => Operation::FloatSqrt(Precision::Double),
                 ExtendedArithmetic::Round(_)
                 | ExtendedArithmetic::Scale
-                | ExtendedArithmetic::PartialRemainder { .. } => {
+                | ExtendedArithmetic::PartialRemainder { .. }
+                | ExtendedArithmetic::Exponent
+                | ExtendedArithmetic::Fraction
+                | ExtendedArithmetic::Approximate(_) => {
                     unreachable!("no instruction the precision is told of")
                 }
             };
@@ -587,8 +826,7 @@ fn compared(lifter: &mut Lifter, instruction: &Instruction, live: u16) -> Option
         let byte = Expr::bin(BinOp::Shr, relation, Expr::number(8));
         lifter.set_flags(super::Flags::stored(byte, Some(Expr::number(0))));
     } else {
-        lifter.out.preserve(Write::Register(X87_STATUS, None));
-        assign(&mut lifter.out.stmts, X87_STATUS, relation);
+        set_status(lifter, relation);
     }
     for popped in 0..u16::from(pops) {
         pop(&mut lifter.out.stmts, live.saturating_sub(popped));
@@ -682,6 +920,12 @@ fn held_registers(index: RegisterIndex) -> (RegisterIndex, RegisterIndex) {
 fn held(index: RegisterIndex) -> Extended {
     let (significand, top) = held_registers(index);
     (Expr::reg(significand, 64), Expr::reg(top, 64))
+}
+
+fn set_held(out: &mut Vec<Stmt>, index: RegisterIndex, (significand, top): Extended) {
+    let (low, high) = held_registers(index);
+    assign(out, low, significand);
+    assign(out, high, top);
 }
 
 fn assign(out: &mut Vec<Stmt>, index: RegisterIndex, value: Expr) {

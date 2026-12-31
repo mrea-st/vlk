@@ -1,17 +1,19 @@
 use super::{
-    BinOp, Block, Cond, Expr, Flags, Instruction, Lifter, Mnemonic, OpKind, RAX, RegRef, Stmt,
-    StmtKind, Write, load_at,
+    BinOp, Block, Cond, Expr, Flags, Instruction, Lifter, MachineInstruction, Mnemonic, OpKind,
+    RAX, RDX, RegRef, Stmt, StmtKind, Write, load_at,
 };
 
+use super::machine::OUTPUT;
 use vlk_arch::arch::RegisterIndex;
 use vlk_ir::ir::temporaries::{STRING_FLAGS, STRING_OVERFLOW, STRING_UNKNOWN};
+use vlk_ir::ir::x86::System;
 
 pub(super) fn string_size(ins: &Instruction) -> Option<u8> {
     use Mnemonic::*;
     let size = match ins.mnemonic() {
-        Movsb | Stosb | Lodsb | Cmpsb | Scasb => 1,
-        Movsw | Stosw | Lodsw | Cmpsw | Scasw => 2,
-        Movsd | Stosd | Lodsd | Cmpsd | Scasd => 4,
+        Movsb | Stosb | Lodsb | Cmpsb | Scasb | Insb | Outsb => 1,
+        Movsw | Stosw | Lodsw | Cmpsw | Scasw | Insw | Outsw => 2,
+        Movsd | Stosd | Lodsd | Cmpsd | Scasd | Insd | Outsd => 4,
         Movsq | Stosq | Lodsq | Cmpsq | Scasq => 8,
         _ => return None,
     };
@@ -135,6 +137,26 @@ pub(super) fn lift_string(lifter: &mut Lifter, ins: &Instruction) -> bool {
             lifter.assign(RAX, size * 8, load_at(source, size));
             step.extend(lifter.out.stmts.drain(before..));
             step.push(advance(rsi));
+        }
+        Insb | Insw | Insd | Outsb | Outsw | Outsd => {
+            let write = matches!(ins.mnemonic(), Outsb | Outsw | Outsd);
+            let port = Lifter::read_reg(RDX, 16);
+            let access = MachineInstruction::X86System(System::Port { width: size, write });
+            if write {
+                let inputs = vec![port, load_at(source, size)];
+                step.extend([Stmt::machine(access, inputs, Vec::new()), advance(rsi)]);
+            } else {
+                let value = RegRef {
+                    index: OUTPUT,
+                    width: 64,
+                };
+                lifter.out.preserve(Write::Register(OUTPUT, None));
+                step.extend([
+                    Stmt::machine(access, vec![port], vec![value]),
+                    Stmt::store(read(rdi), Expr::reg(OUTPUT, 64), size),
+                    advance(rdi),
+                ]);
+            }
         }
         _ => {
             let lhs = if matches!(ins.mnemonic(), Cmpsb | Cmpsw | Cmpsd | Cmpsq) {

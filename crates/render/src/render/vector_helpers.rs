@@ -8,6 +8,7 @@ mod float_bits;
 mod float_parts;
 mod rounded;
 mod sha;
+mod strings;
 
 pub(super) const VALUE_DEFINITION: &str = "struct vlk_vector { union { uint64_t u64; int64_t s64; uint32_t u32; int32_t s32; uint16_t u16; int16_t s16; uint8_t u8; int8_t s8; float f32; double f64; } low, high; };\n\n";
 
@@ -185,6 +186,7 @@ fn table_definition(op: Operation) -> Option<String> {
             .join(", ")
     };
     Some(match op {
+        Operation::CompareStrings(compared) => strings::definition(&name, compared),
         Operation::Permute { bits, tables } => {
             let count = u32::from(tables) * 64 / u32::from(bits);
             format!(
@@ -228,6 +230,12 @@ fn table_definition(op: Operation) -> Option<String> {
                 u32::from(parts) * per_part
             )
         }
+        Operation::FromDecimal => format!(
+            "static inline uint64_t {name}(uint64_t digits) {{\n    uint64_t out = 0;\n    for (unsigned place = 64; place > 0; place -= 4) out = out * 10 + (digits >> (place - 4) & 15);\n    return out;\n}}\n"
+        ),
+        Operation::ToDecimal => format!(
+            "static inline uint64_t {name}(uint64_t value) {{\n    uint64_t out = 0;\n    for (unsigned place = 0; place < 64; place += 4, value /= 10) out |= value % 10 << place;\n    return out;\n}}\n"
+        ),
         Operation::GatherBits | Operation::ScatterBits => {
             let (from, to) = if op == Operation::GatherBits {
                 ("at", "low")

@@ -1105,18 +1105,18 @@ fn render_with(
             super::machine::PACGA_DEFINITION.trim_end(),
         ));
     }
-    let masked: std::collections::BTreeMap<String, String> = ir
+    let called: std::collections::BTreeMap<String, String> = ir
         .code
         .blocks
         .iter()
         .flat_map(|block| &block.stmts)
         .filter_map(|stmt| match &stmt.kind {
-            StmtKind::Machine { instruction, .. } => super::machine::lanes_definition(instruction),
+            StmtKind::Machine { instruction, .. } => super::machine::called_definition(instruction),
             _ => None,
         })
         .collect();
     output.definitions.extend(
-        masked
+        called
             .values()
             .map(|definition| Definition::helper(definition.trim_end())),
     );

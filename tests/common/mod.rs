@@ -600,3 +600,14 @@ pub fn optimized(ir: vlk::ir::FunctionIr) -> vlk::ir::FunctionIr {
         .expect("the passes finish")
         .ir
 }
+
+/// Asserts that `parts` stand in `code` in this order, one after another.
+pub fn in_order(code: &str, parts: &[&str]) {
+    let mut rest = code;
+    for part in parts {
+        let at = rest
+            .find(part)
+            .unwrap_or_else(|| panic!("no {part:?} in its place:\n{code}"));
+        rest = &rest[at + part.len()..];
+    }
+}

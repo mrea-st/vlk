@@ -1,3 +1,4 @@
+use crate::ir::x86::System;
 use crate::ir::{BinOp, Expr, FunctionIr, MachineInstruction, Select, StmtKind};
 
 /// A digest of the operations of a function, without its registers, constants and addresses.
@@ -109,6 +110,9 @@ fn machine(instruction: MachineInstruction) -> String {
             format!("ArmFloatSystem:{write}")
         }
         MachineInstruction::ArmSpecial { register: _, write } => format!("ArmSpecial:{write}"),
+        MachineInstruction::X86System(System::State { register: _, write }) => {
+            format!("X86State:{write}")
+        }
         other => format!("{other:?}"),
     }
 }

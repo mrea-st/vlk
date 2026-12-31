@@ -4,7 +4,7 @@ use super::super::{
     BinOp, Expr, Flags, Instruction, Lifter, Mnemonic, OpKind, Operation, gpr, in_segment, operand,
 };
 use super::form::{Form, lane, low_bits, packed, store_selected};
-use crate::lift::lanes::complement;
+use crate::lift::lanes::{complement, replicated};
 use vlk_ir::ir::Cond;
 use vlk_ir::ir::semantics::mask;
 
@@ -56,6 +56,29 @@ pub(super) fn lift(form: &Form, lifter: &mut Lifter) -> Option<()> {
         Pextrw | Vpextrw => extract(form, lifter, 16),
         Pextrd | Vpextrd | Extractps | Vextractps => extract(form, lifter, 32),
         Pextrq | Vpextrq => extract(form, lifter, 64),
+        // One single of the second source in place of one of the first, and zero in those the
+        // low bits of the immediate name.
+        Insertps | Vinsertps => {
+            let immediate = ins.immediate8();
+            let index = form.first + 1;
+            let value = match ins.op_kind(index) {
+                OpKind::Memory => form.element(index, 4)?,
+                _ => lane(&form.read(index)?, usize::from(immediate >> 6), 32),
+            };
+            let first = form.read(form.first)?;
+            let lanes = (0..4)
+                .map(|to| {
+                    if immediate >> to & 1 != 0 {
+                        Expr::number(0)
+                    } else if to == usize::from(immediate >> 4 & 3) {
+                        value.clone()
+                    } else {
+                        lane(&first, to, 32)
+                    }
+                })
+                .collect();
+            form.write(lifter, packed(lanes, 32), 32)
+        }
         Vinserti128 | Vinsertf128 => {
             let mut values = form.read(1)?;
             let from = 2 * usize::from(ins.immediate8() & 1);
@@ -97,6 +120,18 @@ pub(super) fn lift(form: &Form, lifter: &mut Lifter) -> Option<()> {
             test_bits(lifter, &a, &b);
             Some(())
         }
+        // The same on the signs of the floats.
+        Vtestps | Vtestpd => {
+            let bits = if mnemonic == Vtestps { 32 } else { 64 };
+            let signs = Expr::number(replicated(1 << (bits - 1), bits));
+            let b: Vec<Expr> = form
+                .read(1)?
+                .into_iter()
+                .map(|slot| Expr::bin(BinOp::And, slot, signs.clone()))
+                .collect();
+            test_bits(lifter, &form.read(0)?, &b);
+            Some(())
+        }
         _ => None,
     }
 }
@@ -108,9 +143,9 @@ fn whole(mnemonic: Mnemonic) -> Option<u32> {
         Vmovdqu8 => 8,
         Vmovdqu16 => 16,
         Movups | Movaps | Movntps | Vmovups | Vmovaps | Vmovntps | Vmovdqu32 | Vmovdqa32 => 32,
-        Movupd | Movapd | Movntpd | Movdqu | Movdqa | Movntdq | Movntdqa | Lddqu | Vmovupd
-        | Vmovapd | Vmovntpd | Vmovdqu | Vmovdqa | Vmovntdq | Vmovntdqa | Vlddqu | Vmovdqu64
-        | Vmovdqa64 => 64,
+        Movupd | Movapd | Movntpd | Movntq | Movdqu | Movdqa | Movntdq | Movntdqa | Lddqu
+        | Vmovupd | Vmovapd | Vmovntpd | Vmovdqu | Vmovdqa | Vmovntdq | Vmovntdqa | Vlddqu
+        | Vmovdqu64 | Vmovdqa64 => 64,
         _ => return None,
     })
 }
@@ -200,7 +235,8 @@ fn insert(form: &Form, lifter: &mut Lifter, bits: u32) -> Option<()> {
         _ => operand(form.ins, index)?,
     };
     let mut values = form.read(form.first)?;
-    let place = u64::from(form.ins.immediate8()) & u64::from(128 / bits - 1);
+    let lanes = 64 * values.len() as u32 / bits;
+    let place = u64::from(form.ins.immediate8()) & u64::from(lanes - 1);
     let position = place * u64::from(bits);
     let slot = &mut values[(position / 64) as usize];
     *slot = if bits == 64 {
@@ -218,8 +254,13 @@ fn insert(form: &Form, lifter: &mut Lifter, bits: u32) -> Option<()> {
 }
 
 fn extract(form: &Form, lifter: &mut Lifter, bits: u32) -> Option<()> {
-    let place = usize::from(form.ins.immediate8()) & (128 / bits - 1) as usize;
-    let value = lane(&form.read(1)?, place, bits);
+    let source = form.read(1)?;
+    let lanes = source.len() * (64 / bits) as usize;
+    let value = lane(
+        &source,
+        usize::from(form.ins.immediate8()) & (lanes - 1),
+        bits,
+    );
     if form.ins.op0_kind() == OpKind::Memory {
         return form.store(lifter, vec![value], (bits / 8) as u8);
     }
@@ -256,14 +297,8 @@ pub(super) fn masked_bytes(lifter: &mut Lifter, ins: &Instruction) -> Option<()>
         _ => return None,
     };
     let address = in_segment(ins, Lifter::read_reg(7, bits));
-    let read = |index| {
-        let register = ins.op_register(index);
-        if register.is_mm() {
-            return Some(vec![Expr::reg(lifter.multimedia(ins, register)?, 64)]);
-        }
-        Form::new(ins)?.read(index)
-    };
-    let (values, signs) = (read(1)?, read(2)?);
+    let form = Form::new(ins)?;
+    let (values, signs) = (form.read(1)?, form.read(2)?);
     let lanes = 8 * values.len();
     store_selected(lifter, address, sign_bits(signs, 8)?, values, (lanes, 8));
     Some(())

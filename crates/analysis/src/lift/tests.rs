@@ -1268,12 +1268,15 @@ fn an_unmodeled_x87_instruction_changes_the_registers_in_use() {
         blocks(code.to_vec())
             .iter()
             .flat_map(|block| &block.stmts)
-            .find_map(|stmt| match &stmt.kind {
+            .filter_map(|stmt| match &stmt.kind {
                 StmtKind::Unsupported { writes, .. } => writes.clone(),
                 _ => None,
             })
+            .last()
             .expect("an unmodeled instruction")
     };
+    // How it rounds is not known after fldcw [rdx].
+    let written = |code: &[u8]| written(&[&[0xd9, 0x2a], code].concat());
     let slots = |positions: std::ops::Range<u16>| -> Vec<RegisterIndex> {
         std::iter::once(X87_STATUS)
             .chain(positions.flat_map(|position| [st(position, false), st(position, true)]))
@@ -1289,12 +1292,84 @@ fn an_unmodeled_x87_instruction_changes_the_registers_in_use() {
         written(&[0xd9, 0xe8, 0xd9, 0xee, 0xd9, 0xf1, 0xc3]),
         slots(0..2)
     );
-    // fbld tbyte [rdi]; ret
-    assert_eq!(written(&[0xdf, 0x27, 0xc3]), slots(0..1));
+    // fldpi; ret
+    assert_eq!(written(&[0xd9, 0xeb, 0xc3]), slots(0..1));
     // fld1; fbstp tbyte [rdi]; ret: the pop empties the register.
     assert_eq!(written(&[0xd9, 0xe8, 0xdf, 0x37, 0xc3]), slots(0..1));
     // fsin; ret: of a value the function was not called with, by the ABI.
     assert_eq!(written(&[0xd9, 0xfe, 0xc3]), slots(0..1));
+}
+
+/// What each instruction leaves on the stack, the top first, as the operations named, and
+/// what is noted of it.
+#[test]
+fn functions_the_x87_unit_approximates_are_named_as_such() {
+    let sine = "approximate_sine";
+    for (code, expected) in [
+        (&[0xd9, 0xfe][..], &[sine][..]),
+        (&[0xd9, 0xff], &["approximate_cosine"]),
+        (&[0xd9, 0xfb], &["approximate_cosine", sine]),
+        (&[0xd9, 0xf2], &["approximate_tangent"]),
+        (&[0xd9, 0xf3], &["approximate_arc_tangent"]),
+        (&[0xd9, 0xf1], &["approximate_times_logarithm"]),
+        (&[0xd9, 0xf9], &["approximate_times_logarithm_of_next"]),
+        (&[0xd9, 0xf0], &["approximate_power_less_one"]),
+    ] {
+        // fld1; fld tbyte [rdi]; the instruction; ret
+        let code = [&[0xd9, 0xe8, 0xdb, 0x2f][..], code, &[0xc3]].concat();
+        let blocks = blocks(code);
+        let stmts: Vec<&Stmt> = blocks.iter().flat_map(|block| &block.stmts).collect();
+        let unmodeled = |stmt: &&Stmt| matches!(&stmt.kind, StmtKind::Unsupported { .. });
+        assert!(!stmts.iter().any(unmodeled), "{stmts:?}");
+        let mut applied = std::collections::BTreeSet::new();
+        for stmt in &stmts {
+            let mut rest: Vec<&Expr> = stmt.operands().into_iter().collect();
+            while let Some(expr) = rest.pop() {
+                if let Expr::Apply { op, .. } = expr
+                    && op.is_approximate()
+                {
+                    applied.insert(vlk_ir::ir::operation_name(*op));
+                }
+                rest.extend(vlk_ir::ir::visit::children(expr));
+            }
+        }
+        let halves = expected
+            .iter()
+            .flat_map(|name| ["significand", "top"].map(|half| format!("extended_{name}_{half}")));
+        assert_eq!(applied, halves.collect());
+    }
+}
+
+/// `fninit` runs, and leaves the stack empty and arithmetic with all bits.
+#[test]
+fn a_reset_of_the_x87_unit_is_kept_and_followed() {
+    use vlk_ir::ir::MachineInstruction;
+    use vlk_ir::ir::x86::{Plain, System};
+    // fldcw [rdx]; fninit; fnclex; fldpi; fstp dword [rdi]; ret
+    let code = vec![
+        0xd9, 0x2a, 0xdb, 0xe3, 0xdb, 0xe2, 0xd9, 0xeb, 0xd9, 0x1f, 0xc3,
+    ];
+    let blocks = blocks(code);
+    let stmts: Vec<&Stmt> = blocks.iter().flat_map(|block| &block.stmts).collect();
+    let machine: Vec<MachineInstruction> = stmts
+        .iter()
+        .filter_map(|stmt| match &stmt.kind {
+            StmtKind::Machine { instruction, .. } => Some(*instruction),
+            _ => None,
+        })
+        .collect();
+    let plain = |of| MachineInstruction::X86System(System::Plain(of));
+    assert_eq!(
+        machine,
+        [
+            plain(Plain::ResetFloats),
+            plain(Plain::ClearFloatExceptions)
+        ]
+    );
+    let notes = stmts
+        .iter()
+        .filter(|stmt| matches!(&stmt.kind, StmtKind::Unsupported { .. }));
+    assert_eq!(notes.count(), 1, "only that of fldcw");
 }
 
 #[test]
@@ -1370,8 +1445,8 @@ fn what_only_an_unmodeled_x87_instruction_reads_is_dropped() {
             })
             .collect()
     };
-    // fld qword [rdi]; fsin; ret: the load is all that stays.
-    assert_eq!(kept(&[0xdd, 0x07, 0xd9, 0xfe, 0xc3]), [false]);
+    // fldcw [rdx]; fld qword [rdi]; fsin; ret: the load is all that stays.
+    assert_eq!(kept(&[0xd9, 0x2a, 0xdd, 0x07, 0xd9, 0xfe, 0xc3]), [false]);
     // fld qword [rdi]; fstp qword [rsi]; ret
     assert_eq!(kept(&[0xdd, 0x07, 0xdd, 0x1e, 0xc3]), [false, true, true]);
     // fld qword [rdi]; test eax, eax; je +2; fstp qword [rsi]; ret: read on
@@ -1570,6 +1645,8 @@ fn a_fence_stays_a_statement() {
 #[test]
 fn an_instruction_that_leaves_the_function_ends_its_block() {
     use vlk_base::target::Format;
+    use vlk_ir::ir::MachineInstruction;
+    use vlk_ir::ir::x86::{Call, Plain, System};
     let ends = |code: &[u8], format: Format| -> Vec<Stmt> {
         let mut image = Image::from_code(Isa::X86_64, 0, code.to_vec());
         image.format = format;
@@ -1631,6 +1708,15 @@ fn an_instruction_that_leaves_the_function_ends_its_block() {
             stmts[..],
             [
                 Stmt {
+                    kind: StmtKind::Machine {
+                        instruction: MachineInstruction::X86System(System::Call(Call::Interrupt(
+                            0x29
+                        ))),
+                        ..
+                    },
+                    ..
+                },
+                Stmt {
                     kind: StmtKind::Unsupported { .. },
                     ..
                 },
@@ -1660,11 +1746,19 @@ fn an_instruction_that_leaves_the_function_ends_its_block() {
             stmts[..],
             [
                 Stmt {
-                    kind: StmtKind::Unsupported { .. },
+                    kind: StmtKind::Machine {
+                        instruction: MachineInstruction::X86System(System::Plain(
+                            Plain::EnableInterrupts
+                        )),
+                        ..
+                    },
                     ..
                 },
                 Stmt {
-                    kind: StmtKind::Unsupported { .. },
+                    kind: StmtKind::Machine {
+                        instruction: MachineInstruction::X86System(System::Plain(Plain::Wait)),
+                        ..
+                    },
                     ..
                 },
                 Stmt {

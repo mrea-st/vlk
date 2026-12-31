@@ -29,6 +29,37 @@ fn result_groups_keep_every_value_when_their_children_fold() {
 }
 
 #[test]
+fn an_access_of_every_selected_lane_is_a_plain_one() {
+    use vlk_ir::ir::MachineInstruction::{LoadLanes, StoreLanes};
+    let place = || Expr::reg(6, 64);
+    let slot = RegRef {
+        index: 0,
+        width: 64,
+    };
+    for (selected, plain) in [(3, true), (7, true), (1, false)] {
+        let (lanes, bits) = (2, 16);
+        let inputs = vec![place(), Expr::number(selected)];
+        let load = Stmt::machine(LoadLanes { lanes, bits }, inputs.clone(), vec![slot]);
+        let inputs = [inputs, vec![Expr::reg(2, 64)]].concat();
+        let store = Stmt::machine(StoreLanes { lanes, bits }, inputs, Vec::new());
+        let before = vec![load, store, Stmt::ret(Expr::reg(0, 64))];
+        let mut ir = FunctionIr::single_block(Isa::X86_64, before.clone());
+        simplify(&mut ir);
+        let mut expected = before;
+        if plain {
+            let loaded = Expr::Load {
+                addr: Box::new(place()),
+                width: 4,
+                signed: false,
+            };
+            expected[0] = Stmt::assign(slot, loaded);
+            expected[1] = Stmt::store(place(), Expr::reg(2, 64), 4);
+        }
+        assert_eq!(ir.code.blocks[0].stmts, expected, "{selected}");
+    }
+}
+
+#[test]
 fn a_shift_that_drops_what_an_extension_adds_shifts_the_value() {
     for (count, kept) in [(32, false), (31, true)] {
         let extended = Expr::SignExtend {

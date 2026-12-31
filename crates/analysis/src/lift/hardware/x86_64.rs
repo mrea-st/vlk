@@ -1298,6 +1298,218 @@ fn bit_manipulation_instructions_match_the_processor() {
     agree_on_cases(runner, &codes);
 }
 
+#[test]
+fn small_instructions_match_the_processor() {
+    let runner = runner().expect("an x86-64 compiler is required");
+    let codes = [
+        vec![0xd7], // xlatb
+        // enter 16, 0; mov rax, rbp; sub rax, rsp; leave
+        vec![0xc8, 16, 0, 0, 0x48, 0x89, 0xe8, 0x48, 0x29, 0xe0, 0xc9],
+        // cmpxchg8b [rbx]; sete cl
+        vec![0x0f, 0xc7, 0x0b, 0x0f, 0x94, 0xc1],
+        // mov eax, [rbx]; mov edx, [rbx + 4]; cmpxchg8b [rbx]; sete cl
+        vec![
+            0x8b, 0x03, 0x8b, 0x53, 4, 0x0f, 0xc7, 0x0b, 0x0f, 0x94, 0xc1,
+        ],
+        // cmpxchg16b [rbx]; sete cl
+        vec![0x48, 0x0f, 0xc7, 0x0b, 0x0f, 0x94, 0xc1],
+        // mov rax, [rbx]; mov rdx, [rbx + 8]; cmpxchg16b [rbx]; sete cl
+        vec![
+            0x48, 0x8b, 0x03, 0x48, 0x8b, 0x53, 8, 0x48, 0x0f, 0xc7, 0x0b, 0x0f, 0x94, 0xc1,
+        ],
+    ];
+    agree_on_cases(runner, &codes);
+}
+
+/// Strings of few different elements, many of them zero, with lengths that may be negative
+/// or too large, and every flag.
+#[test]
+fn string_comparisons_match_the_processor() {
+    let runner = runner().expect("an x86-64 compiler is required");
+    // pcmpgtb xmm1, xmm4; pcmpgtb xmm2, xmm5; pcmpgtb xmm6, xmm3; paddb xmm1, xmm6;
+    // paddb xmm2, xmm6; mov eax, ecx; sub eax, 20; lea edx, [rdx * 8 - 3]
+    let start = [
+        0x66, 0x0f, 0x64, 0xcc, 0x66, 0x0f, 0x64, 0xd5, 0x66, 0x0f, 0x64, 0xf3, 0x66, 0x0f, 0xfc,
+        0xce, 0x66, 0x0f, 0xfc, 0xd6, 0x89, 0xc8, 0x83, 0xe8, 20, 0x8d, 0x14, 0xd5, 0xfd, 0xff,
+        0xff, 0xff,
+    ];
+    // setc r8b; sete r9b; sets r10b; seto r11b
+    let end = [
+        0x41, 0x0f, 0x92, 0xc0, 0x41, 0x0f, 0x94, 0xc1, 0x41, 0x0f, 0x98, 0xc2, 0x41, 0x0f, 0x90,
+        0xc3,
+    ];
+    let codes: Vec<Vec<u8>> = (0..64)
+        .map(|index| {
+            // The mask or the index, of strings with lengths or that end, in both encodings.
+            let opcode = 0x60 + (hash(index, 0) % 4) as u8;
+            let immediate = hash(index, 1) as u8 & 0x7f;
+            let compare = if hash(index, 2) & 1 == 0 {
+                vec![0x66, 0x0f, 0x3a, opcode, 0xca, immediate]
+            } else {
+                vec![0xc4, 0xe3, 0x79, opcode, 0xca, immediate]
+            };
+            [&start[..], &compare, &end].concat()
+        })
+        .collect();
+    agree_on_cases(runner, &codes);
+}
+
+/// Every instruction with a multimedia register as its destination, from another or from
+/// memory, and those that move lanes out of one.
+#[test]
+fn multimedia_instructions_match_the_processor() {
+    use iced_x86::{CpuidFeature, Encoder, MemoryOperand, OpCodeOperandKind};
+    let runner = runner().expect("an x86-64 compiler is required");
+    // movq mm0, [rbx]; movq mm1, [rbx + 8]
+    let start = [0x0f, 0x6f, 0x03, 0x0f, 0x6f, 0x4b, 8];
+    // movntq [rbx + 16], mm0; emms
+    let end = [0x0f, 0xe7, 0x43, 16, 0x0f, 0x77];
+    let whole = |body: &[u8]| [&start[..], body, &end].concat();
+    let mut codes = vec![
+        whole(&[0x0f, 0x71, 0xd0, 3]),    // psrlw mm0, 3
+        whole(&[0x0f, 0x72, 0xe0, 40]),   // psrad mm0, 40
+        whole(&[0x0f, 0x73, 0xf0, 17]),   // psllq mm0, 17
+        whole(&[0x0f, 0x6e, 0xc1]),       // movd mm0, ecx
+        whole(&[0x48, 0x0f, 0x6e, 0xc1]), // movq mm0, rcx
+        whole(&[0x0f, 0x7e, 0xc1]),       // movd ecx, mm0
+        whole(&[0x48, 0x0f, 0x7e, 0xc1]), // movq rcx, mm0
+        whole(&[0x0f, 0xc4, 0xc1, 6]),    // pinsrw mm0, ecx, 6
+        whole(&[0x0f, 0xc5, 0xc8, 7]),    // pextrw ecx, mm0, 7
+        whole(&[0x0f, 0xd7, 0xc8]),       // pmovmskb ecx, mm0
+        whole(&[0xf2, 0x0f, 0xd6, 0xc2]), // movdq2q mm0, xmm2
+        whole(&[0xf3, 0x0f, 0xd6, 0xd0]), // movq2dq xmm2, mm0
+        whole(&[0x0f, 0x2a, 0xd1]),       // cvtpi2ps xmm2, mm1
+        whole(&[0x66, 0x0f, 0x2a, 0x13]), // cvtpi2pd xmm2, [rbx]
+    ];
+    for code in iced_x86::Code::values() {
+        let info = code.op_code();
+        let old = [
+            CpuidFeature::D3NOW,
+            CpuidFeature::D3NOWEXT,
+            CpuidFeature::CYRIX_EMMI,
+        ];
+        if info.op_count() < 2
+            || info.op_kind(0) != OpCodeOperandKind::mm_reg
+            || info.op_kind(1) != OpCodeOperandKind::mm_or_mem
+            || code
+                .cpuid_features()
+                .iter()
+                .any(|feature| old.contains(feature))
+        {
+            continue;
+        }
+        for immediate in
+            [0x1b, 5, 11, 16]
+                .into_iter()
+                .take(if info.op_count() == 3 { 4 } else { 1 })
+        {
+            let place = MemoryOperand::with_base_displ(Register::RBX, 40);
+            let forms = if info.op_count() == 3 {
+                [
+                    Instruction::with3(code, Register::MM0, Register::MM1, immediate),
+                    Instruction::with3(code, Register::MM0, place, immediate),
+                ]
+            } else {
+                [
+                    Instruction::with2(code, Register::MM0, Register::MM1),
+                    Instruction::with2(code, Register::MM0, place),
+                ]
+            };
+            for instruction in forms {
+                let mut encoder = Encoder::new(64);
+                let instruction = instruction.expect("operands");
+                encoder.encode(&instruction, 0).expect("an encoding");
+                codes.push(whole(&encoder.take_buffer()));
+            }
+        }
+    }
+    assert!(codes.len() > 130, "{}", codes.len());
+    agree_on_cases(runner, &codes);
+}
+
+/// An index of ten bits, or of nine and a sign, for each element, and any bits for the
+/// signs that choose.
+#[test]
+fn gathered_elements_match_the_processor() {
+    use Register::{RBX, XMM0, XMM1, XMM2, YMM0, YMM1, YMM2};
+    use iced_x86::Code::*;
+    let runner = runner().expect("an x86-64 compiler is required");
+    let mut codes = Vec::new();
+    for (code, [to, index, signs], wide) in [
+        (VEX_Vpgatherdd_xmm_vm32x_xmm, [XMM0, XMM1, XMM2], false),
+        (VEX_Vpgatherdd_ymm_vm32y_ymm, [YMM0, YMM1, YMM2], false),
+        (VEX_Vgatherdps_ymm_vm32y_ymm, [YMM0, YMM1, YMM2], false),
+        (VEX_Vpgatherdq_xmm_vm32x_xmm, [XMM0, XMM1, XMM2], false),
+        (VEX_Vpgatherdq_ymm_vm32x_ymm, [YMM0, XMM1, YMM2], false),
+        (VEX_Vgatherdpd_ymm_vm32x_ymm, [YMM0, XMM1, YMM2], false),
+        (VEX_Vpgatherqd_xmm_vm64x_xmm, [XMM0, XMM1, XMM2], true),
+        (VEX_Vpgatherqd_xmm_vm64y_xmm, [XMM0, YMM1, XMM2], true),
+        (VEX_Vgatherqps_xmm_vm64y_xmm, [XMM0, YMM1, XMM2], true),
+        (VEX_Vpgatherqq_xmm_vm64x_xmm, [XMM0, XMM1, XMM2], true),
+        (VEX_Vpgatherqq_ymm_vm64y_ymm, [YMM0, YMM1, YMM2], true),
+        (VEX_Vgatherqpd_ymm_vm64y_ymm, [YMM0, YMM1, YMM2], true),
+    ] {
+        let (shorter, count) = if wide {
+            (VEX_Vpsrlq_ymm_ymm_imm8, 54)
+        } else {
+            (VEX_Vpsrad_ymm_ymm_imm8, 22)
+        };
+        let shorter = Instruction::with3(shorter, YMM1, YMM1, count).expect("operands");
+        let place = iced_x86::MemoryOperand::with_base_index_scale_displ_size(RBX, index, 2, 8, 1);
+        let gather = Instruction::with3(code, to, place, signs).expect("operands");
+        let mut encoder = iced_x86::Encoder::new(64);
+        for instruction in [shorter, gather] {
+            encoder.encode(&instruction, 0).expect("an encoding");
+        }
+        codes.push(encoder.take_buffer());
+    }
+    agree_on_cases(runner, &codes);
+}
+
+/// The carry and the overflow each carry one sum on, and leave the other alone.
+#[test]
+fn sums_through_one_flag_carry_as_wide_sums_do() {
+    // cmp rcx, rdx; then adcx or adox rax, r8; adcx or adox r9, r10; setc cl; seto dl
+    let start = [0x48, 0x39, 0xd1];
+    let end = [0x0f, 0x92, 0xc1, 0x0f, 0x90, 0xc2];
+    let sums = |prefix: u8| {
+        let first = [prefix, 0x49, 0x0f, 0x38, 0xf6, 0xc0];
+        let second = [prefix, 0x4d, 0x0f, 0x38, 0xf6, 0xca];
+        [&start[..], &first, &second, &end].concat()
+    };
+    let codes = [sums(0x66), sums(0xf3)];
+    for (code, overflow) in codes.iter().zip([false, true]) {
+        let ir = lifted(Isa::X86_64, [&code[..], &[0xc3]].concat()).expect("lifted");
+        assert!(unsupported(&ir).is_none(), "{}", ir.render());
+        for seed in 0..512 {
+            let [a, b, low, low_term, high, high_term] =
+                [0, 1, 2, 3, 4, 5].map(|key| value(seed, key));
+            let flags = [a < b, (a as i64).overflowing_sub(b as i64).1];
+            let wide = |low, high| u128::from(high) << 64 | u128::from(low);
+            let (sum, first) = wide(low, high).overflowing_add(wide(low_term, high_term));
+            let (sum, second) = sum.overflowing_add(flags[usize::from(overflow)].into());
+            let mut expected = flags;
+            expected[usize::from(overflow)] = first || second;
+            let registers = [
+                (1, a),
+                (2, b),
+                (0, low),
+                (8, low_term),
+                (9, high),
+                (10, high_term),
+            ];
+            let after = eval::registers_after(&ir, &setup(&registers)).expect("interpreted");
+            assert_eq!((after[&0], after[&9]), (sum as u64, (sum >> 64) as u64));
+            assert_eq!([1, 2].map(|index| after[&index] & 1 != 0), expected);
+        }
+    }
+    if super::avx512::has(iced_x86::CpuidFeature::ADX) {
+        agree_on_cases(runner().expect("an x86-64 compiler is required"), &codes);
+    } else {
+        eprintln!("SKIP the comparison with the processor, which has no ADX");
+    }
+}
+
 fn with3_immediate(code: iced_x86::Code, a: Register, b: Register, count: u32) -> Instruction {
     Instruction::with3(code, a, b, count).expect("operands")
 }
@@ -1512,6 +1724,101 @@ fn x87_remainders_and_scale_match_the_processor() {
                     memory: Some(memory),
                 });
                 prepared.push((code.clone(), decoded, ir.clone()));
+            }
+        }
+    }
+    let mut findings = Findings::default();
+    compare_with_memory(runner, &prepared, &cases, &mut findings);
+    findings.assert_agreement(0);
+    assert_eq!(findings.tried, cases.len());
+}
+
+/// The instructions that take a value apart, turn it into decimal digits and back, and move
+/// the top of the stack, and `fsincos` of values it leaves as they are.
+#[test]
+fn x87_values_are_taken_apart_and_moved_as_the_processor_does() {
+    let Some(runner) = runner() else {
+        vlk_base::skip_test("the x86-64 hardware check: no compiler");
+        return;
+    };
+    // fld tbyte [rbx + 16]; fld tbyte [rbx]
+    let loads = [0xdb, 0x6b, 0x10, 0xdb, 0x2b];
+    // fstp tbyte [rbx + 32]; fstp tbyte [rbx + 48]
+    let stores = [0xdb, 0x7b, 0x20, 0xdb, 0x7b, 0x30];
+    let unloaded = [0xdd, 0xd8];
+    let codes: [Vec<u8>; 5] = [
+        // fxtract
+        [&loads[..], &[0xd9, 0xf4], &stores, &unloaded].concat(),
+        // fbstp [rbx + 64]; fbld [rbx + 64]
+        [&loads[..], &[0xdf, 0x73, 0x40, 0xdf, 0x63, 0x40], &stores].concat(),
+        // fdecstp; fincstp; fincstp; fdecstp
+        [
+            &loads[..],
+            &[0xd9, 0xf6, 0xd9, 0xf7, 0xd9, 0xf7, 0xd9, 0xf6],
+            &stores,
+        ]
+        .concat(),
+        // ffree st(0); fincstp; fld1
+        [&loads[..], &[0xdd, 0xc0, 0xd9, 0xf7, 0xd9, 0xe8], &stores].concat(),
+        // fsincos, which leaves these two
+        [&loads[..], &[0xd9, 0xfb], &stores].concat(),
+    ];
+    let mut cases = Vec::new();
+    let mut prepared = Vec::new();
+    for (index, code) in codes.iter().enumerate() {
+        let large = index == 4;
+        let at = loads.len();
+        let decoded = decode(&code[at..]).expect("an instruction");
+        let mut ir = lifted(Isa::X86_64, [code.as_slice(), &[0xc3]].concat()).expect("lifted");
+        assert!(unsupported(&ir).is_none(), "{}", ir.render());
+        if large {
+            // What it gives for smaller ones has no value here.
+            for block in &mut ir.code.blocks {
+                block.stmts.retain(|stmt| {
+                    !matches!(&stmt.kind, vlk_ir::ir::StmtKind::Assign { value: vlk_ir::ir::Expr::Apply { op, .. }, .. } if op.is_approximate())
+                });
+            }
+        }
+        for exponent in [
+            0, 1, 0x3ffd, 0x3ffe, 0x3fff, 0x4005, 0x4038, 0x403a, 0x403b, 0x403e, 0x7ffe, 0x7fff,
+        ] {
+            if large && !(0x403e..0x7fff).contains(&exponent) {
+                continue;
+            }
+            // The last is the first number of 19 digits, for the exponent 0x403a.
+            for significand in [
+                0,
+                1,
+                1 << 63,
+                5 << 61,
+                3 << 62,
+                u64::MAX,
+                0xde0b_6b3a_7640_0000,
+            ] {
+                if large && significand >> 63 == 0 {
+                    continue;
+                }
+                for sign in [0, 0x8000] {
+                    let mut memory = vec![0; BUFFER_SIZE];
+                    for (at, word) in [
+                        (0, significand),
+                        (8, sign | exponent),
+                        (16, 7 << 61),
+                        (24, 0x4001),
+                    ] {
+                        memory[at..at + 8].copy_from_slice(&u64::to_le_bytes(word));
+                    }
+                    let mut registers = [0; 16];
+                    registers[3] = BUFFER;
+                    cases.push(Case {
+                        code: code.clone(),
+                        registers,
+                        flags: 0x2,
+                        vectors: [0; 32],
+                        memory: Some(memory),
+                    });
+                    prepared.push((code.clone(), decoded, ir.clone()));
+                }
             }
         }
     }

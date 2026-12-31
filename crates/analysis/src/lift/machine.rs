@@ -218,6 +218,11 @@ impl Emitter {
             }
             self.stmts.append(&mut stmts);
         }
+        self.rounds_as_known()
+    }
+
+    /// Whether every statement built since this was last asked rounds in a mode that is known.
+    pub(super) fn rounds_as_known(&self) -> bool {
         !self.unrounded.take()
     }
 

@@ -62,12 +62,13 @@ const GENERAL: [Register; 14] = [
     Register::R14,
 ];
 
-fn has(feature: CpuidFeature) -> bool {
+pub(super) fn has(feature: CpuidFeature) -> bool {
     #[cfg(target_arch = "x86_64")]
     {
         match feature {
             CpuidFeature::AVX => std::arch::is_x86_feature_detected!("avx"),
             CpuidFeature::AVX2 => std::arch::is_x86_feature_detected!("avx2"),
+            CpuidFeature::ADX => std::arch::is_x86_feature_detected!("adx"),
             CpuidFeature::AVX512F => std::arch::is_x86_feature_detected!("avx512f"),
             CpuidFeature::AVX512BW => std::arch::is_x86_feature_detected!("avx512bw"),
             CpuidFeature::AVX512DQ => std::arch::is_x86_feature_detected!("avx512dq"),
@@ -81,6 +82,13 @@ fn has(feature: CpuidFeature) -> bool {
             CpuidFeature::AVX512_VPOPCNTDQ => {
                 std::arch::is_x86_feature_detected!("avx512vpopcntdq")
             }
+            CpuidFeature::AVX512CD => std::arch::is_x86_feature_detected!("avx512cd"),
+            CpuidFeature::AVX512_IFMA => std::arch::is_x86_feature_detected!("avx512ifma"),
+            CpuidFeature::AVX512_VNNI => std::arch::is_x86_feature_detected!("avx512vnni"),
+            CpuidFeature::AVX_IFMA => std::arch::is_x86_feature_detected!("avxifma"),
+            CpuidFeature::AVX_VNNI => std::arch::is_x86_feature_detected!("avxvnni"),
+            CpuidFeature::AVX_VNNI_INT8 => std::arch::is_x86_feature_detected!("avxvnniint8"),
+            CpuidFeature::AVX_VNNI_INT16 => std::arch::is_x86_feature_detected!("avxvnniint16"),
             CpuidFeature::BMI1 => std::arch::is_x86_feature_detected!("bmi1"),
             CpuidFeature::BMI2 => std::arch::is_x86_feature_detected!("bmi2"),
             CpuidFeature::FMA => std::arch::is_x86_feature_detected!("fma"),
@@ -275,7 +283,7 @@ fn cases() -> (Vec<Case>, Lifted) {
 
 /// The lift that keeps every effect on the vector registers: the one
 /// decompiling uses drops a clearing of the wide slots no caller relies on.
-fn lifted(isa: Isa, code: Vec<u8>) -> Option<vlk_ir::ir::FunctionIr> {
+pub(super) fn lifted(isa: Isa, code: Vec<u8>) -> Option<vlk_ir::ir::FunctionIr> {
     let len = code.len() as u64;
     let program =
         vlk_program::program::Program::new(vlk_loader::loader::Image::from_code(isa, 0, code));
@@ -576,7 +584,7 @@ fn a_mask_selects_what_is_read_and_written() {
     }
 }
 
-fn run_lifted(
+pub(super) fn run_lifted(
     instructions: &[Instruction],
     registers: &[(RegisterIndex, u64)],
 ) -> rustc_hash::FxHashMap<RegisterIndex, u64> {
@@ -595,7 +603,7 @@ fn run_lifted(
     after
 }
 
-fn zmm(number: RegisterIndex, parts: [u64; 8]) -> Vec<(RegisterIndex, u64)> {
+pub(super) fn zmm(number: RegisterIndex, parts: [u64; 8]) -> Vec<(RegisterIndex, u64)> {
     (0..8)
         .map(|part| {
             (
@@ -606,7 +614,10 @@ fn zmm(number: RegisterIndex, parts: [u64; 8]) -> Vec<(RegisterIndex, u64)> {
         .collect()
 }
 
-fn slots(after: &rustc_hash::FxHashMap<RegisterIndex, u64>, number: RegisterIndex) -> [u64; 8] {
+pub(super) fn slots(
+    after: &rustc_hash::FxHashMap<RegisterIndex, u64>,
+    number: RegisterIndex,
+) -> [u64; 8] {
     std::array::from_fn(|part| after[&vector_slot(number, part as RegisterIndex).expect("a slot")])
 }
 
@@ -618,7 +629,11 @@ fn bytes(f: impl Fn(u64) -> u64) -> [u64; 8] {
     })
 }
 
-fn with_mask(mut instruction: Instruction, mask: Register, zeroing: bool) -> Instruction {
+pub(super) fn with_mask(
+    mut instruction: Instruction,
+    mask: Register,
+    zeroing: bool,
+) -> Instruction {
     instruction.set_op_mask(mask);
     instruction.set_zeroing_masking(zeroing);
     instruction

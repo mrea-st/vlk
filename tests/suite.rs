@@ -87,6 +87,7 @@ mod upx_builtin;
 mod variadic;
 mod wasm;
 mod wide_vectors;
+mod x86_system;
 mod x87;
 mod xrefs;
 

@@ -335,6 +335,9 @@ impl<S: Space> Machine<S> {
                 if S::STRICT && *op == vlk_ir::ir::Operation::Undefined {
                     return Err("undefined operation result");
                 }
+                if op.is_approximate() {
+                    return Err("a result that processors approximate each in its own way");
+                }
                 if vlk_ir::ir::semantics::faults(*op, &values) {
                     return Err("division by zero");
                 }

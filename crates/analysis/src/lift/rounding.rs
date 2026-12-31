@@ -11,8 +11,12 @@ use vlk_arch::arch::RegisterIndex;
 
 use vlk_base::target::Isa;
 use vlk_ir::ir::cfg::{self, Cfg};
-use vlk_ir::ir::visit::for_each_write;
-use vlk_ir::ir::{BinOp, Block, Expr, FloatStatus, MachineInstruction, Rounding, Stmt, StmtKind};
+use vlk_ir::ir::memory::{MayWrite, disjoint, may_write};
+use vlk_ir::ir::visit::{for_each_write, reads_register};
+use vlk_ir::ir::x86;
+use vlk_ir::ir::{
+    BinOp, Block, Expr, FloatStatus, MachineAccess, MachineInstruction, Rounding, Stmt, StmtKind,
+};
 
 /// The bits `known` have the values in `value`, which is zero in the others.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -123,6 +127,12 @@ impl Word {
                 4 => Some(Rounding::NearestAway),
                 _ => None,
             },
+            Isa::X86_64 | Isa::I386 => Some(match value {
+                0 => Rounding::NearestEven,
+                1 => Rounding::Down,
+                2 => Rounding::Up,
+                _ => Rounding::TowardZero,
+            }),
             _ => Some(match value {
                 0 => Rounding::NearestEven,
                 1 => Rounding::TowardZero,
@@ -161,6 +171,9 @@ impl Control {
 /// `AArch64`'s FPCR as `mrs` and `msr` name it.
 const FPCR: u16 = 0x5a20;
 
+/// The control register of the vector floats of x86.
+const MXCSR: x86::State = x86::State::FloatControl;
+
 /// The bits of the control register that change what the lifted operations
 /// give.
 fn fields(isa: Isa) -> Option<u64> {
@@ -178,6 +191,7 @@ fn mode(isa: Isa) -> Option<u64> {
         Isa::Arm32 | Isa::AArch64 => Some(3 << 22),
         Isa::Mips32 | Isa::Mips64 | Isa::PowerPc | Isa::PowerPc64 => Some(3),
         Isa::RiscV32 | Isa::RiscV64 => Some(0xe0),
+        Isa::X86_64 | Isa::I386 => Some(3 << 13),
         _ => None,
     }
 }
@@ -186,6 +200,9 @@ fn mode(isa: Isa) -> Option<u64> {
 struct State {
     control: Word,
     registers: FxHashMap<RegisterIndex, Word>,
+    /// What was stored at an address, and in how many bytes: x86 copies the control
+    /// register to and from memory alone.
+    memory: FxHashMap<Expr, (u8, Word)>,
 }
 
 impl State {
@@ -193,6 +210,7 @@ impl State {
         Self {
             control,
             registers: FxHashMap::default(),
+            memory: FxHashMap::default(),
         }
     }
 
@@ -209,6 +227,18 @@ impl State {
             *word = both;
             both.known != 0
         });
+        self.memory.retain(|place, stored| {
+            let both = other.memory.get(place).map_or(Word::UNKNOWN, |other| {
+                if other.0 == stored.0 {
+                    stored.1.join(other.1)
+                } else {
+                    Word::UNKNOWN
+                }
+            });
+            changed |= both != stored.1;
+            stored.1 = both;
+            both.known != 0
+        });
         changed
     }
 
@@ -220,6 +250,17 @@ impl State {
                 let ones = u64::MAX >> (64 - u32::from(*width));
                 whole.unwrap_or(Word::UNKNOWN).and(Word::constant(ones))
             }
+            Expr::Load {
+                addr,
+                width,
+                signed: false,
+            } => match self.memory.get(addr.as_ref()) {
+                Some((bytes, word)) if bytes == width => {
+                    let ones = u64::MAX >> (64 - 8 * u32::from(*width));
+                    word.and(Word::constant(ones))
+                }
+                _ => Word::UNKNOWN,
+            },
             Expr::SignExtend { value, width } if *width < 8 => {
                 let ones = !(u64::MAX << (8 * u32::from(*width)));
                 Word::UNKNOWN.with(ones, self.word(value))
@@ -301,7 +342,11 @@ impl State {
             | MachineInstruction::ArmSystem {
                 register: FPCR,
                 write,
-            } => {
+            }
+            | MachineInstruction::X86System(x86::System::State {
+                register: MXCSR,
+                write,
+            }) => {
                 if write {
                     self.control = input.unwrap_or(Word::UNKNOWN);
                 }
@@ -332,7 +377,20 @@ impl State {
         };
         for_each_write(stmt, |register| {
             self.registers.remove(&register);
+            self.memory
+                .retain(|addr, _| !reads_register(addr, register));
         });
+        match may_write(stmt) {
+            _ if keeps_memory(stmt) => {}
+            MayWrite::Nothing => {}
+            MayWrite::Bytes(addr, width) => self
+                .memory
+                .retain(|other, (bytes, _)| disjoint(other, *bytes, addr, width)),
+            MayWrite::Anything => self.memory.clear(),
+        }
+        if let StmtKind::Store { addr, value, width } = &stmt.kind {
+            self.memory.insert(addr.clone(), (*width, self.word(value)));
+        }
         if let Some((dest, word)) = written {
             let ones = u64::MAX >> 64u32.saturating_sub(dest.width.into());
             let word = Word::UNKNOWN.with(ones, word);
@@ -341,6 +399,12 @@ impl State {
             }
         }
     }
+}
+
+/// Whether it is an instruction that only orders the accesses of memory, if that.
+fn keeps_memory(stmt: &Stmt) -> bool {
+    matches!(&stmt.kind, StmtKind::Machine { instruction, .. }
+        if instruction.access() == MachineAccess::None)
 }
 
 /// Whether it writes the control register.
@@ -359,7 +423,11 @@ fn writes_control(stmt: &Stmt) -> bool {
         | MachineInstruction::ArmSystem {
             register: FPCR,
             write,
-        } => *write,
+        }
+        | MachineInstruction::X86System(x86::System::State {
+            register: MXCSR,
+            write,
+        }) => *write,
         MachineInstruction::RiscvCsr {
             register: 2 | 3, ..
         } => !inputs.is_empty(),

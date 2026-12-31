@@ -11,7 +11,7 @@ use crate::render::support::guarded;
 use std::borrow::Cow;
 use vlk_arch::arch::RegisterIndex;
 use vlk_ir::ir::semantics::apply;
-use vlk_ir::ir::{BinOp, Expr, ExtendedArithmetic, ExtendedOp, Operation};
+use vlk_ir::ir::{Approximated, BinOp, Expr, ExtendedArithmetic, ExtendedOp, Operation};
 use vlk_types::types::Precision;
 
 /// A function of the output that takes a `long double` apart or puts one together, by
@@ -77,7 +77,105 @@ const PARTIAL_REMAINDER_NEAREST: Helper = (
 ",
 );
 
-/// The condition bits those two leave.
+/// The power of two in a value, and what it has besides.
+const EXPONENT: Helper = (
+    "vlk_extended_exponent",
+    "static inline long double vlk_extended_exponent(long double value) {
+    long double exponent;
+    __asm__ (\"fxtract\" : \"=t\"(value), \"=u\"(exponent) : \"0\"(value));
+    return exponent;
+}
+",
+);
+
+const FRACTION: Helper = (
+    "vlk_extended_fraction",
+    "static inline long double vlk_extended_fraction(long double value) {
+    long double exponent;
+    __asm__ (\"fxtract\" : \"=t\"(value), \"=u\"(exponent) : \"0\"(value));
+    return value;
+}
+",
+);
+
+/// The function that runs the instruction for `of`: those of C differ from it in their last
+/// digits.
+fn approximate(of: Approximated) -> Helper {
+    match of {
+        Approximated::Sine => (
+            "vlk_fsin",
+            "static inline long double vlk_fsin(long double value) {
+    __asm__ (\"fsin\" : \"+t\"(value) : : \"cc\");
+    return value;
+}
+",
+        ),
+        Approximated::Cosine => (
+            "vlk_fcos",
+            "static inline long double vlk_fcos(long double value) {
+    __asm__ (\"fcos\" : \"+t\"(value) : : \"cc\");
+    return value;
+}
+",
+        ),
+        // It pushes a one but where it leaves the value as it is.
+        Approximated::Tangent => (
+            "vlk_fptan",
+            "static inline long double vlk_fptan(long double value) {
+    long double one, tangent;
+    if (__builtin_fabsl(value) >= 0x1p63L && __builtin_fabsl(value) < __builtin_infl()) return value;
+    __asm__ (\"fptan\" : \"=t\"(one), \"=u\"(tangent) : \"0\"(value) : \"cc\");
+    return tangent;
+}
+",
+        ),
+        Approximated::ArcTangent => (
+            "vlk_fpatan",
+            "static inline long double vlk_fpatan(long double height, long double width) {
+    __asm__ (\"fpatan\" : \"+t\"(width) : \"u\"(height) : \"st(1)\");
+    return width;
+}
+",
+        ),
+        Approximated::TimesLogarithm => (
+            "vlk_fyl2x",
+            "static inline long double vlk_fyl2x(long double factor, long double value) {
+    __asm__ (\"fyl2x\" : \"+t\"(value) : \"u\"(factor) : \"st(1)\");
+    return value;
+}
+",
+        ),
+        Approximated::TimesLogarithmOfNext => (
+            "vlk_fyl2xp1",
+            "static inline long double vlk_fyl2xp1(long double factor, long double value) {
+    __asm__ (\"fyl2xp1\" : \"+t\"(value) : \"u\"(factor) : \"st(1)\");
+    return value;
+}
+",
+        ),
+        Approximated::PowerLessOne => (
+            "vlk_f2xm1",
+            "static inline long double vlk_f2xm1(long double value) {
+    __asm__ (\"f2xm1\" : \"+t\"(value));
+    return value;
+}
+",
+        ),
+    }
+}
+
+/// The condition bits that tell what a value is.
+const CLASS: Helper = (
+    "vlk_extended_class",
+    "static inline uint64_t vlk_extended_class(long double value) {
+    uint16_t status;
+    __asm__ (\"fxam\\n\\tfnstsw %1\" : \"+t\"(value), \"=a\"(status) : : \"cc\");
+    return status & 0x4700;
+}
+",
+);
+
+/// The condition bits the two remainder instructions leave.
 const REMAINDER_STATUS: Helper = (
     "vlk_partial_remainder_status",
     "static inline uint64_t vlk_partial_remainder_status(long double value, long double by) {
@@ -231,12 +329,14 @@ fn narrowed(pair: &[Expr]) -> Option<(Precision, Cow<'_, Expr>)> {
         })
 }
 
-/// A finite number as a literal of its exact value: in decimal where that is short.
+/// A number as a literal of its exact value, a finite one: in decimal where that is short.
 fn literal(significand: u64, top: u64) -> Option<Printed> {
     let exponent = (top & 0x7fff) as i32 - 16383 - 63;
     let sign = if top >> 15 & 1 == 1 { "-" } else { "" };
     let text = if significand == 0 && top & 0x7fff == 0 {
         format!("{sign}0.0L")
+    } else if significand == 1 << 63 && top & 0x7fff == 0x7fff {
+        format!("{sign}__builtin_infl()")
     } else if top & 0x7fff == 0 || top & 0x7fff == 0x7fff || significand >> 63 == 0 {
         return None;
     } else {
@@ -306,6 +406,9 @@ fn arithmetic(op: ExtendedArithmetic, args: &[Expr], ctx: &Ctx<'_>) -> Printed {
             (None, ExtendedArithmetic::PartialRemainder { nearest: true }) => {
                 call(PARTIAL_REMAINDER_NEAREST, &values, ctx)
             }
+            (None, ExtendedArithmetic::Exponent) => call(EXPONENT, &values, ctx),
+            (None, ExtendedArithmetic::Fraction) => call(FRACTION, &values, ctx),
+            (None, ExtendedArithmetic::Approximate(of)) => call(approximate(of), &values, ctx),
             (None, _) => call(SCALE, &values, ctx),
         };
         return Printed::opaque(text, 13);
@@ -451,6 +554,7 @@ pub(super) fn operation(op: ExtendedOp, args: &[Expr], ctx: &Ctx<'_>) -> Printed
             };
             Printed::word(call(status, &format!("{}, {}", value(0), value(2)), ctx))
         }
+        ExtendedOp::Class => Printed::word(call(CLASS, &value(0), ctx)),
         ExtendedOp::ToInteger { .. } => helper(&value(0)),
         ExtendedOp::Significand(of) => word(&arithmetic(of, args, ctx).text, false, ctx),
         ExtendedOp::Top(of) => word(&arithmetic(of, args, ctx).text, true, ctx),
@@ -478,7 +582,10 @@ fn operator(op: ExtendedArithmetic) -> Option<(&'static str, u8)> {
         ExtendedArithmetic::Sqrt
         | ExtendedArithmetic::Round(_)
         | ExtendedArithmetic::Scale
-        | ExtendedArithmetic::PartialRemainder { .. } => None,
+        | ExtendedArithmetic::PartialRemainder { .. }
+        | ExtendedArithmetic::Exponent
+        | ExtendedArithmetic::Fraction
+        | ExtendedArithmetic::Approximate(_) => None,
     }
 }
 

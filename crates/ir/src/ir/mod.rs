@@ -28,6 +28,7 @@ pub mod memory;
 pub mod semantics;
 pub mod va_list;
 pub mod visit;
+pub mod x86;
 
 use vlk_arch::arch::RegisterIndex;
 use vlk_types::types::{CallKind, Convention, Extension, Precision, Registers};
@@ -281,6 +282,24 @@ pub enum Estimated {
     Double,
 }
 
+/// A function the x87 unit approximates: the manual only bounds the error, and processors
+/// differ in it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum Approximated {
+    /// These three leave a finite value of 2^63 or more in size as it is.
+    Sine,
+    Cosine,
+    Tangent,
+    /// The angle of the point with the first value as its height and the second as its width.
+    ArcTangent,
+    /// The first value times the logarithm to base two of the second.
+    TimesLogarithm,
+    /// The same of the second value and one.
+    TimesLogarithmOfNext,
+    /// Two to the power of the value, less one.
+    PowerLessOne,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum ExtendedArithmetic {
     Add,
@@ -299,6 +318,11 @@ pub enum ExtendedArithmetic {
     PartialRemainder {
         nearest: bool,
     },
+    /// The power of two in the value alone, minus infinity for zero.
+    Exponent,
+    /// What the value alone has besides that power: one or more and less than two in size.
+    Fraction,
+    Approximate(Approximated),
 }
 
 impl ExtendedArithmetic {
@@ -312,7 +336,16 @@ impl ExtendedArithmetic {
             | Self::Div
             | Self::Scale
             | Self::PartialRemainder { .. } => 2,
-            Self::Sqrt | Self::Round(_) => 1,
+            Self::Approximate(
+                Approximated::ArcTangent
+                | Approximated::TimesLogarithm
+                | Approximated::TimesLogarithmOfNext,
+            ) => 2,
+            Self::Sqrt
+            | Self::Round(_)
+            | Self::Exponent
+            | Self::Fraction
+            | Self::Approximate(_) => 1,
         }
     }
 }
@@ -348,6 +381,10 @@ pub enum ExtendedOp {
     RemainderStatus {
         nearest: bool,
     },
+    /// The condition bits that tell what a value is: its sign in C1, and C0 for a NaN, C2 for
+    /// a normal number, C3 for zero, C0 and C2 for infinity, C2 and C3 for a subnormal, and
+    /// none for an encoding without a value.
+    Class,
 }
 
 /// The values of [`ExtendedOp::Relation`]: greater, less, equal, unordered.
@@ -374,6 +411,37 @@ pub enum Sha1Function {
     Choose,
     Parity,
     Majority,
+}
+
+/// What is true at a place of the second of two strings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum StringRelation {
+    /// Its element is one of the first string's.
+    Any,
+    /// Its element is within one of the ranges the first string's pairs give.
+    Ranges,
+    /// Both strings have the same element there, or have ended.
+    Each,
+    /// The first string stands there, or as much of it as there is room for.
+    Within,
+}
+
+/// The places where the answer is turned around.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum Inverted {
+    Never,
+    Always,
+    /// Those before the end of the second string.
+    InString,
+}
+
+/// How two strings of elements of `bits` in 128 bits each are compared.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub struct StringsCompared {
+    pub relation: StringRelation,
+    pub bits: u8,
+    pub signed: bool,
+    pub inverted: Inverted,
 }
 
 /// An operation on each pair of lanes of two vectors' halves.
@@ -571,6 +639,9 @@ pub enum Operation {
     VaListAddress,
     /// What a C string function gives for the strings at its arguments.
     String(StringFunction),
+    /// Two strings, each its low and its high half and how many elements it has: one bit for
+    /// each place of the second, the first place lowest.
+    CompareStrings(StringsCompared),
     /// What a register holds after a call that changes it without returning
     /// anything in it: no value the code may rely on. It takes no
     /// arguments, and the interpreter reads it as zero.
@@ -594,6 +665,10 @@ pub enum Operation {
     /// The low bits of the first argument spread, in their order, over the
     /// ones of the second.
     ScatterBits,
+    /// The number whose 16 decimal digits are the four-bit groups of the operand.
+    FromDecimal,
+    /// The last 16 decimal digits of the operand, each in four bits.
+    ToDecimal,
     /// Counts over the low `bits`; a zero value counts `bits`.
     CountLeadingZeros(u8),
     CountTrailingZeros(u8),
@@ -840,6 +915,19 @@ impl Operation {
                 | Operation::Lookup { .. }
                 | Operation::Compress { .. }
                 | Operation::Expand { .. }
+                | Operation::CompareStrings(_)
+        )
+    }
+
+    /// Whether processors differ in the result, so that no constant stands for it.
+    #[must_use]
+    pub fn is_approximate(self) -> bool {
+        matches!(
+            self,
+            Self::Extended(
+                ExtendedOp::Significand(ExtendedArithmetic::Approximate(_))
+                    | ExtendedOp::Top(ExtendedArithmetic::Approximate(_))
+            )
         )
     }
 
@@ -878,6 +966,7 @@ impl Operation {
             Operation::Permute { tables, .. } => 1 + usize::from(tables),
             Operation::Lookup { tables } => 2 + usize::from(tables),
             Operation::Sha1 { .. } => 5,
+            Operation::CompareStrings(_) => 6,
             Operation::Sha256 { rounds, .. } => 4 + usize::from(rounds / 2),
             Operation::LongDouble => 2,
             Operation::Compress { parts, .. } | Operation::Expand { parts, .. } => {
@@ -1442,6 +1531,8 @@ pub enum MachineInstruction {
     Rdtsc,
     /// A 64-bit timestamp and the 32-bit `IA32_TSC_AUX` value.
     Rdtscp,
+    /// Another system instruction of x86.
+    X86System(x86::System),
     /// Mask and replacement-bit inputs; an RFLAGS output with RF and VM clear.
     ReadFlags,
     /// Requested RFLAGS input; the effective flags after the write as output.
@@ -1541,6 +1632,7 @@ impl MachineInstruction {
                 reads: !*write,
                 writes: *write,
             }),
+            Self::X86System(system) => system.access(),
             Self::Kept { bytes } => MachineAccess::Known(Accessed {
                 bytes: *bytes,
                 element: *bytes,
@@ -1592,6 +1684,9 @@ impl MachineInstruction {
     /// leave their exceptions in.
     #[must_use]
     pub fn uses_float_environment(self) -> bool {
+        if let Self::X86System(system) = self {
+            return system.uses_float_environment();
+        }
         matches!(
             self,
             Self::ArmSystem { .. }
@@ -1607,6 +1702,7 @@ impl MachineInstruction {
     #[must_use]
     pub fn orders_memory(&self) -> bool {
         match self {
+            Self::X86System(system) => !system.only_reads(),
             Self::Atomic { .. }
             | Self::ArmExclusive { .. }
             | Self::ArmBarrier { .. }

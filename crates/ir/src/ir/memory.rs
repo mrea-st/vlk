@@ -152,6 +152,13 @@ pub fn argument_words(arg: &Expr) -> Vec<(&Expr, u8)> {
 
 /// True for the machine statements no memory access may move across.
 pub fn memory_ordering_barrier(stmt: &Stmt) -> bool {
+    if let StmtKind::Machine {
+        instruction: MachineInstruction::X86System(system),
+        ..
+    } = &stmt.kind
+    {
+        return !system.only_reads();
+    }
     matches!(
         &stmt.kind,
         StmtKind::Machine {

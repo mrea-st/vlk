@@ -13,6 +13,49 @@ fn apply(op: ExtendedArithmetic, a: Extended, b: Extended) -> Extended {
     arithmetic(op, &[a.0, a.1, b.0, b.1])
 }
 
+/// A value of each kind, as the instructions `fxam` and `fxtract` give it.
+#[test]
+fn a_value_has_a_class_an_exponent_and_a_fraction() {
+    use ExtendedArithmetic::{Exponent, Fraction};
+    let none = DEFAULT_NAN;
+    for (value, kind, exponent, fraction) in [
+        (ONE, 0x400, ZERO, ONE),
+        (
+            (0xd000_0000_0000_0000, 0xbffd),
+            0x600,
+            (1 << 63, 0xc000),
+            (0xd000_0000_0000_0000, 0xbfff),
+        ),
+        ((1 << 63, 0x7ffe), 0x400, (0xfffc << 48, 0x400c), ONE),
+        (INFINITY, 0x500, INFINITY, INFINITY),
+        (negated(INFINITY), 0x700, INFINITY, negated(INFINITY)),
+        (ZERO, 0x4000, negated(INFINITY), ZERO),
+        (negated(ZERO), 0x4200, negated(INFINITY), negated(ZERO)),
+        (
+            (5, 0x8000),
+            0x4600,
+            (0x8076 << 48, 0xc00d),
+            (5 << 61, 0xbfff),
+        ),
+        ((1 << 63, 0), 0x4400, (0xfff8 << 48, 0xc00c), ONE),
+        ((1, 0x3fff), 0, none, none),
+        (
+            (5 << 61, 0x7fff),
+            0x100,
+            (7 << 61, 0x7fff),
+            (7 << 61, 0x7fff),
+        ),
+    ] {
+        assert_eq!(class(value), kind, "{value:x?}");
+        let apply = |op| arithmetic(op, &[value.0, value.1]);
+        assert_eq!(
+            (apply(Exponent), apply(Fraction)),
+            (exponent, fraction),
+            "{value:x?}"
+        );
+    }
+}
+
 /// The results are the exact ones, computed with fractions and rounded to 64
 /// bits by the format's definition.
 #[test]

@@ -1053,6 +1053,10 @@ fn constant_operations_agree_with_the_interpreter() {
                 applications.push((Operation::Extended(op), args));
             }
         }
+        applications.push((
+            Operation::Extended(ExtendedOp::Class),
+            vec![*significand, *top],
+        ));
         for op in [ExtendedOp::IntegerSignificand, ExtendedOp::IntegerTop] {
             applications.push((Operation::Extended(op), vec![*significand]));
             applications.push((Operation::Extended(op), vec![*top]));

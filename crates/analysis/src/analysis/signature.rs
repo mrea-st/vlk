@@ -4,7 +4,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use vlk_arch::arch::RegisterIndex;
 use vlk_base::target::Isa;
 use vlk_ir::ir::cfg::{Cfg, Forward, Place};
-use vlk_ir::ir::{Block, Call, Expr, Operation, Select, Stmt, StmtKind};
+use vlk_ir::ir::{Block, Call, Expr, Operation, Select, Stmt, StmtKind, StringsCompared};
 use vlk_prototypes::prototypes::preferred;
 use vlk_types::types::{Access, CType, Convention, Param, Precision, Registers};
 
@@ -2720,7 +2720,8 @@ fn vector_operand_type(op: Operation) -> Option<Option<u8>> {
         | Operation::SumLanes(bits)
         | Operation::SumLanesLong { bits, .. }
         | Operation::Pack { from: bits, .. }
-        | Operation::Permute { bits, .. } => Some(Some(bits / 8)),
+        | Operation::Permute { bits, .. }
+        | Operation::CompareStrings(StringsCompared { bits, .. }) => Some(Some(bits / 8)),
         Operation::MultiplyAddPairs => Some(Some(2)),
         Operation::Sha1 { .. } | Operation::Sha256 { .. } => Some(Some(4)),
         Operation::SumAbsoluteDifferences | Operation::Lookup { .. } | Operation::Aes { .. } => {

@@ -1257,7 +1257,7 @@ fn an_extended_value_rounds_to_an_integer_by_the_function_of_its_type() {
 
 #[test]
 fn what_no_c_function_computes_runs_its_x87_instruction() {
-    use vlk_ir::ir::{ExtendedArithmetic, ExtendedOp};
+    use vlk_ir::ir::{Approximated, ExtendedArithmetic, ExtendedOp};
     let halves = |register| {
         let value = Expr::reg(register, 64);
         let (from, quiet) = (Precision::Double, true);
@@ -1277,6 +1277,14 @@ fn what_no_c_function_computes_runs_its_x87_instruction() {
         (
             ExtendedArithmetic::PartialRemainder { nearest: true },
             "vlk_partial_remainder_nearest(",
+        ),
+        (
+            ExtendedArithmetic::Approximate(Approximated::ArcTangent),
+            "vlk_fpatan(",
+        ),
+        (
+            ExtendedArithmetic::Approximate(Approximated::TimesLogarithm),
+            "vlk_fyl2x(",
         ),
     ] {
         for to in [Precision::Single, Precision::Double] {

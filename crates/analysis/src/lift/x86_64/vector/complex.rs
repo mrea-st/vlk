@@ -3,6 +3,7 @@
 use super::super::{Expr, Lifter, Mnemonic, Operation};
 use super::floats::{Floats, fused};
 use super::form::{Form, lane, packed};
+use vlk_ir::ir::Rounding;
 
 /// The width of a number.
 const PAIR: u32 = 32;
@@ -21,7 +22,8 @@ pub(super) fn lift(form: &Form, lifter: &mut Lifter) -> Option<()> {
     let conjugate = matches!(mnemonic, Vfcmulcph | Vfcmaddcph | Vfcmulcsh | Vfcmaddcsh);
     let read: &[u32] = if added { &[1, 2, 0] } else { &[1, 2] };
     let floats = Floats { bits: 16, scalar };
-    let product = |numbers: &[Expr]| product(form, floats, conjugate, numbers);
+    let rounding = form.rounding(lifter);
+    let product = |numbers: &[Expr]| product(rounding, floats, conjugate, numbers);
     if scalar {
         let numbers = read
             .iter()
@@ -47,8 +49,7 @@ pub(super) fn lift(form: &Form, lifter: &mut Lifter) -> Option<()> {
 
 /// The product of the first two numbers, added to a third: that by the real part of the
 /// second is rounded before the other is added to it.
-fn product(form: &Form, floats: Floats, conjugate: bool, numbers: &[Expr]) -> Option<Expr> {
-    let rounding = form.rounding;
+fn product(rounding: Rounding, floats: Floats, conjugate: bool, numbers: &[Expr]) -> Option<Expr> {
     let part = |number: usize, index| lane(&numbers[number..], index, 16);
     let parts = (0..2)
         .map(|index| {

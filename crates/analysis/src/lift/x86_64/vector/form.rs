@@ -6,7 +6,7 @@ use super::super::{
     memory_address,
 };
 use crate::lift::lanes::{complement, replicate};
-use vlk_arch::arch::x86::{K0, vector_slot};
+use vlk_arch::arch::x86::{K0, st, vector_slot};
 use vlk_ir::ir::semantics::mask;
 use vlk_ir::ir::temporaries::{X86_HELD, X86_HELD_COUNT};
 use vlk_ir::ir::{MachineInstruction, RegRef, Rounding};
@@ -22,19 +22,24 @@ pub(in super::super) struct Form<'a> {
     pub(in super::super) first: u32,
     pub(super) mask: Option<RegisterIndex>,
     pub(super) zeroing: bool,
-    /// The rounding the instruction names, else the one the mode is taken to have.
-    pub(in super::super) rounding: Rounding,
+    /// The rounding the instruction names.
+    rounding: Option<Rounding>,
     held: std::cell::Cell<RegisterIndex>,
 }
 
+/// The number of multimedia register 0, past those of the vector registers.
+const MULTIMEDIA: RegisterIndex = 32;
+
 /// The number of a vector register and its slots.
-fn vector(register: Register) -> Option<(RegisterIndex, usize)> {
+pub(super) fn vector(register: Register) -> Option<(RegisterIndex, usize)> {
     let parts = if register.is_zmm() {
         8
     } else if register.is_ymm() {
         4
     } else if register.is_xmm() {
         2
+    } else if register.is_mm() {
+        return Some((MULTIMEDIA + register.number() as RegisterIndex, 1));
     } else {
         return None;
     };
@@ -52,6 +57,9 @@ pub(super) fn length(ins: &Instruction, index: u32) -> Option<usize> {
 }
 
 fn slot(number: RegisterIndex, part: usize) -> RegisterIndex {
+    if number >= MULTIMEDIA {
+        return st((number - MULTIMEDIA) as u16, false);
+    }
     vector_slot(number, part as RegisterIndex).expect("a vector register below 32")
 }
 
@@ -89,10 +97,11 @@ impl<'a> Form<'a> {
             mask,
             zeroing: ins.zeroing_masking(),
             rounding: match ins.rounding_control() {
-                RoundingControl::None | RoundingControl::RoundToNearest => Rounding::NearestEven,
-                RoundingControl::RoundDown => Rounding::Down,
-                RoundingControl::RoundUp => Rounding::Up,
-                RoundingControl::RoundTowardZero => Rounding::TowardZero,
+                RoundingControl::None => None,
+                RoundingControl::RoundToNearest => Some(Rounding::NearestEven),
+                RoundingControl::RoundDown => Some(Rounding::Down),
+                RoundingControl::RoundUp => Some(Rounding::Up),
+                RoundingControl::RoundTowardZero => Some(Rounding::TowardZero),
             },
             held: std::cell::Cell::new(0),
         })
@@ -100,6 +109,18 @@ impl<'a> Form<'a> {
 
     pub(in super::super) fn instruction(&self) -> &'a Instruction {
         self.ins
+    }
+
+    /// The rounding the instruction names, else that of the mode in force.
+    pub(in super::super) fn rounding(&self, lifter: &Lifter) -> Rounding {
+        self.rounding
+            .unwrap_or_else(|| lifter.out.current_rounding())
+    }
+
+    /// `op` rounding so, if it rounds.
+    pub(in super::super) fn rounded(&self, lifter: &Lifter, op: Operation) -> Operation {
+        self.rounding
+            .map_or_else(|| lifter.out.rounded(op), |rounding| op.rounded(rounding))
     }
 
     pub(super) fn legacy(&self) -> bool {
@@ -110,6 +131,21 @@ impl<'a> Form<'a> {
         let held = self.held(lifter);
         lifter.out.stmts.push(Stmt::assign(held, value));
         Expr::reg(held.index, held.width)
+    }
+
+    /// The only output of a machine instruction.
+    pub(super) fn compute(
+        &self,
+        lifter: &mut Lifter,
+        instruction: MachineInstruction,
+        inputs: Vec<Expr>,
+    ) -> Expr {
+        let output = self.held(lifter);
+        lifter
+            .out
+            .stmts
+            .push(Stmt::machine(instruction, inputs, vec![output]));
+        Expr::reg(output.index, output.width)
     }
 
     fn held(&self, lifter: &mut Lifter) -> RegRef {
@@ -378,6 +414,14 @@ impl<'a> Form<'a> {
         let number = self.destination()?;
         let length = values.len();
         self.assign(lifter, number, values);
+        // The sign and the exponent of the x87 register become ones.
+        if number >= MULTIMEDIA {
+            lifter.assign(
+                st((number - MULTIMEDIA) as u16, true),
+                64,
+                Expr::number(0xffff),
+            );
+        }
         if !self.legacy() {
             clear_from(lifter, number, length);
         }
@@ -388,7 +432,9 @@ impl<'a> Form<'a> {
     /// the opmask is clear, and clears the rest of the register.
     pub(super) fn write_lowest(&self, lifter: &mut Lifter, value: Expr, bits: u32) -> Option<()> {
         let value = self.masked_lowest(value, bits)?;
-        self.write_whole(lifter, vec![value, Expr::number(0)])
+        let mut values = vec![value, Expr::number(0)];
+        values.truncate(self.parts);
+        self.write_whole(lifter, values)
     }
 
     /// Writes `value`, one bit for each of `lanes`, to the destination mask register,

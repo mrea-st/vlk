@@ -38,6 +38,24 @@ pub(super) fn memory_address(instruction: &Instruction) -> Option<Expr> {
 
 /// The offset of `instruction`'s operand in memory in its segment.
 pub(super) fn effective_address(instruction: &Instruction) -> Expr {
+    let index = gpr(instruction.memory_index());
+    offset(
+        instruction,
+        index.map(|(index, width)| (Lifter::read_reg(index, width), width)),
+    )
+}
+
+/// The address of the element that `index`, one of those in the index vector, numbers.
+pub(super) fn element_address(instruction: &Instruction, index: Expr) -> Expr {
+    let bits = if instruction.code_size() == iced_x86::CodeSize::Code32 {
+        32
+    } else {
+        64
+    };
+    in_segment(instruction, offset(instruction, Some((index, bits))))
+}
+
+fn offset(instruction: &Instruction, index: Option<(Expr, u8)>) -> Expr {
     if instruction.memory_base() == Register::RIP {
         return Expr::address(instruction.ip_rel_memory_address());
     }
@@ -45,8 +63,8 @@ pub(super) fn effective_address(instruction: &Instruction) -> Expr {
     if let Some((index, width)) = gpr(instruction.memory_base()) {
         address = Some(Lifter::read_reg(index, width));
     }
-    if let Some((index, width)) = gpr(instruction.memory_index()) {
-        let mut value = Lifter::read_reg(index, width);
+    let index_bits = index.as_ref().map(|(_, width)| *width);
+    if let Some((mut value, _)) = index {
         let scale = instruction.memory_index_scale();
         if scale > 1 {
             value = Expr::bin(BinOp::Mul, value, Expr::number(scale as u64));
@@ -71,8 +89,8 @@ pub(super) fn effective_address(instruction: &Instruction) -> Expr {
         });
     }
     let address_bits = gpr(instruction.memory_base())
-        .or_else(|| gpr(instruction.memory_index()))
         .map(|(_, width)| width)
+        .or(index_bits)
         .unwrap_or_else(|| match instruction.code_size() {
             iced_x86::CodeSize::Code32 => 32,
             iced_x86::CodeSize::Code16 => 16,

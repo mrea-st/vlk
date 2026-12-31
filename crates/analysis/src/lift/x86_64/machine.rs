@@ -81,7 +81,7 @@ pub(super) fn lift(lifter: &mut Lifter<'_>, mnemonic: Mnemonic) -> Option<()> {
     Some(())
 }
 
-fn run<const N: usize>(
+pub(super) fn run<const N: usize>(
     lifter: &mut Lifter<'_>,
     instruction: MachineInstruction,
     inputs: Vec<Expr>,

@@ -1,6 +1,6 @@
 //! Operations that work inside 128-bit lanes, each a pair of slots.
 
-use super::super::{BinOp, Expr, LaneOp, Lifter, Mnemonic, Operation};
+use super::super::{BinOp, Cond, Expr, LaneOp, Lifter, Mnemonic, Operation};
 use super::form::{Form, lane, low_bits, packed};
 use crate::lift::lanes::{lane_shift, lanewise, looked_up, narrowed, replicate, window};
 use vlk_ir::ir::AesRound;
@@ -57,6 +57,26 @@ fn pair(mnemonic: Mnemonic, a: Pair, b: Pair, immediate: u8) -> Option<(Pair, u3
                 looked_up(control, Expr::number(0), a.iter().cloned())
             };
             (b.map(chosen), 8)
+        }
+        Vpermilps => {
+            let chosen = |control| {
+                let [low, high] = a.clone();
+                let op = Operation::Permute {
+                    bits: 32,
+                    tables: 2,
+                };
+                Expr::apply(op, vec![control, low, high])
+            };
+            (b.map(chosen), 32)
+        }
+        // The second bit of each half of the control chooses.
+        Vpermilpd => {
+            let chosen = |control| {
+                let [low, high] = a.clone();
+                let second = Expr::bin(BinOp::And, control, Expr::number(2));
+                Expr::select(Cond::Eq, 64, second, Expr::number(0), low, high)
+            };
+            (b.map(chosen), 64)
         }
         Packsswb | Vpacksswb => (pack(16, false), 8),
         Packuswb | Vpackuswb => (pack(16, true), 8),
@@ -121,7 +141,7 @@ fn pair(mnemonic: Mnemonic, a: Pair, b: Pair, immediate: u8) -> Option<(Pair, u3
     })
 }
 
-fn aes_unkeyed(round: AesRound, [low, high]: Pair) -> Pair {
+pub(super) fn aes_unkeyed(round: AesRound, [low, high]: Pair) -> Pair {
     [false, true].map(|part| {
         let key = Expr::number(0);
         let arguments = vec![low.clone(), high.clone(), key.clone(), key];
@@ -215,9 +235,6 @@ pub(super) fn lift(form: &Form, lifter: &mut Lifter) -> Option<()> {
     let last = ins.op_kind(ins.op_count() - 1);
     let by_register = matches!(mnemonic, Mnemonic::Vpermilps | Mnemonic::Vpermilpd)
         && last != iced_x86::OpKind::Immediate8;
-    if by_register {
-        return None;
-    }
     // Byte shifts name the register they shift first, as sources of two are named.
     let source = match mnemonic {
         Mnemonic::Pslldq | Mnemonic::Psrldq => 0,
@@ -239,7 +256,11 @@ pub(super) fn lift(form: &Form, lifter: &mut Lifter) -> Option<()> {
             .map(|(lane, (a, b))| pair(mnemonic, a, b, immediate(lane)))
             .collect::<Option<Vec<_>>>()
     };
-    let results = form.read(source).and_then(one).or_else(two)?;
+    let results = if by_register {
+        two()?
+    } else {
+        form.read(source).and_then(one).or_else(two)?
+    };
     let bits = results.first()?.1;
     let slots = results.into_iter().flat_map(|(pair, _)| pair).collect();
     form.write(lifter, slots, bits)

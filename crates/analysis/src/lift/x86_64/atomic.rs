@@ -1,6 +1,6 @@
 use super::{
     BinOp, Cond, Expr, Flags, Instruction, Lifter, Mnemonic, OpKind, RAX, RDX, RegRef, Stmt, Write,
-    memory_address, memory_width, operand, write_operand,
+    load_at, memory_address, memory_width, operand, write_operand,
 };
 use crate::lift::flags;
 use vlk_arch::arch::RegisterIndex;
@@ -127,14 +127,45 @@ pub(super) fn lift(lifter: &mut Lifter, instruction: &Instruction) -> Option<()>
     Some(())
 }
 
+/// The same without a lock: two loads, and two stores that write what is there where it
+/// differs from what is expected.
+pub(super) fn compare_exchange_unlocked(lifter: &mut Lifter, addr: Expr, width: u8) {
+    let half = width / 2;
+    let bits = half * 8;
+    let above = Expr::bin(BinOp::Add, addr.clone(), Expr::number(half.into()));
+    let low = lifter.out.hold(load_at(addr.clone(), half));
+    let high = lifter.out.hold(load_at(above.clone(), half));
+    let difference = difference([&low, &high], bits);
+    let difference = lifter.out.hold(difference);
+    for (place, new, found) in [(addr, 3, &low), (above, 1, &high)] {
+        let value = Expr::select(
+            Cond::Eq,
+            bits,
+            difference.clone(),
+            Expr::number(0),
+            Lifter::read_reg(new, bits),
+            found.clone(),
+        );
+        lifter.out.store(place, value, half);
+    }
+    finish_wide(lifter, [low, high], difference, bits);
+}
+
+/// Zero where the halves `found` are those expected.
+fn difference(found: [&Expr; 2], half: u8) -> Expr {
+    let [low, high] = found;
+    let differ = |found: &Expr, register| {
+        Expr::bin(BinOp::Xor, found.clone(), Lifter::read_reg(register, half))
+    };
+    Expr::bin(BinOp::Or, differ(low, RAX), differ(high, RDX))
+}
+
 fn wide_compare_exchange(lifter: &mut Lifter, addr: Expr, width: u8) {
     let half = width * 4;
     lifter.out.preserve(Write::Memory);
     for index in [OUTPUT, OUTPUT + 1] {
         lifter.out.preserve(Write::Register(index, None));
     }
-    let low_expected = Lifter::read_reg(RAX, half);
-    let high_expected = Lifter::read_reg(RDX, half);
     lifter.out.stmts.push(Stmt::machine(
         MachineInstruction::Atomic {
             op: AtomicOp::CompareExchange,
@@ -144,9 +175,9 @@ fn wide_compare_exchange(lifter: &mut Lifter, addr: Expr, width: u8) {
         vec![
             addr,
             Lifter::read_reg(3, half),
-            low_expected.clone(),
+            Lifter::read_reg(RAX, half),
             Lifter::read_reg(1, half),
-            high_expected.clone(),
+            Lifter::read_reg(RDX, half),
         ],
         vec![
             RegRef {
@@ -159,13 +190,13 @@ fn wide_compare_exchange(lifter: &mut Lifter, addr: Expr, width: u8) {
             },
         ],
     ));
-    let low = Expr::reg(OUTPUT, half);
-    let high = Expr::reg(OUTPUT + 1, half);
-    let difference = Expr::bin(
-        BinOp::Or,
-        Expr::bin(BinOp::Xor, low.clone(), low_expected),
-        Expr::bin(BinOp::Xor, high.clone(), high_expected),
-    );
+    let [low, high] = [OUTPUT, OUTPUT + 1].map(|index| Expr::reg(index, half));
+    let difference = difference([&low, &high], half);
+    finish_wide(lifter, [low, high], difference, half);
+}
+
+/// The flags, and the registers of what was expected.
+fn finish_wide(lifter: &mut Lifter, [low, high]: [Expr; 2], difference: Expr, half: u8) {
     let equal = Flags::difference(half, difference.clone(), Expr::number(0));
     lifter.set_flags(equal.keeping(flags::ALL & !flags::ZERO, lifter.earlier()));
     // Both decisions are made before either expected register changes.

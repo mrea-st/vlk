@@ -2,8 +2,10 @@
 //! encoding has.
 
 use super::super::{BinOp, Cond, Expr, LaneOp, Lifter, Mnemonic, OpKind, Operation};
-use super::form::{Form, low_bits};
-use crate::lift::lanes::{complement, lanewise};
+use super::form::{Form, lane, low_bits, packed};
+use super::pairs::aes_unkeyed;
+use crate::lift::lanes::{complement, lanewise, looked_up, replicate, replicated};
+use vlk_ir::ir::AesRound;
 use vlk_ir::ir::semantics::mask;
 
 pub(super) fn lift(form: &Form, lifter: &mut Lifter) -> Option<()> {
@@ -30,7 +32,7 @@ pub(super) fn lift(form: &Form, lifter: &mut Lifter) -> Option<()> {
         }
         // The first source's bytes as vectors over GF(2), each
         // multiplied by the matrix in the second source's slot.
-        Vgf2p8affineqb => {
+        Gf2p8affineqb | Vgf2p8affineqb => {
             let (x, matrix) = form.sources()?;
             let op = Operation::Gf2Affine(ins.immediate8());
             let values = x
@@ -40,6 +42,60 @@ pub(super) fn lift(form: &Form, lifter: &mut Lifter) -> Option<()> {
                 .collect();
             form.write(lifter, values, 8)
         }
+        // The same of the inverses in the field of AES, which its substitution holds.
+        Gf2p8affineinvqb | Vgf2p8affineinvqb => {
+            let (x, matrix) = form.sources()?;
+            let op = Operation::Gf2Affine(ins.immediate8());
+            let values = x
+                .chunks(2)
+                .flat_map(|pair| inverses([pair[0].clone(), pair[1].clone()]))
+                .zip(matrix)
+                .map(|(x, matrix)| Expr::apply(op, vec![x, matrix]))
+                .collect();
+            form.write(lifter, values, 8)
+        }
+        Gf2p8mulb | Vgf2p8mulb => {
+            let (a, b) = form.lane_sources(lifter, 8)?;
+            let values = a.into_iter().zip(b).map(|(a, b)| product(a, b)).collect();
+            form.write(lifter, values, 8)
+        }
+        // Eight bits from each place of the slot that a byte of the first source names.
+        Vpmultishiftqb => {
+            let (places, slots) = form.sources()?;
+            let values = places
+                .iter()
+                .zip(slots)
+                .map(|(places, slot)| {
+                    let slot = form.hold(lifter, slot);
+                    let bytes = (0..8)
+                        .map(|index| {
+                            let place = low_bits(lane(std::slice::from_ref(places), index, 8), 6);
+                            let around = Expr::bin(BinOp::Sub, Expr::number(64), place.clone());
+                            let around = low_bits(around, 6);
+                            let right = Expr::bin(BinOp::Shr, slot.clone(), place);
+                            let left = Expr::bin(BinOp::Shl, slot.clone(), around);
+                            low_bits(Expr::bin(BinOp::Or, right, left), 8)
+                        })
+                        .collect();
+                    packed(bytes, 8).pop()
+                })
+                .collect::<Option<_>>()?;
+            form.write(lifter, values, 8)
+        }
+        // One bit of the slot for each byte of the second source.
+        Vpshufbitqmb => {
+            let (slots, places) = form.lane_sources(lifter, 8)?;
+            let bits: Vec<Expr> = (0..8 * form.parts)
+                .map(|index| {
+                    let place = low_bits(lane(&places, index, 8), 6);
+                    low_bits(Expr::bin(BinOp::Shr, slots[index / 8].clone(), place), 1)
+                })
+                .collect();
+            let lanes = bits.len() as u32;
+            form.write_bits(lifter, packed(bits, 1).pop()?, lanes)
+        }
+        Vpconflictd => conflicts(form, lifter, 32),
+        Vpconflictq => conflicts(form, lifter, 64),
         // An immediate names a slot of the same 256 bits for each.
         Vpermq | Vpermpd if ins.op_kind(ins.op_count() - 1) == OpKind::Immediate8 => {
             let source = form.read(1)?;
@@ -64,6 +120,68 @@ pub(super) fn lift(form: &Form, lifter: &mut Lifter) -> Option<()> {
         Vpexpandq | Vexpandpd => expand(form, lifter, 64),
         _ => None,
     }
+}
+
+/// In each lane a bit for every lane below it that holds the same.
+fn conflicts(form: &Form, lifter: &mut Lifter, bits: u32) -> Option<()> {
+    let per_slot = (64 / bits) as usize;
+    let slots: Vec<Expr> = form
+        .read(1)?
+        .into_iter()
+        .map(|slot| form.hold(lifter, slot))
+        .collect();
+    let lanes = (0..per_slot * form.parts)
+        .map(|index| {
+            let value = replicate(lane(&slots, index, bits), bits as u8);
+            let equal = slots
+                .iter()
+                .enumerate()
+                .take(index.div_ceil(per_slot))
+                .map(|(part, slot)| {
+                    let equal = lanewise(LaneOp::Equal, bits as u8, slot.clone(), value.clone());
+                    let equal = Expr::apply(Operation::SignBits(bits as u8), vec![equal]);
+                    let shift = Expr::number((part * per_slot) as u64);
+                    Expr::bin(BinOp::Shl, equal, shift)
+                })
+                .reduce(|all, equal| Expr::bin(BinOp::Or, all, equal));
+            equal.map_or(Expr::number(0), |equal| low_bits(equal, index as u32))
+        })
+        .collect();
+    form.write(lifter, packed(lanes, bits), bits)
+}
+
+/// The products of the bytes in the field of AES: those of the polynomials, whose upper bytes
+/// come back multiplied by what is left of `x^8`, twice, as the first time leaves four bits.
+fn product(a: Expr, b: Expr) -> Expr {
+    let half = |op, a, b| lanewise(op, 8, a, b);
+    let reduced = |high| {
+        half(
+            LaneOp::MulCarryless,
+            high,
+            Expr::number(replicated(0x1b, 8)),
+        )
+    };
+    let low = half(LaneOp::MulCarryless, a.clone(), b.clone());
+    let high = half(LaneOp::MulHighCarryless, a, b);
+    let left = half(
+        LaneOp::MulHighCarryless,
+        high.clone(),
+        Expr::number(replicated(0x1b, 8)),
+    );
+    let sum = Expr::bin(BinOp::Xor, low, reduced(high));
+    Expr::bin(BinOp::Xor, sum, reduced(left))
+}
+
+/// The inverses of the bytes in the field of AES, zero for zero.
+fn inverses(state: [Expr; 2]) -> [Expr; 2] {
+    // The places the last round moves the bytes from, and the affine map after its inverses,
+    // undone.
+    const MOVED: [u64; 2] = [0x0b0e_0104_070a_0d00, 0x0306_090c_0f02_0508];
+    const UNDONE: u64 = 0xa449_9225_4a94_2952;
+    let moved =
+        MOVED.map(|places| looked_up(Expr::number(places), Expr::number(0), state.iter().cloned()));
+    aes_unkeyed(AesRound::EncryptLast, moved)
+        .map(|slot| Expr::apply(Operation::Gf2Affine(5), vec![slot, Expr::number(UNDONE)]))
 }
 
 /// The bits `table` gives for those of the sources, of which it reads only the ones it tells
