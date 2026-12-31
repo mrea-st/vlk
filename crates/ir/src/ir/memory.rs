@@ -182,7 +182,9 @@ pub fn memory_ordering_barrier(stmt: &Stmt) -> bool {
                 | MachineInstruction::ArmExclusive { .. }
                 | MachineInstruction::ArmCacheZero
                 | MachineInstruction::ArmSemihost { .. }
-                | MachineInstruction::WasmMemory { grow: true },
+                | MachineInstruction::WasmMemory { grow: true }
+                | MachineInstruction::WasmWait { .. }
+                | MachineInstruction::WasmNotify,
             ..
         }
     )

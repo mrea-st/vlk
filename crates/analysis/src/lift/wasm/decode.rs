@@ -88,13 +88,13 @@ impl Target<'_> {
         self.from == self.to || self.carried.is_empty()
     }
 
-    /// The stack slot each value leaves, the one it goes to, and its width.
-    pub fn moves(&self) -> impl Iterator<Item = (u32, u32, u8)> {
+    /// The stack slot each value leaves, the one it goes to, and its type.
+    pub fn moves(&self) -> impl Iterator<Item = (u32, u32, ValType)> {
         let Self { from, to, .. } = *self;
         let carried: &[ValType] = if self.in_place() { &[] } else { self.carried };
         (0..)
             .zip(carried)
-            .map(move |(position, ty)| (from + position, to + position, ty.bits()))
+            .map(move |(position, ty)| (from + position, to + position, *ty))
     }
 }
 
@@ -325,16 +325,9 @@ impl<'a> Frame<'a> {
 
 /// Whether the transfer registers hold every parameter and result of `ty`.
 fn transferable(ty: &FuncType) -> Result<(), String> {
-    if ty.params.len().max(ty.results.len()) > (vlk_arch::arch::wasm::TRANSFER) as usize {
+    let registers = |types| ValType::in_registers(types).len();
+    if registers(&ty.params).max(registers(&ty.results)) > vlk_arch::arch::wasm::TRANSFER as usize {
         return Err("more parameters or results than registers".to_owned());
-    }
-    if ty
-        .params
-        .iter()
-        .chain(&ty.results)
-        .any(|ty| *ty == ValType::V128)
-    {
-        return Err("a vector parameter or result".to_owned());
     }
     Ok(())
 }
@@ -367,6 +360,10 @@ struct Validator<'a, 'l> {
     frames: Vec<Frame<'a>>,
     live: bool,
     labels: FxHashSet<u64>,
+    /// Whether a local or the stack has held a vector.
+    vectors: bool,
+    /// The most locals and stack slots so far.
+    most: usize,
 }
 
 impl<'a> Validator<'a, '_> {
@@ -384,7 +381,18 @@ impl<'a> Validator<'a, '_> {
     fn apply(&mut self, takes: usize, gives: &[ValType]) -> Result<(), String> {
         self.stack.truncate(self.top(takes)?);
         self.stack.extend(gives);
+        self.vectors |= gives.contains(&ValType::V128);
         Ok(())
+    }
+
+    /// Whether each local and stack slot has a register, and each vector two.
+    fn fits(&mut self) -> bool {
+        self.most = self.most.max(self.stack.len() + self.locals.len());
+        if self.vectors {
+            self.most < vlk_arch::arch::wasm::UPPER as usize
+        } else {
+            self.most <= LOCAL_LIMIT
+        }
     }
 
     /// A block ends with its results on the stack and nothing else.
@@ -412,9 +420,6 @@ impl<'a> Validator<'a, '_> {
             from: self.top(carried.len())? as u32,
             to: frame.height as u32,
         };
-        if !target.in_place() && carried.contains(&ValType::V128) {
-            return Err("a vector that a branch carries".to_owned());
-        }
         self.labels.extend(target.address);
         self.frames[index].live |= self.frames[index].kind != Kind::Loop;
         Ok(target)
@@ -739,6 +744,8 @@ pub(in crate::lift) fn decode<'a>(
         }],
         live: true,
         labels: FxHashSet::default(),
+        vectors: locals.contains(&ValType::V128),
+        most: 0,
     };
     push(
         Op::Entry {
@@ -765,7 +772,7 @@ pub(in crate::lift) fn decode<'a>(
             _ => Ok((0, Vec::new())),
         }
         .and_then(|effect| {
-            if validator.stack.len() + locals.len() > LOCAL_LIMIT {
+            if !validator.fits() {
                 return Err("more locals and stack slots than registers".to_owned());
             }
             Ok(effect)

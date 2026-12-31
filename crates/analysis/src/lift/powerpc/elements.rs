@@ -2,9 +2,10 @@
 //! orders of elements, sums and products of other widths, and conversions.
 
 use super::super::lanes::{
-    Halving, absolute_difference, complement, doubled_high, halved, held_narrow, interleaved,
-    lane_shift, lanewise, narrowed, negated, neighbours_added, replicate, replicated,
-    reverse_lanes, rotated, selected, shifted_right, widened, window,
+    Halving, absolute_difference, compared_floats, complement, doubled_high, extended_half, floats,
+    halved, held_narrow, high_word, interleaved, lane_shift, lanewise, narrowed, negated,
+    neighbours_added, on_lanes, permuted, replicate, replicated, reverse_lanes, rotated, selected,
+    shifted_right, widened, window, words,
 };
 use super::super::reverse_bytes;
 use super::decode::{FloatArith, FloatTest, Instruction, LaneOp, ScalarOperands};
@@ -740,48 +741,12 @@ fn each((high, low): Halves, f: impl Fn(Expr) -> Expr) -> Halves {
     (f(high), f(low))
 }
 
-fn high_word(value: Expr) -> Expr {
-    Expr::bin(BinOp::Shr, value, Expr::number(32))
-}
-
-fn words(high: Expr, low: Expr) -> Expr {
-    let high = Expr::bin(BinOp::Shl, high, Expr::number(32));
-    Expr::bin(BinOp::Or, high, low)
-}
-
-/// `f` of the double in a half, or of the single in each of its words.
-fn floats(single: bool, args: &[Expr], f: impl Fn(Vec<Expr>) -> Expr) -> Expr {
-    if !single {
-        return f(args.to_vec());
-    }
-    let of = |word: fn(Expr) -> Expr| f(args.iter().cloned().map(word).collect());
-    words(of(high_word), of(low))
-}
-
-/// The lower or upper half of each element of `wide` bits, extended to all of it.
-fn extended_half(wide: u8, value: Expr, upper: bool, signed: bool) -> Expr {
-    let count = u64::from(wide / 2);
-    let up = if upper {
-        value
-    } else {
-        lane_shift(LaneOp::ShiftLeft, wide, value, count)
-    };
-    shifted_right(wide, up, count, (signed, false))
-}
-
-fn multiplied(bits: u8, a: Expr, b: Expr) -> Expr {
-    match bits {
-        64 => Expr::bin(BinOp::Mul, a, b),
-        _ => lanewise(LaneOp::Mul, bits, a, b),
-    }
-}
-
 /// The products of the even or odd elements of `bits` of two halves, at twice the width.
 fn long_product(bits: u8, (a, b): (Expr, Expr), signed: (bool, bool), odd: bool) -> Expr {
     let wide = 2 * bits;
     // The first of two elements is the upper one.
     let part = |value, signed| extended_half(wide, value, !odd, signed);
-    multiplied(wide, part(a, signed.0), part(b, signed.1))
+    on_lanes(LaneOp::Mul, wide, part(a, signed.0), part(b, signed.1))
 }
 
 /// The sum of a sum that wraps only from its one value past the largest, and of `other`,
@@ -800,17 +765,6 @@ fn held_word(value: Expr) -> Expr {
     let (least, most) = (i64::from(i32::MIN) as u64, i64::from(i32::MAX) as u64);
     let value = lanewise(LaneOp::MaxSigned, 64, value, Expr::number(least));
     low(lanewise(LaneOp::MinSigned, 64, value, Expr::number(most)))
-}
-
-/// The bytes of `tables`, the last first, that `control` numbers from the last one.
-fn permuted(tables: &[Expr], control: Expr) -> Expr {
-    let op = Operation::Permute {
-        bits: 8,
-        tables: tables.len() as u8,
-    };
-    let mut args = vec![control];
-    args.extend(tables.iter().cloned());
-    Expr::apply(op, args)
 }
 
 fn byte_reversed(value: Expr) -> Expr {
@@ -865,17 +819,10 @@ fn sigma(bits: u8, value: &Expr, large: bool, second: bool) -> Expr {
 
 /// All ones in each element where the comparison holds.
 fn compared(of: Elements, a: Expr, b: Expr) -> Expr {
-    let holds = |test, args: [Expr; 2]| {
-        let (operation, args) = float_test(test, Precision::Single, args);
-        Expr::apply(operation, args)
-    };
     match of {
         E::CompareFloats(test) => {
-            let of = |word: fn(Expr) -> Expr| {
-                let holds = holds(test, [a.clone(), b.clone()].map(word));
-                low(Expr::bin(BinOp::Sub, Expr::number(0), holds))
-            };
-            words(of(high_word), of(low))
+            let (operation, [a, b]) = float_test(test, Precision::Single, [a, b]);
+            compared_floats(Precision::Single, operation, a, b)
         }
         E::Compare(test, bits) => {
             let is = |a, b| lanewise(LaneOp::Equal, bits, a, b);
@@ -896,11 +843,12 @@ fn compared(of: Elements, a: Expr, b: Expr) -> Expr {
     }
 }
 
-fn float_test(test: FloatTest, p: Precision, [a, b]: [Expr; 2]) -> (Operation, Vec<Expr>) {
+/// The operation of a comparison, and its operands in their order.
+fn float_test(test: FloatTest, p: Precision, [a, b]: [Expr; 2]) -> (Operation, [Expr; 2]) {
     match test {
-        FloatTest::Equal => (Operation::FloatEqual(p), vec![a, b]),
-        FloatTest::Greater => (Operation::FloatLess(p), vec![b, a]),
-        FloatTest::GreaterEqual => (Operation::FloatLessEqual(p), vec![b, a]),
+        FloatTest::Equal => (Operation::FloatEqual(p), [a, b]),
+        FloatTest::Greater => (Operation::FloatLess(p), [b, a]),
+        FloatTest::GreaterEqual => (Operation::FloatLessEqual(p), [b, a]),
     }
 }
 
@@ -1474,7 +1422,7 @@ fn elements(instruction: &Instruction, of: Elements, a: Halves, b: Halves) -> Ha
             (of(a.0, b.0, c.0), of(a.1, b.1, c.1))
         }
         E::MultiplyAdd => {
-            let of = |a, b, c| lanewise(LaneOp::Add, 16, multiplied(16, a, b), c);
+            let of = |a, b, c| lanewise(LaneOp::Add, 16, lanewise(LaneOp::Mul, 16, a, b), c);
             let c = c();
             (of(a.0, b.0, c.0), of(a.1, b.1, c.1))
         }
@@ -1553,9 +1501,8 @@ fn elements(instruction: &Instruction, of: Elements, a: Halves, b: Halves) -> Ha
             (value.clone(), value)
         }
         E::ScalarCompare(test) => {
-            let (operation, args) = float_test(test, Precision::Double, [a.0, b.0]);
-            let holds = Expr::apply(operation, args);
-            let mask = Expr::bin(BinOp::Sub, Expr::number(0), holds);
+            let (operation, [a, b]) = float_test(test, Precision::Double, [a.0, b.0]);
+            let mask = compared_floats(Precision::Double, operation, a, b);
             (mask, Expr::number(0))
         }
         E::CopySign { single } => {

@@ -600,6 +600,28 @@ pub(super) fn render(
         MachineInstruction::WasmMemory { grow: true } => {
             return assign(0, format!("__builtin_wasm_memory_grow(0, {})", input(0)));
         }
+        MachineInstruction::WasmWait { bytes } => {
+            let (expected, bits) = if bytes == 8 {
+                ("long long", 64)
+            } else {
+                ("int", 32)
+            };
+            let call = format!(
+                "__builtin_wasm_memory_atomic_wait{bits}(({expected} *)({}), {}, {})",
+                address(),
+                input(1),
+                input(2)
+            );
+            return assign(0, call);
+        }
+        MachineInstruction::WasmNotify => {
+            let call = format!(
+                "__builtin_wasm_memory_atomic_notify((int *)({}), {})",
+                address(),
+                input(1)
+            );
+            return assign(0, call);
+        }
         MachineInstruction::Xgetbv => return assign(0, format!("_xgetbv({})", input(0))),
         MachineInstruction::Rdtsc => return assign(0, "__rdtsc()".to_owned()),
         MachineInstruction::Rdtscp => {

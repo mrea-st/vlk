@@ -179,7 +179,8 @@ The registers and condition bits are those of 32-bit PowerPC, widened to 64 bits
 ## WebAssembly
 
 [wasm.rs](../crates/analysis/src/lift/wasm.rs) lifts the core instruction set of 32-bit modules with
-multiple values, sign extension, saturating float-to-int conversion, bulk memory and mutable globals.
+multiple values, sign extension, saturating float-to-int conversion, bulk memory, mutable globals and
+128-bit vectors.
 
 - **Locals and operand stack:** each local and each stack slot is a register. A first pass over the
   body gives every instruction its stack height and every branch its target, so the stack's values
@@ -195,4 +196,8 @@ multiple values, sign extension, saturating float-to-int conversion, bulk memory
   call calls through it.
 - **Conversions and memory:** the trapping float-to-int conversions are lifted as the saturating
   ones, which agree wherever they do not trap. `memory.copy` and `memory.fill` become byte loops.
-- **Not supported:** `memory.size`, `memory.grow` and the table instructions.
+- **Vectors:** a vector is two 64-bit registers, and a function takes or returns one as two integers.
+  The instructions on lanes are lifted as those of the other instruction sets are.
+- **Not supported:** the relaxed vector instructions, whose result the engine chooses, vectors in
+  globals, and the instructions on tables and on segments that are not in memory, such as
+  `memory.init`.

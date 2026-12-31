@@ -4,7 +4,7 @@
 //! architecture numbers them. Each operation on lanes acts on the two
 //! doublewords apart.
 
-use super::super::lanes::{selected, window};
+use super::super::lanes::{on_lanes as lanes, selected, window};
 use super::decode::{
     ElementShift, FloatArith, FloatTest, FloatUnary, Instruction, LaneOp, Logic, Op,
     ScalarOperands, VectorMemory,
@@ -55,14 +55,6 @@ fn logical(op: Logic, a: Expr, b: Expr) -> Expr {
         Logic::Nand => invert(Expr::bin(BinOp::And, a, b)),
         Logic::Nor => invert(Expr::bin(BinOp::Or, a, b)),
         Logic::Equivalent => invert(Expr::bin(BinOp::Xor, a, b)),
-    }
-}
-
-fn lanes(op: LaneOp, bits: u8, a: Expr, b: Expr) -> Expr {
-    match (op, bits) {
-        (LaneOp::Add, 64) => Expr::bin(BinOp::Add, a, b),
-        (LaneOp::Sub, 64) => Expr::bin(BinOp::Sub, a, b),
-        _ => Expr::apply(Operation::Lanes(op, bits), vec![a, b]),
     }
 }
 

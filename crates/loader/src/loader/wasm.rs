@@ -55,6 +55,19 @@ impl ValType {
             Self::V128 => 128,
         }
     }
+
+    /// The types of the registers that values of `types` are passed in: a vector takes two.
+    #[must_use]
+    pub fn in_registers(types: &[Self]) -> Vec<Self> {
+        types
+            .iter()
+            .flat_map(|ty| match ty {
+                Self::V128 => &[Self::I64, Self::I64][..],
+                _ => std::slice::from_ref(ty),
+            })
+            .copied()
+            .collect()
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

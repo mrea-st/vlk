@@ -755,8 +755,8 @@ fn follow_wasm_type(signature: &mut Signature, ty: &vlk_loader::loader::wasm::Fu
             }
         }
     };
-    let params = ty
-        .params
+    let passed = ValType::in_registers(&ty.params);
+    let params = passed
         .iter()
         .enumerate()
         .map(|(position, value)| {
@@ -770,10 +770,10 @@ fn follow_wasm_type(signature: &mut Signature, ty: &vlk_loader::loader::wasm::Fu
         })
         .collect();
     signature.params = params;
-    for position in 0..ty.params.len() {
+    for position in 0..passed.len() {
         signature.arguments.insert(position as RegisterIndex);
     }
-    signature.ret = match ty.results.as_slice() {
+    signature.ret = match ValType::in_registers(&ty.results).as_slice() {
         [] => CType::Void,
         [value] => declared(*value, Some(&signature.ret)),
         _ => signature.ret.clone(),

@@ -1542,6 +1542,14 @@ pub enum MachineInstruction {
     WasmMemory {
         grow: bool,
     },
+    /// Sleeps while the integer of `bytes` at the first input is the second one, for so many
+    /// nanoseconds at most, or without an end where they are below zero: 0 when woken, 1 for
+    /// another value there, 2 past the time.
+    WasmWait {
+        bytes: u8,
+    },
+    /// Wakes as many of those that sleep on the first input as the second says: how many.
+    WasmNotify,
     /// `va_start`, as [`va_list::Start`] describes its inputs.
     VaStart(va_list::Start),
     /// `va_arg`, as [`va_list::Arg`] describes its input and output.
@@ -1651,7 +1659,9 @@ impl MachineInstruction {
             | Self::VaArg(_)
             | Self::VaCopy(_)
             | Self::VaEnd(_)
-            | Self::WasmMemory { grow: true } => MachineAccess::Unknown,
+            | Self::WasmMemory { grow: true }
+            | Self::WasmWait { .. }
+            | Self::WasmNotify => MachineAccess::Unknown,
             Self::ArmSystem { .. }
             | Self::RiscvCsr { .. }
             | Self::MipsFloatControl { .. }
@@ -1714,6 +1724,8 @@ impl MachineInstruction {
             | Self::ArmCoprocessor { .. }
             | Self::ArmPrivilegedCall { .. }
             | Self::Fence(_)
+            | Self::WasmWait { .. }
+            | Self::WasmNotify
             | Self::X86Fence { .. } => true,
             Self::ArmSystem { .. }
             | Self::RiscvCsr { .. }

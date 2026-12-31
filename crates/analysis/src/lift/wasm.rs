@@ -7,12 +7,13 @@
 pub mod decode;
 mod opcodes;
 pub mod text;
+mod vector;
 
 use std::collections::BTreeSet;
 use vlk_arch::arch::RegisterIndex;
 
 use rustc_hash::FxHashMap;
-use vlk_arch::arch::wasm::{LOCAL0, SP};
+use vlk_arch::arch::wasm::{LOCAL0, SP, UPPER};
 use vlk_ir::ir::{
     AtomicOp, BinOp, Block, Call, CallOutput, Cond, Expr, Limit, MachineInstruction, Operation,
     Ordering, RegRef, Rounding, Stmt, StmtKind, Unrepresentable,
@@ -24,6 +25,7 @@ use vlk_types::types::{CType, CallKind, Convention, Precision, Registers};
 pub use decode::references;
 use decode::{Instruction, Op, Target, Whole};
 use opcodes::{Meaning, Relation, Row};
+use vector::{parts, transfers};
 
 pub(super) struct Lifter<'a> {
     out: super::Emitter,
@@ -43,25 +45,16 @@ pub(crate) fn call(
     ty: &FuncType,
     clobbers: Option<Registers>,
 ) -> Stmt {
-    let transferred = ty.params.len().max(ty.results.len()) as RegisterIndex;
-    let args = ty
-        .params
-        .iter()
-        .enumerate()
-        .map(|(position, param)| Expr::reg(position as RegisterIndex, param.bits()))
+    let args: Vec<Expr> = transfers(&ty.params)
+        .map(|(register, ..)| Expr::reg(register.index, register.width))
         .collect();
-    let outputs = ty
-        .results
-        .iter()
-        .enumerate()
-        .map(|(position, result)| CallOutput {
-            register: position as RegisterIndex,
-            dest: RegRef {
-                index: position as RegisterIndex,
-                width: result.bits(),
-            },
+    let outputs: Vec<CallOutput> = transfers(&ty.results)
+        .map(|(dest, ..)| CallOutput {
+            register: dest.index,
+            dest,
         })
         .collect();
+    let transferred = args.len().max(outputs.len()) as RegisterIndex;
     Stmt {
         at: None,
         kind: StmtKind::Call(Box::new(Call {
@@ -135,7 +128,7 @@ pub fn listing(module: &Module, bytes: &[u8], addr: u64) -> (Vec<Line>, Option<S
 /// one value.
 #[must_use]
 pub fn result_type(ty: &FuncType) -> Option<CType> {
-    match ty.results.as_slice() {
+    match ValType::in_registers(&ty.results).as_slice() {
         [] => Some(CType::Void),
         [ValType::I32] => Some(CType::I32),
         [ValType::I64] => Some(CType::I64),
@@ -212,11 +205,8 @@ impl<'a> Lifter<'a> {
 
     /// What the function returns, from the transfer registers.
     fn returned(&self) -> Expr {
-        let mut values: Vec<Expr> = self
-            .results
-            .iter()
-            .enumerate()
-            .map(|(position, ty)| Expr::reg(position as RegisterIndex, ty.bits()))
+        let mut values: Vec<Expr> = transfers(&self.results)
+            .map(|(register, ..)| Expr::reg(register.index, register.width))
             .collect();
         match values.len() {
             0 => Expr::number(0),
@@ -228,18 +218,10 @@ impl<'a> Lifter<'a> {
     /// Returns the values on top of a stack `height` high.
     fn return_from(&self, height: u32) -> Vec<Stmt> {
         let below = height - self.results.len() as u32;
-        let mut stmts: Vec<Stmt> = self
-            .results
-            .iter()
-            .enumerate()
-            .map(|(position, ty)| {
-                Stmt::assign(
-                    RegRef {
-                        index: position as RegisterIndex,
-                        width: ty.bits(),
-                    },
-                    self.read(below + position as u32, ty.bits()),
-                )
+        let mut stmts: Vec<Stmt> = transfers(&self.results)
+            .map(|(register, position, part)| {
+                let from = self.slot(below + position) + part;
+                Stmt::assign(register, Expr::reg(from, register.width))
             })
             .collect();
         stmts.push(Stmt::ret(self.returned()));
@@ -252,12 +234,10 @@ impl<'a> Lifter<'a> {
         let Some(address) = target.address else {
             return self.return_from(height);
         };
-        let moves = target.moves().map(|(from, to, width)| {
-            let dest = RegRef {
-                index: self.slot(to),
-                width,
-            };
-            Stmt::assign(dest, self.read(from, width))
+        let moves = target.moves().flat_map(|(from, to, ty)| {
+            parts(self.slot(to), ty)
+                .zip(parts(self.slot(from), ty))
+                .map(|(dest, from)| Stmt::assign(dest, Expr::reg(from.index, from.width)))
         });
         moves.chain([Stmt::branch(address)]).collect()
     }
@@ -313,9 +293,13 @@ impl<'a> Lifter<'a> {
         let module = self.module;
         let ty = &module.types[ty as usize];
         let below = height - ty.params.len() as u32;
-        for (position, param) in (0..).zip(&ty.params) {
-            let value = self.read(below + position, param.bits());
-            self.assign(position, param.bits(), value);
+        for (register, position, part) in transfers(&ty.params) {
+            let from = self.slot(below + position) + part;
+            self.assign(
+                register.index,
+                register.width,
+                Expr::reg(from, register.width),
+            );
         }
         let kind = if tail {
             CallKind::Tail
@@ -327,9 +311,10 @@ impl<'a> Lifter<'a> {
             self.out.stmts.push(Stmt::ret(self.returned()));
             return true;
         }
-        for (position, result) in (0..).zip(&ty.results) {
-            let value = Expr::reg(position, result.bits());
-            self.set(below + position, result.bits(), value);
+        for (register, position, part) in transfers(&ty.results) {
+            let to = self.slot(below + position) + part;
+            let value = Expr::reg(register.index, register.width);
+            self.assign(to, register.width, value);
         }
         false
     }
@@ -390,17 +375,15 @@ impl<'a> Lifter<'a> {
         match &instruction.op {
             Op::Entry { params, locals } => {
                 self.locals = locals.len() as RegisterIndex;
-                for (index, ty) in locals.iter().enumerate() {
-                    // No register holds a vector.
-                    if *ty == ValType::V128 {
-                        continue;
+                let (params, others) = locals.split_at(*params);
+                for (register, local, part) in transfers(params) {
+                    let value = Expr::reg(register.index, register.width);
+                    self.assign(Self::local(local) + part, register.width, value);
+                }
+                for (local, ty) in (params.len() as u32..).zip(others) {
+                    for part in parts(Self::local(local), *ty) {
+                        self.assign(part.index, part.width, Expr::number(0));
                     }
-                    let value = if index < *params {
-                        Expr::reg(index as RegisterIndex, ty.bits())
-                    } else {
-                        Expr::number(0)
-                    };
-                    self.assign(Self::local(index as u32), ty.bits(), value);
                 }
                 false
             }
@@ -488,8 +471,16 @@ impl<'a> Lifter<'a> {
                 if *table != 0 {
                     let FuncType { params, results } = &self.module.types[*ty as usize];
                     let below = h - 1 - params.len() as u32;
-                    let first = if tail { 0 } else { self.slot(below) };
-                    self.unsupported(&instruction.op, (first..).take(results.len()).collect());
+                    let writes = transfers(results)
+                        .map(|(register, position, part)| {
+                            if tail {
+                                register.index
+                            } else {
+                                self.slot(below + position) + part
+                            }
+                        })
+                        .collect();
+                    self.unsupported(&instruction.op, writes);
                     if tail {
                         self.out.stmts.push(Stmt::ret(self.returned()));
                     }
@@ -498,16 +489,32 @@ impl<'a> Lifter<'a> {
                 let through = self.read(h - 1, 32);
                 self.call(tail, None, Some(through), *ty, h - 1)
             }
-            Op::Select | Op::LocalGet(_) | Op::GlobalGet(_) if width == 128 => {
-                let taken = if matches!(instruction.op, Op::Select) {
-                    3
-                } else {
-                    0
-                };
-                self.unsupported(&instruction.op, vec![self.slot(h - taken)]);
+            Op::Select if width == 128 => {
+                let test = self.read(h - 1, 32);
+                let (a, b) = (self.vector_at(h - 3), self.vector_at(h - 2));
+                let value = (choose(test.clone(), a.0, b.0), choose(test, a.1, b.1));
+                self.set_vector(h - 3, value, h);
                 false
             }
-            Op::LocalSet(_) | Op::LocalTee(_) | Op::GlobalSet(_) if width == 128 => {
+            Op::LocalGet(local) if width == 128 => {
+                let from = Self::local(*local);
+                let value = (Expr::reg(from, 64), Expr::reg(from + UPPER, 64));
+                self.set_vector(h, value, h);
+                false
+            }
+            Op::LocalSet(local) | Op::LocalTee(local) if width == 128 => {
+                let (low, high) = self.vector_at(h - 1);
+                self.assign(Self::local(*local), 64, low);
+                self.assign(Self::local(*local) + UPPER, 64, high);
+                false
+            }
+            // A global has room for 64 bits.
+            Op::GlobalGet(_) if width == 128 => {
+                let slot = self.slot(h);
+                self.unsupported(&instruction.op, vec![slot, slot + UPPER]);
+                false
+            }
+            Op::GlobalSet(_) if width == 128 => {
                 self.unsupported(&instruction.op, Vec::new());
                 false
             }
@@ -600,6 +607,16 @@ impl<'a> Lifter<'a> {
         }
     }
 
+    /// The address in the slot `first`, which may be one in the stack, and `offset`.
+    fn address(&self, first: u32, instruction: &Instruction<'_>, offset: u64) -> Expr {
+        let bits = if instruction.whole == Whole::Yes {
+            64
+        } else {
+            32
+        };
+        Expr::bin(BinOp::Add, self.read(first, bits), Expr::number(offset))
+    }
+
     /// An instruction of the table; whether it ends the block.
     fn plain(
         &mut self,
@@ -618,15 +635,7 @@ impl<'a> Lifter<'a> {
         let operands = || (0..row.takes.len()).map(operand).collect();
         let bits = row.takes.first().map_or(0, |ty| ty.bits());
         let result = row.gives.map_or(0, ValType::bits);
-        let address = || {
-            let bits = if instruction.whole == Whole::Yes {
-                64
-            } else {
-                32
-            };
-            let offset = Expr::number(u64::from(immediates[0]));
-            Expr::bin(BinOp::Add, self.read(first, bits), offset)
-        };
+        let address = || self.address(first, instruction, immediates[0].into());
         let value = match row.meaning {
             Meaning::EqualsZero => Expr::holds(Cond::Eq, bits, operand(0), Expr::number(0)),
             Meaning::Compare(cond) => Expr::holds(cond, bits, operand(0), operand(1)),
@@ -755,6 +764,21 @@ impl<'a> Lifter<'a> {
                     .push(Stmt::machine(fence, Vec::new(), Vec::new()));
                 return false;
             }
+            Meaning::Wait(_) | Meaning::Notify => {
+                let mut inputs: Vec<Expr> = operands();
+                inputs[0] = address();
+                let output = RegRef {
+                    index: self.slot(first),
+                    width: 32,
+                };
+                let instruction = match row.meaning {
+                    Meaning::Wait(bytes) => MachineInstruction::WasmWait { bytes },
+                    _ => MachineInstruction::WasmNotify,
+                };
+                let stmt = Stmt::machine(instruction, inputs, vec![output]);
+                self.out.stmts.push(stmt);
+                return false;
+            }
             Meaning::MemorySize | Meaning::MemoryGrow => {
                 let grow = matches!(row.meaning, Meaning::MemoryGrow);
                 let output = RegRef {
@@ -774,9 +798,14 @@ impl<'a> Lifter<'a> {
                 self.fill(first, pc, instruction.next);
                 return true;
             }
-            Meaning::Unmodelled => {
-                let writes = row.gives.map(|_| self.slot(first));
-                self.unsupported(&instruction.op, writes.into_iter().collect());
+            Meaning::Unmodelled | Meaning::Vector(vector::Vector::Relaxed) => {
+                let written = |ty| parts(self.slot(first), ty).map(|part| part.index);
+                let writes = row.gives.into_iter().flat_map(written).collect();
+                self.unsupported(&instruction.op, writes);
+                return false;
+            }
+            Meaning::Vector(of) => {
+                self.vector(of, row, immediates, instruction);
                 return false;
             }
         };

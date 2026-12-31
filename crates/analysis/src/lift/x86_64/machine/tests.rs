@@ -113,6 +113,8 @@ fn source(instruction: MachineInstruction, inputs: &[u64]) -> Result<Vec<u64>, &
         | MachineInstruction::ArmCacheZero
         | MachineInstruction::ArmSemihost { .. }
         | MachineInstruction::WasmMemory { .. }
+        | MachineInstruction::WasmWait { .. }
+        | MachineInstruction::WasmNotify
         | MachineInstruction::ArmPacGeneric => panic!("instruction of another machine in x86 test"),
     })
 }

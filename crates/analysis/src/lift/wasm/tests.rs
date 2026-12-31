@@ -562,6 +562,99 @@ fn loads_and_stores_take_the_bytes_the_specification_says() {
     }
 }
 
+/// The results an engine gave. Each line of the file has the name of an instruction, the code of
+/// a function of three vectors in six halves, which folds what the instruction gives into one
+/// number, and that number for each line of operands. The memory at 0x40 holds `words`. A NaN is
+/// made zero, as an engine may give any.
+#[test]
+fn vector_operations_give_what_an_engine_gives() {
+    let (mut memory, mut operands, mut cases) = (Vec::new(), Vec::new(), Vec::new());
+    let number = |text: &str| u64::from_str_radix(text, 16).expect("a hexadecimal number");
+    for line in include_str!("vectors.txt").lines() {
+        let mut fields = line.split(' ');
+        match fields.next().expect("a name") {
+            "words" => {
+                memory = (0..)
+                    .map(|word| 0x40 + 8 * word)
+                    .zip(fields.map(number))
+                    .collect()
+            }
+            "operands" => operands.push(fields.map(number).collect::<Vec<u64>>()),
+            name => {
+                let code = fields.next().expect("the code");
+                let code = (0..code.len() / 2)
+                    .map(|byte| number(&code[2 * byte..2 * byte + 2]) as u8)
+                    .collect();
+                cases.push((name, code, fields.map(number).collect::<Vec<u64>>()));
+            }
+        }
+    }
+    let functions: Vec<Function> = cases
+        .iter_mut()
+        .map(|(_, code, _)| Function {
+            params: vec![I64; 6],
+            results: vec![I64],
+            code: std::mem::take(code),
+        })
+        .collect();
+    let mut wrong = Vec::new();
+    for ((name, _, results), ir) in cases.iter().zip(&lifted("engine", &functions)) {
+        for (operands, expected) in operands.iter().zip(results) {
+            let outcome = run(ir, operands, &memory);
+            if !matches!(outcome, Outcome::Return { value, .. } if value == *expected) {
+                wrong.push(format!(
+                    "{name}{operands:x?}: {outcome:x?}, not {expected:#x}"
+                ));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// A vector goes through locals, a branch that moves it, a selection, and a call that passes it
+/// in two registers and gives it back in two.
+#[test]
+fn vectors_move_as_their_two_halves() {
+    let swap = Function {
+        params: vec![V128, I32, V128],
+        results: vec![V128],
+        // A block of two values, of which the branch carries the upper one past the lower.
+        code: [
+            &[0x02, V128, 0x20, 0, 0x20, 2, 0x20, 0, 0x20, 1, 0x1b][..],
+            &[0x0c, 0, 0x0b],
+        ]
+        .concat(),
+    };
+    let caller = Function {
+        params: vec![I64, I64, I32],
+        results: vec![I64],
+        code: [
+            &[0x20, 0, 0xfd, 18, 0x20, 2, 0x20, 1, 0xfd, 18, 0x10, 0][..],
+            &[0xfd, 29, 1],
+        ]
+        .concat(),
+    };
+    let lifted = lifted("halves", &[swap, caller]);
+    for (test, expected) in [(1, 6), (0, 5)] {
+        let outcome = run(&lifted[0], &[5, 5, test, 6, 6], &[]);
+        assert!(
+            matches!(outcome, Outcome::Return { value, .. } if value == expected),
+            "{outcome:x?}\n{}",
+            lifted[0].render()
+        );
+    }
+    let passed = lifted[1]
+        .code
+        .blocks
+        .iter()
+        .flat_map(|block| &block.stmts)
+        .find_map(|stmt| match &stmt.kind {
+            StmtKind::Call(call) => Some((call.args.as_ref()?.len(), call.outputs.len())),
+            _ => None,
+        });
+    assert_eq!(passed, Some((5, 2)));
+}
+
 /// `memory.copy` moves the bytes as if through a buffer, wherever the two
 /// ranges overlap, and `memory.fill` writes the low byte of its value. The
 /// other bytes keep what they held.
@@ -878,8 +971,9 @@ fn code_goes_on_after_an_operation_on_vectors() {
         params: vec![I32],
         results: vec![I32],
         code: [
-            &[0x02, V128, 0x20, 0, 0xfd, 17, 0x0b][..],
-            &[0x20, 0, 0xfd, 17, 0xfd, 0xae, 1, 0xfd, 27, 2, 0x1a],
+            &[0x02, V128, 0x20, 0, 0xfd, 17, 0x0b, 0x1a][..],
+            &[0x20, 0, 0xfd, 17, 0x20, 0, 0xfd, 17, 0x20, 0, 0xfd, 17],
+            &[0xfd, 0x85, 2, 0xfd, 27, 2, 0x1a],
             &[0x20, 0, 0x41, 1, 0x6a],
         ]
         .concat(),
@@ -893,21 +987,13 @@ fn code_goes_on_after_an_operation_on_vectors() {
         .flat_map(|block| &block.stmts)
         .filter_map(|stmt| match &stmt.kind {
             StmtKind::Unsupported { text, writes, .. } => {
-                assert_eq!(writes.as_ref().map(Vec::len), Some(1));
+                assert_eq!(writes.as_ref().map(Vec::len), Some(2));
                 Some(text.as_str())
             }
             _ => None,
         })
         .collect();
-    assert_eq!(
-        texts,
-        [
-            "i32x4.splat",
-            "i32x4.splat",
-            "i32x4.add",
-            "i32x4.extract_lane 2"
-        ]
-    );
+    assert_eq!(texts, ["f32x4.relaxed_madd"]);
     assert!(matches!(
         ir.code.blocks.last().and_then(|block| block.stmts.last()),
         Some(Stmt {
@@ -1006,6 +1092,53 @@ fn the_size_of_the_memory_is_asked_of_the_machine() {
         })
         .collect();
     assert_eq!(grows, [true, false]);
+}
+
+#[test]
+fn a_thread_waits_at_the_address_past_the_offset() {
+    let functions = [
+        (vec![I32, I32, I64], [0xfe, 1, 2, 4]),
+        (vec![I32, I64, I64], [0xfe, 2, 3, 8]),
+        (vec![I32, I32], [0xfe, 0, 2, 4]),
+    ]
+    .map(|(params, code)| Function {
+        code: (0..params.len() as u8)
+            .flat_map(|local| [0x20, local])
+            .chain(code)
+            .collect(),
+        params,
+        results: vec![I32],
+    });
+    let machines: Vec<(MachineInstruction, usize, String)> = lifted("wait", &functions)
+        .iter()
+        .flat_map(|ir| ir.code.blocks.iter().flat_map(|block| &block.stmts))
+        .filter_map(|stmt| match &stmt.kind {
+            StmtKind::Machine {
+                instruction,
+                inputs,
+                ..
+            } => Some((*instruction, inputs.len(), format!("{:?}", inputs[0]))),
+            _ => None,
+        })
+        .collect();
+    let kinds: Vec<(MachineInstruction, usize)> = machines
+        .iter()
+        .map(|(instruction, inputs, _)| (*instruction, *inputs))
+        .collect();
+    assert_eq!(
+        kinds,
+        [
+            (MachineInstruction::WasmWait { bytes: 4 }, 3),
+            (MachineInstruction::WasmWait { bytes: 8 }, 3),
+            (MachineInstruction::WasmNotify, 2),
+        ]
+    );
+    assert!(
+        machines
+            .iter()
+            .all(|(_, _, address)| address.contains("Add")),
+        "{machines:?}"
+    );
 }
 
 #[test]

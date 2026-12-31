@@ -343,6 +343,9 @@ pub mod wasm {
     pub const LOCAL0: RegisterIndex = 0x200;
     /// The first register past those a function may name.
     pub const LOCAL_END: RegisterIndex = 0x1000;
+    /// How far past the register of a vector's lower half that of its upper half lies: a
+    /// function that holds a vector has half as many locals and slots.
+    pub const UPPER: RegisterIndex = (LOCAL_END - LOCAL0) / 2;
 
     /// Where the code, the imported functions and the globals lie: past
     /// the 4 GiB of linear memory a 32-bit address reaches, which keeps its

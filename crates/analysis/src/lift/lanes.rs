@@ -4,6 +4,8 @@ use vlk_ir::ir::semantics::mask;
 use vlk_ir::ir::{BinOp, Cond, Expr, LaneOp, Operation, Rounding};
 use vlk_types::types::Precision;
 
+use super::registers::low;
+
 /// The lanes of an instruction on floats of `bits` as the floats it is computed with: for
 /// halves the doubles that hold them, a signaling NaN as one.
 pub(super) fn computed_as(bits: u32, lanes: Vec<Expr>) -> Vec<Expr> {
@@ -575,4 +577,83 @@ pub(super) fn mixed_sum(bits: u8, first: Expr, second: Expr, signed: bool) -> Ex
         LaneOp::AddSaturatingSigned
     };
     flipped(lanewise(op, bits, flipped(first), second))
+}
+
+pub(super) fn high_word(value: Expr) -> Expr {
+    Expr::bin(BinOp::Shr, value, Expr::number(32))
+}
+
+pub(super) fn words(high: Expr, low: Expr) -> Expr {
+    let high = Expr::bin(BinOp::Shl, high, Expr::number(32));
+    Expr::bin(BinOp::Or, high, low)
+}
+
+/// `f` of the double in a half, or of the single in each of its words.
+pub(super) fn floats(single: bool, args: &[Expr], f: impl Fn(Vec<Expr>) -> Expr) -> Expr {
+    if !single {
+        return f(args.to_vec());
+    }
+    let of = |word: fn(Expr) -> Expr| f(args.iter().cloned().map(word).collect());
+    words(of(high_word), of(low))
+}
+
+/// The lower or upper half of each element of `wide` bits, extended to all of it.
+pub(super) fn extended_half(wide: u8, value: Expr, upper: bool, signed: bool) -> Expr {
+    let count = u64::from(wide / 2);
+    let up = if upper {
+        value
+    } else {
+        lane_shift(LaneOp::ShiftLeft, wide, value, count)
+    };
+    shifted_right(wide, up, count, (signed, false))
+}
+
+/// The operation on each lane, a plain one where a lane is the whole half.
+pub(super) fn on_lanes(op: LaneOp, bits: u8, a: Expr, b: Expr) -> Expr {
+    let plain = match op {
+        LaneOp::Add => BinOp::Add,
+        LaneOp::Sub => BinOp::Sub,
+        LaneOp::Mul => BinOp::Mul,
+        _ => return lanewise(op, bits, a, b),
+    };
+    if bits == 64 {
+        Expr::bin(plain, a, b)
+    } else {
+        lanewise(op, bits, a, b)
+    }
+}
+
+/// Each lane shifted by `count`, which is below the width of a lane.
+pub(super) fn shifted_lanes(op: LaneOp, bits: u8, value: Expr, count: Expr) -> Expr {
+    let plain = match op {
+        LaneOp::ShiftLeft => BinOp::Shl,
+        LaneOp::ShiftRight => BinOp::Shr,
+        LaneOp::ShiftRightSigned => BinOp::Sar,
+        _ => return lanewise(op, bits, value, count),
+    };
+    if bits == 64 {
+        Expr::op(plain, 64, value, count)
+    } else {
+        lanewise(op, bits, value, count)
+    }
+}
+
+/// All ones in each float's place where `test` holds of the two.
+pub(super) fn compared_floats(p: Precision, test: Operation, a: Expr, b: Expr) -> Expr {
+    let single = p == Precision::Single;
+    floats(single, &[a, b], |args| {
+        let mask = Expr::bin(BinOp::Sub, Expr::number(0), Expr::apply(test, args));
+        if single { low(mask) } else { mask }
+    })
+}
+
+/// The bytes of `tables`, the halves of a table with its lowest first, that `control` numbers.
+pub(super) fn permuted(tables: &[Expr], control: Expr) -> Expr {
+    let op = Operation::Permute {
+        bits: 8,
+        tables: tables.len() as u8,
+    };
+    let mut args = vec![control];
+    args.extend(tables.iter().cloned());
+    Expr::apply(op, args)
 }
