@@ -24,6 +24,8 @@ use crate::conventions::words::{
     result_registers, scalar_layout, stack_bytes, stack_first, wide, word,
 };
 
+pub(crate) use callers::calls;
+
 pub(crate) const TEMPORARIES: [RegisterIndex; 4] = vlk_ir::ir::temporaries::PAIR_RESULTS;
 
 pub(crate) fn types(program: &Program, address: u64) -> Option<(Vec<CType>, CType)> {

@@ -405,7 +405,7 @@ impl Lifter<'_> {
         {
             let (before, chosen) = self.out.stmts.split_at_mut(first);
             for write in chosen.iter() {
-                complete_choice(before, write);
+                complete_choice(before, write, false);
             }
             return false;
         }
@@ -551,11 +551,24 @@ fn select_writes(
     true
 }
 
+/// Has the first of two opposite conditional writes of a register run in either case, once
+/// [`super::choices::forget_unchosen`] has looked for the reads of what the register held.
+pub(super) fn complete_choices(blocks: &mut [Block]) {
+    for block in blocks {
+        for position in 1..block.stmts.len() {
+            let (before, rest) = block.stmts.split_at_mut(position);
+            complete_choice(before, &rest[0], true);
+        }
+    }
+}
+
 /// Where `write` keeps the value of a register unless a condition holds, and the last write
 /// of the register in `before` was made where the opposite one holds, has that one write in
 /// either case: `write` replaces what it leaves wherever it did not run. The two then keep
-/// nothing of what the register held. Nothing between them may change what decides.
-fn complete_choice(before: &mut [Stmt], write: &Stmt) {
+/// nothing of what the register held. Nothing between them may change what decides. A first
+/// write of what it makes of the register reads that in either case then, so it is left to
+/// [`complete_choices`] unless `reading`.
+fn complete_choice(before: &mut [Stmt], write: &Stmt, reading: bool) {
     let chosen = |stmt: &Stmt| match &stmt.kind {
         StmtKind::Assign { dest, value } => {
             super::choices::keeping(value, dest.index).map(|select| (dest.index, select.clone()))
@@ -582,6 +595,7 @@ fn complete_choice(before: &mut [Stmt], write: &Stmt) {
         {
             if first.cond == write.cond.invert()
                 && first.els == write.els
+                && (reading || !vlk_ir::ir::visit::reads_register(&first.then, register))
                 && (first.width, &first.lhs, &first.rhs) == (write.width, &lhs, &rhs)
                 && let StmtKind::Assign { value, .. } = &mut stmt.kind
             {

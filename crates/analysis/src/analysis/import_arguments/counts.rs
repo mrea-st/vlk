@@ -2,8 +2,8 @@
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use vlk_arch::arch::RegisterIndex;
-use vlk_ir::ir::visit::low_word;
-use vlk_ir::ir::{BinOp, Block, Cond, Expr, Stmt, StmtKind, cfg};
+use vlk_ir::ir::visit::{low_word, reads_register, statement_writes_register};
+use vlk_ir::ir::{BinOp, Block, Cond, Expr, Stmt, StmtKind, cfg, is_temp};
 use vlk_loader::loader::Image;
 use vlk_program::program::IntegersShown;
 use vlk_types::types::Convention;
@@ -28,6 +28,8 @@ pub(super) struct Values {
     pub computed: u16,
     /// Those the code before the call loads or stores through, or copies to another of them.
     pub elsewhere: u16,
+    /// Those the code before the call stores through or compares with another value.
+    pub spent: u16,
     /// Those the function only keeps in its frame of what it was entered with.
     pub stored: u16,
     /// The first, where the function is found from what it holds.
@@ -240,16 +242,18 @@ fn copied(stmts: &[Stmt], [one, other]: [RegisterIndex; 2]) -> bool {
 
 /// What the call at `site` through a pointer passes that surely passes `count`. What it writes to
 /// the next registers on every way and does not use before is mostly there for it, though other
-/// code reads it too. Of a function called by its name the other calls would show that.
+/// code reads it too. Of a function called by its name the other calls would show that. A test
+/// against a constant may guard the call, and a value kept in memory may be passed as well.
 pub(super) fn with_unused(site: &Site, mut count: Count, shown: IntegersShown) -> Count {
     let limit = shown.empty.max(shown.set).min(site.integers.len());
-    let used = site.values.computed | site.values.elsewhere | site.values.popped;
+    let values = &site.values;
+    let used = values.computed | values.elsewhere | values.spent | values.popped;
     while count.known < limit
         && matches!(
             site.integers[count.known],
             Register::Held | Register::Shared
         )
-        && Values::has(site.values.written & !used, count.known)
+        && Values::has(values.written & !used, count.known)
     {
         count = Count {
             known: count.known + 1,
@@ -353,6 +357,33 @@ impl Ways {
             before
         });
         before.contains(&used.0)
+    }
+}
+
+/// Whether the statement at `position` stores to an address made with `register`, or compares
+/// what it holds, or a copy for the flags, with another value than a constant. What is computed
+/// of it may only tell whether it overflowed.
+pub(super) fn spends(stmts: &[Stmt], position: usize, register: RegisterIndex) -> bool {
+    let compares = |stmt: &Stmt, register: RegisterIndex| {
+        let StmtKind::Brif { lhs, rhs, .. } = &stmt.kind else {
+            return false;
+        };
+        [(lhs, rhs), (rhs, lhs)].into_iter().any(|(one, other)| {
+            read(one) == Some(register) && !matches!(low_word(other), Expr::Const(..))
+        })
+    };
+    let stmt = &stmts[position];
+    match &stmt.kind {
+        StmtKind::Store { addr, .. } => reads_register(addr, register),
+        StmtKind::Assign { dest, value }
+            if is_temp(dest.index) && read(value) == Some(register) =>
+        {
+            stmts[position + 1..]
+                .iter()
+                .take_while(|stmt| !statement_writes_register(stmt, dest.index))
+                .any(|stmt| compares(stmt, dest.index))
+        }
+        _ => compares(stmt, register),
     }
 }
 

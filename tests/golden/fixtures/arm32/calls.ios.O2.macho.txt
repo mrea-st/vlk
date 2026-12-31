@@ -11,6 +11,7 @@
 0x12ea 54 _call_sum9 symtab,dynamic,entry
 0x1320 192 _sum_varargs symtab,dynamic
 /* vlk prelude */
+#include <stdarg.h>
 #include <stdint.h>
 
 struct S1 { uint64_t f_0; uint64_t f_8; };
@@ -169,34 +170,36 @@ int32_t call_sum9(int32_t a0) {
 == 0x1320 _sum_varargs
 -- decompile
 /* vlk pseudo-C: _sum_varargs @ 0x1320 */
-int32_t sum_varargs(int32_t a0, int32_t a1, int32_t a2, int32_t a3) {
+int32_t sum_varargs(int32_t a0, ...) {
+    va_list varargs;
+    va_start(varargs, a0);
     uint32_t v7;
-    uintptr_t v10;
+    int32_t v10;
     int32_t v11;
-    _Alignas(16) struct __attribute__((packed)) { uint32_t f_0; uint32_t f_4; uint32_t f_8; } local_0; /* [sp-c] */
-    uint32_t *local_1; /* [sp-10] */
+    _Alignas(16) struct __attribute__((packed)) { uint32_t f_0; uint8_t gap_4[0xc]; } local_0; /* [sp-10] */
 
-    local_0 = (__typeof__(local_0)){ a1, a2, a3 };
-    local_1 = &local_0.f_0;
+    uint32_t v4 = (uint32_t)varargs;
+    local_0.f_0 = v4;
     if (a0 < 1) {
+        va_end(varargs);
         return 0;
     }
-    uintptr_t v1 = (uintptr_t)(&local_0.f_0);
+    int32_t v1 = v4;
     if ((uint32_t)a0 >= 8) {
-        uintptr_t v3 = (uintptr_t)&local_1;
-        uintptr_t v2 = v1 + ((uint64_t)a0 << 2);
-        if ((uintptr_t)&local_1 < v2) {
-            v3 = v1;
-            v2 = (uintptr_t)(&local_0.f_0);
+        uintptr_t v3 = (uintptr_t)(&local_0.f_0);
+        uint32_t v2 = v1 + ((uint64_t)a0 << 2);
+        if ((uint32_t)(uintptr_t)(&local_0.f_0) < v2) {
+            v3 = (uint32_t)v1;
+            v2 = v4;
         }
-        if (v3 >= v2) {
+        if ((uint32_t)v3 >= v2) {
             struct vlk_vector vector = { .low.u64 = 0, .high.u64 = 0 };
             v7 = a0 & 0x7ffffffc;
-            v10 = v1 + ((uint64_t)(int32_t)v7 << 2);
+            v10 = v1 + (v7 << 2);
             uint32_t v21 = v7;
             do {
-                uint64_t v12 = v1 * 0x100000001;
-                v1 += 16;
+                uint64_t v12 = (uint64_t)(uint32_t)v1 * 0x100000001;
+                v1 += 16U;
                 v21 -= 4;
                 struct S1 *v15 = (struct S1 *)vlk_add_lanes32(v12, 0);
                 vector.low.u64 = vlk_add_lanes32(v15->f_0, vector.low.u64);
@@ -205,6 +208,7 @@ int32_t sum_varargs(int32_t a0, int32_t a1, int32_t a2, int32_t a3) {
             uint64_t v22 = vlk_add_lanes32(vector.low.u64, vector.high.u64);
             v11 = v22 + (v22 >> 32);
             if (a0 == v7) {
+                va_end(varargs);
                 return v11;
             }
         } else {
@@ -218,13 +222,14 @@ int32_t sum_varargs(int32_t a0, int32_t a1, int32_t a2, int32_t a3) {
         v10 = v1;
     }
     uint32_t v18 = a0 - v7;
-    uintptr_t v19 = v10 + 4;
+    uintptr_t v19 = (uint64_t)(uint32_t)v10 + 4;
     do {
-        local_1 = (uint32_t *)v19;
+        local_0.f_0 = v19;
         --v18;
-        uint32_t v23 = *(uint32_t *)(v19 - 0x4);
+        uint32_t v23 = *(uint32_t *)((v19 - 4) & 0xffffffff);
         v19 += 4;
         v11 += v23;
     } while (v18 != 0);
+    va_end(varargs);
     return v11;
 }

@@ -3,14 +3,17 @@
 //! What its callers do tells, and as they and the functions it calls may be of the same kind,
 //! all that depend on each other are settled together.
 
+use std::sync::Arc;
+
 use rustc_hash::{FxHashMap, FxHashSet};
 use vlk_arch::arch::RETURN;
 use vlk_ir::ir::visit::{statement_reads_register, statement_writes_register, unsupported_reads};
 use vlk_ir::ir::{Block, Stmt, StmtKind, cfg};
 use vlk_loader::loader::Image;
-use vlk_program::program::{BodyShown, EnteredFirst, FirstRegister, Program, ResultFate as Fate};
+use vlk_program::program::pairs32::{Calls, FirstShown};
+use vlk_program::program::{EnteredFirst, FirstRegister, Program, ResultFate as Fate};
 
-use super::super::{body_shown, import_arguments};
+use super::super::{body_shown, import_arguments, word_calls};
 use super::kept::values_used;
 use crate::lift::transfers::callers;
 
@@ -57,6 +60,50 @@ struct Entered {
     handed: Vec<u64>,
 }
 
+/// What `blocks`, the code of the function at `addr`, do with the register.
+pub(in crate::analysis) fn first_shown(image: &Image, addr: u64, blocks: &[Block]) -> FirstShown {
+    let convention = crate::lift::language_convention(image, addr);
+    let results = super::result_fates(image, blocks);
+    FirstShown {
+        entered: entered_first(image, addr, blocks),
+        returns_value: super::returns_value(image.isa, blocks)
+            && !super::cleared::clears_first(image, addr, convention, blocks),
+        results: (results.into_iter())
+            .map(|(target, (fate, _))| (target, fate))
+            .collect(),
+    }
+}
+
+/// The function at `addr` before pairs are found in its registers, where the machine makes
+/// some: they, and on ARM the floats, are inferred from what this module finds.
+fn unpaired(program: &Program, addr: u64) -> Option<Arc<Calls>> {
+    let image = program.image();
+    let known = image.functions.get(&addr);
+    (vlk_arch::arch::register_pairs(image.isa)
+        && known.is_some_and(|function| !function.is_import_stub()))
+    .then(|| word_calls::calls(program, addr))
+}
+
+/// What the function at `addr` does with the register as it was on entry, where a result comes
+/// back in it, and whether it returns a value of its own.
+fn own(program: &Program, addr: u64) -> Option<(Option<EnteredFirst>, bool)> {
+    if let Some(calls) = unpaired(program, addr) {
+        return Some((calls.first.entered.clone(), calls.first.returns_value));
+    }
+    let shown = body_shown::of_code(program, addr);
+    shown.map(|shown| (shown.first.clone(), shown.returns_value))
+}
+
+/// What the function at `caller` does with what that at `addr` leaves in the register, where it
+/// calls it; none where its code does not tell.
+fn fate_in(program: &Program, caller: u64, addr: u64) -> Option<Option<Fate>> {
+    if let Some(calls) = unpaired(program, caller) {
+        return Some(calls.first.results.get(&addr).copied());
+    }
+    let shown = body_shown::of_code(program, caller)?;
+    Some(shown.results.get(addr).map(|(fate, _)| *fate))
+}
+
 /// Takes in what `stmt` does with the register, and tells whether that ends there.
 fn pass(found: &mut Entered, image: &Image, stmt: &Stmt) -> bool {
     match &stmt.kind {
@@ -87,16 +134,26 @@ fn pass(found: &mut Entered, image: &Image, stmt: &Stmt) -> bool {
 /// A caller that returns it in turn reads it where one of its own callers does.
 pub(crate) fn passes_nothing(program: &Program, addr: u64) -> bool {
     // Most functions show by themselves that they are of another kind.
-    body_shown::of_code(program, addr).is_some_and(|shown| leaves_alone(&shown))
+    own(program, addr)
+        .is_some_and(|(first, returns_value)| leaves_alone(first.as_ref(), returns_value))
         && !super::declared(program.image(), addr)
         && settled(program, addr).nothing
 }
 
 /// Whether a function returns or hands on the register as it was on entry and never uses or
 /// sets it.
-fn leaves_alone(shown: &BodyShown) -> bool {
-    let first = shown.first.as_ref();
-    !shown.returns_value && first.is_some_and(|first| first.returned || !first.handed.is_empty())
+fn leaves_alone(first: Option<&EnteredFirst>, returns_value: bool) -> bool {
+    !returns_value && first.is_some_and(|first| first.returned || !first.handed.is_empty())
+}
+
+/// Whether some call of the function at `addr` puts something in the register for it alone.
+/// The code right before a call is not known yet where pairs are still to be found.
+fn set_by_some(program: &Program, addr: u64) -> bool {
+    if vlk_arch::arch::register_pairs(program.image().isa) {
+        import_arguments::set_by_callers(program, addr, RETURN).0
+    } else {
+        import_arguments::set_by_some(program, addr, RETURN)
+    }
 }
 
 /// The functions an answer depends on.
@@ -152,10 +209,7 @@ fn settled(program: &Program, addr: u64) -> FirstRegister {
         }
         for (addr, _) in &open {
             let answer = answers.get_mut(addr).expect("each open function has one");
-            if answer.nothing
-                && asked.insert(*addr)
-                && import_arguments::set_by_some(program, *addr, RETURN)
-            {
+            if answer.nothing && asked.insert(*addr) && set_by_some(program, *addr) {
                 answer.nothing = false;
                 changed = true;
             }
@@ -172,12 +226,12 @@ fn by_itself(program: &Program, addr: u64) -> (FirstRegister, Depends) {
     let mut read = false;
     let mut called = false;
     for &caller in callers(program, addr).iter() {
-        let Some(shown) = body_shown::of_code(program, caller) else {
+        let Some(fate) = fate_in(program, caller, addr) else {
             read = true;
             break;
         };
         // One that only takes the address of the function calls nothing.
-        let Some((fate, _)) = shown.results.get(addr).copied() else {
+        let Some(fate) = fate else {
             continue;
         };
         called = true;
@@ -193,16 +247,17 @@ fn by_itself(program: &Program, addr: u64) -> (FirstRegister, Depends) {
     if read {
         depends.returned_by.clear();
     }
-    let shown = body_shown::of_code(program, addr);
+    let (first, returns_value) = own(program, addr).unwrap_or((None, true));
     let nothing = called
         && !read
-        && shown.as_ref().is_some_and(|shown| leaves_alone(shown))
+        && leaves_alone(first.as_ref(), returns_value)
         && !super::declared(image, addr);
-    let first = shown.as_ref().and_then(|shown| shown.first.as_ref());
-    let taken = first.is_none_or(|first| first.returned && !nothing);
+    let taken = first
+        .as_ref()
+        .is_none_or(|first| first.returned && !nothing);
     if let Some(first) = first.filter(|_| !taken) {
         depends.returned = first.returned;
-        depends.handed.clone_from(&first.handed);
+        depends.handed = first.handed;
     }
     let first = FirstRegister {
         nothing,

@@ -657,22 +657,22 @@ fn powerpc_count(ir: &FunctionIr, area: u64) -> Option<usize> {
     })
 }
 
-/// The addresses among the arguments on the stack and the saves before them, from `area` on,
-/// that the code keeps in its frame, each with the slot it is in.
+/// The addresses among the arguments on the stack and the saves before them, which start at
+/// `saves`, that the code keeps in its frame below those, each with the slot it is in.
 fn addresses_kept(
     isa: vlk_base::target::Isa,
     convention: Convention,
     blocks: &[Block],
     landing_pads: &LandingPads,
-    area: i64,
+    saves: i64,
 ) -> FxHashSet<(i64, i64)> {
     let cfg = cfg::Cfg::new(blocks, landing_pads);
     let frame = Frame::new(blocks, &cfg, Rules::new(isa, convention, None));
     let mut kept = FxHashSet::default();
     frame.visit(blocks, |state, _, stmt| {
         if let StmtKind::Store { addr, value, .. } = &stmt.kind
-            && let Some(slot) = state.stack(addr).filter(|slot| *slot < area)
-            && let Some(address) = state.stack(value).filter(|address| *address >= area)
+            && let Some(slot) = state.stack(addr).filter(|slot| *slot < saves)
+            && let Some(address) = state.stack(value).filter(|address| *address >= saves)
         {
             kept.insert((slot, address));
         }
@@ -701,7 +701,7 @@ pub(crate) fn keeps_list(ir: &FunctionIr, saves: &RegisterSaves) -> bool {
         convention,
         &ir.code.blocks,
         &ir.code.landing_pads,
-        area,
+        start,
     )
     .iter()
     .any(|(_, address)| *address == start)
@@ -738,13 +738,13 @@ pub(crate) fn first_listed(
     if !saved.contains(last) {
         return count;
     }
-    let kept = addresses_kept(isa, convention, blocks, &landing_pads(), area);
     let saves = arguments
         .iter()
         .rev()
         .take_while(|register| saved.contains(register));
     let place = |position: usize| area + i64::from(word) * position as i64;
     let first = (count - saves.count()).max(1);
+    let kept = addresses_kept(isa, convention, blocks, &landing_pads(), place(first));
     // The list starts there or has moved on.
     let next = kept.iter().map(|(_, address)| *address).max();
     (first..count)

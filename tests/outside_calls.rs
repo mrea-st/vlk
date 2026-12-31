@@ -1450,6 +1450,67 @@ fn a_call_through_a_pointer_tells_what_a_copy_or_a_store_leaves() {
     }
 }
 
+/// A value that the code has compared with another or stored through served for that, and is not
+/// listed for a call after it. One tested for zero, one whose own computation is tested for an
+/// overflow, or one also kept in memory is, with the note.
+#[test]
+fn a_value_used_up_before_a_call_through_a_pointer_is_no_argument() {
+    let thumb = "push {r4, lr}; mov r4, r0; ldr r2, [r0, #8]; {body}; ldr r3, [r4]; movs r1, #1; \
+        blx r3; adds r0, #1; 1: pop {r4, pc}";
+    let x86 = "pushq %rbx; movq %rdi, %rbx; movq 16(%rdi), %rdx; {body}; movl $1, %esi; \
+        movq %rbx, %rdi; call *(%rbx); addl $1, %eax; 1: popq %rbx; ret";
+    let bodies = [
+        (
+            "ldr r3, [r0, #12]; cmp r2, r3; bne 1f",
+            "movq 24(%rdi), %rax; cmpq %rax, %rdx; jne 1f",
+            2,
+        ),
+        (
+            "ldr r3, [r0, #12]; movs r1, #0; strb r1, [r3, r2]",
+            "movq 24(%rdi), %rax; movb $0, (%rdx,%rax)",
+            2,
+        ),
+        ("cbz r2, 1f", "testq %rdx, %rdx; je 1f", 3),
+        (
+            "ldr r3, [r0, #12]; subs r2, r2, r3; blo 1f",
+            "movq 24(%rdi), %rax; subq %rax, %rdx; jb 1f",
+            3,
+        ),
+        ("str r2, [r0, #12]", "movq %rdx, 24(%rdi)", 3),
+    ];
+    for (target, kind, frame) in [
+        ("thumbv7m-none-eabi", "%function", thumb),
+        ("x86_64-linux-gnu", "@function", x86),
+    ] {
+        for (arm, intel, listed) in bodies {
+            let body = if kind == "%function" { arm } else { intel };
+            let body = frame.replace("{body}", body);
+            let syntax = if kind == "%function" {
+                ".thumb; .syntax unified;"
+            } else {
+                ""
+            };
+            let source = format!(
+                "__asm__(\".text; {syntax} .globl f; .type f, {kind}; f: {body}; .size f, .-f\");\n"
+            );
+            let flags = [&*format!("--target={target}")];
+            let Some(mut binary) = common::compiler::object("used-up", &flags, &source) else {
+                continue;
+            };
+            let address = binary.find("f").unwrap().addr;
+            let code = binary.decompile(address, None).unwrap();
+            let call = code.lines().find(|line| line.contains(")(a0, 1"));
+            let call = call.unwrap_or_else(|| panic!("{target}:\n{code}"));
+            let list = call.rsplit_once(")(").unwrap().1;
+            assert_eq!(list.split(", ").count(), listed, "{target}:\n{code}");
+            assert!(
+                call.contains("/* unknown call arguments */"),
+                "{target}:\n{code}"
+            );
+        }
+    }
+}
+
 /// What a function only hands on to a call through a pointer is a parameter of it, as its
 /// callers set it.
 #[test]

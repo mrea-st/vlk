@@ -512,7 +512,8 @@ fn float_reads(
     let mut pending = vec![(at.0, at.1, u8::MAX)];
     let mut steps = 0;
     while let Some((index, from, mut left)) = pending.pop() {
-        for stmt in &blocks[index].stmts[from..] {
+        let stmts = &blocks[index].stmts;
+        for (position, stmt) in stmts.iter().enumerate().skip(from) {
             steps += 1;
             if steps > 512 {
                 return;
@@ -527,6 +528,14 @@ fn float_reads(
                     let (singles, doubles) = super::vfp::reads(operand);
                     found = (found.0 | singles, found.1 | doubles);
                 }
+            }
+            // An instruction that moves a double to two core registers reads each half.
+            if let Some(next) = stmts.get(position + 1)
+                && stmt.at.is_some()
+                && next.at == stmt.at
+                && let StmtKind::Assign { value, .. } = &next.kind
+            {
+                found.0 &= !super::vfp::reads(value).1;
             }
             reads.singles |= found.0 as u8 & left;
             reads.doubles |= found.1 as u8 & left;
@@ -723,7 +732,7 @@ fn high_result(program: &Program, target: u64) -> bool {
 }
 
 /// What the calls in the function at `address` show of their targets.
-fn calls(program: &Program, address: u64) -> Arc<Calls> {
+pub(crate) fn calls(program: &Program, address: u64) -> Arc<Calls> {
     program
         .facts()
         .word_pairs
@@ -795,8 +804,10 @@ fn lifted_calls(program: &Program, address: u64) -> Calls {
         out.complete = false;
         return out;
     };
+    let cfg = Cfg::normal(&blocks);
+    let mut reached = cfg.order().iter().flat_map(|at| &blocks[*at].stmts);
     if blocks.is_empty()
-        || blocks.iter().flat_map(|block| &block.stmts).any(|stmt| {
+        || reached.any(|stmt| {
             matches!(
                 &stmt.kind,
                 StmtKind::Unsupported { .. }
@@ -807,13 +818,13 @@ fn lifted_calls(program: &Program, address: u64) -> Calls {
     {
         out.complete = false;
     }
+    out.first = crate::analysis::results::left_alone::first_shown(image, address, &blocks);
     let high_first = crate::conventions::words::high_first(image);
     let entry = entry_state(program, function);
     let unknown = State {
         high_first,
         ..State::default()
     };
-    let cfg = Cfg::normal(&blocks);
     let entered_again = cfg.successors.iter().flatten().any(|&next| next == 0);
     let convention = crate::lift::language_convention(image, function.addr);
     let rules = Rules::new(image.isa, convention, None);

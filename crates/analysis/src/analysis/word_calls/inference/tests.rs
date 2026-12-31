@@ -98,6 +98,8 @@ fn evidence() -> Evidence {
         float_abi: vlk_base::target::FloatAbi::Double,
         high_first: false,
         used: 0,
+        returned: 0,
+        passed: 0,
         reads: 0,
         computed: 0,
         pairs: 0,
@@ -756,6 +758,73 @@ fn a_float_parameter_one_path_leaves_in_place_is_a_result_another_computes() {
     let program = program_of(Isa::Arm32, FloatAbi::Double, &words, &names);
     let ret = declaration(&program, 0, 2).and_then(|declaration| declaration.ret);
     assert_eq!(ret, Some(CType::Named("double".to_owned())));
+}
+
+/// On one path the function computes with the bits of the float in r0 and leaves them there.
+#[test]
+fn a_float_a_caller_reads_is_the_result_beside_a_word_left_in_r0() {
+    let declared = |after_call: u32| {
+        let words = [
+            // f: vmov r2, s0; cmp r2, #0; beq 1f; vadd.f32 s0, s0, s0; mov r0, r2; 1: bx lr
+            0xee10_2a10,
+            0xe352_0000,
+            0x0a00_0001,
+            0xee30_0a00,
+            0xe1a0_0002,
+            0xe12f_ff1e,
+            // g: push {r4, lr}; bl f; after_call; pop {r4, pc}
+            0xe92d_4010,
+            0xebff_fff7,
+            after_call,
+            0xe8bd_8010,
+        ];
+        let names = [(0, "f"), (24, "g")];
+        let program = program_of(Isa::Arm32, FloatAbi::Double, &words, &names);
+        declaration(&program, 0, 2).expect("takes a float")
+    };
+    let float = super::super::vfp::float(Precision::Single);
+    // vadd.f32 s0, s0, s0
+    let read = declared(0xee30_0a00);
+    assert_eq!(read.params, std::slice::from_ref(&float));
+    assert_eq!(read.ret, Some(float.clone()));
+    // add r0, r0, #1
+    let unread = declared(0xe280_0001);
+    assert_eq!(unread.params, [CType::U32, float.clone()]);
+    assert_ne!(unread.ret, Some(float));
+}
+
+/// The constants after the code may read as a jump out of the function.
+#[test]
+fn constants_no_path_reaches_leave_the_declaration_known() {
+    // vadd.f64 d0, d0, d0; bx lr; b 0x100000
+    let words = [0xee30_0b00, 0xe12f_ff1e, 0xea03_fffc];
+    let program = program_of(Isa::Arm32, FloatAbi::Double, &words, &[(0, "f")]);
+    let declaration = declaration(&program, 0, 2).expect("a double of a double");
+    let double = super::super::vfp::float(Precision::Double);
+    assert_eq!(declaration.params, std::slice::from_ref(&double));
+    assert_eq!(declaration.ret, Some(double));
+}
+
+#[test]
+fn a_double_a_caller_moves_to_two_core_registers_is_no_pair_of_floats() {
+    let returned = |after_call: u32| {
+        let words = [
+            // f: vadd.f64 d0, d0, d0; bx lr; g: push {r4, lr}; bl f; after_call; pop {r4, pc}
+            0xee30_0b00,
+            0xe12f_ff1e,
+            0xe92d_4010,
+            0xebff_fffb,
+            after_call,
+            0xe8bd_8010,
+        ];
+        let names = [(0, "f"), (8, "g")];
+        let program = program_of(Isa::Arm32, FloatAbi::Double, &words, &names);
+        declaration(&program, 0, 2).and_then(|declaration| declaration.ret)
+    };
+    let double = Some(super::super::vfp::float(Precision::Double));
+    // vmov r0, r1, d0, and vmov r0, s0
+    assert_eq!(returned(0xec51_0b10), double);
+    assert_ne!(returned(0xee10_0a10), double);
 }
 
 /// `uint64_t f(uint64_t a) { return g(g(a)); }`, where nothing declares the import `g` and

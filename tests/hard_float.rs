@@ -340,6 +340,22 @@ fn a_single_written_under_a_condition_leaves_the_other_of_its_register_alone() {
             "cmp r0, #0; ite lt; vmovlt.f32 s15, s0; vmovge.f32 s15, s1; vadd.f32 s0, s15, s1",
             "float either(int32_t a0, float a1, float a2) {",
         ),
+        (
+            "converted",
+            "cmp r0, #0; itt ge; ldrge r3, [r1]; vmovge s15, r3; \
+             ite ge; vcvtge.f32.s32 s15, s15; vmovlt.f32 s15, s0; vmov.f32 s0, s15",
+            " *a1, float a2) {",
+        ),
+        (
+            "two_loads",
+            "cmp r0, #0; ite ne; vldrne s13, [r1]; vldreq s13, [r1, #4]; vadd.f32 s0, s0, s13",
+            " *a1, float a2) {",
+        ),
+        (
+            "one_load",
+            "cmp r0, #0; it ne; vldrne s1, [r1]; vadd.f32 s0, s0, s1",
+            " *a1, float a2, float a3) {",
+        ),
     ];
     let mut source = String::from("__asm__(\".syntax unified\\n\"\n");
     for (name, code, _) in functions {
@@ -355,6 +371,33 @@ fn a_single_written_under_a_condition_leaves_the_other_of_its_register_alone() {
             return;
         };
         for (name, _, declared) in functions {
+            let address = binary.find(name).unwrap().addr;
+            let code = binary.decompile(address, None).unwrap();
+            assert!(code.contains(declared), "{mode}: {code}");
+        }
+    }
+}
+
+/// A register that held an address before a call is no argument of it where the function called
+/// takes only a float, and the registers before it are no parameters.
+#[test]
+fn an_address_left_in_a_register_before_a_call_makes_no_parameters() {
+    let source = "__asm__(\".syntax unified; .text\\n\"\n\
+        \".globl square; .type square, %function; square: vmul.f32 s0, s0, s0; bx lr; \
+          .size square, .-square\\n\"\n\
+        \".globl load; .type load, %function; load: push {r4, lr}; movw r3, #256; \
+          movt r3, #8192; vldr s0, [r3]; bl square; pop {r4, pc}; .size load, .-load\\n\"\n\
+        \".globl pass; .type pass, %function; pass: push {r4, lr}; movs r3, #5; \
+          bl square; pop {r4, pc}; .size pass, .-pass\\n\");\n";
+    for mode in ["-marm", "-mthumb"] {
+        let flags = ["--target=armv7-linux-gnueabihf", "-mfloat-abi=hard", mode];
+        let Some(mut binary) = common::compiler::object("left-address", &flags, source) else {
+            return;
+        };
+        for (name, declared) in [
+            ("load", "float load(void) {"),
+            ("pass", "float pass(float a0) {"),
+        ] {
             let address = binary.find(name).unwrap().addr;
             let code = binary.decompile(address, None).unwrap();
             assert!(code.contains(declared), "{mode}: {code}");
@@ -457,4 +500,67 @@ fn a_function_that_returns_two_floats_takes_the_pointer_it_reads_through() {
         "{code}"
     );
     common::compiler::compiles("float-pair-pointer", &code);
+}
+
+/// Nothing is put in r0 for the calls, and nothing reads it after them.
+#[test]
+fn a_register_only_left_alone_is_no_parameter_beside_floats() {
+    let source = "extern float level, sum; extern int ready(void);\n\
+        __attribute__((naked)) void scale(float by) { __asm__(\n\
+            \"movw r3, #:lower16:level\\n movt r3, #:upper16:level\\n\"\n\
+            \"vldr s15, [r3]\\n vmul.f32 s15, s15, s0\\n\"\n\
+            \"vstr s15, [r3]\\n bx lr\\n\"); }\n\
+        __attribute__((noinline)) float *kept(float *at, float by) {\n\
+            level = level * by; return at; }\n\
+        void both(float *at) { if (ready()) { scale(sum); }\n\
+            *kept(at + ready(), sum) = 0; sum = level; }\n";
+    for mode in ["-marm", "-mthumb"] {
+        let flags = [
+            "--target=armv7-unknown-linux-gnueabihf",
+            "-mfloat-abi=hard",
+            "-fno-pic",
+            "-O2",
+            mode,
+        ];
+        let Some(mut binary) = common::compiler::object("float-void", &flags, source) else {
+            return;
+        };
+        for (function, header) in [
+            ("scale", "void scale(float a0) {"),
+            ("kept", "kept(uint32_t a0, float a1) {"),
+        ] {
+            let address = binary.find(function).unwrap().addr;
+            let code = binary.decompile(address, None).unwrap();
+            assert!(code.contains(header), "{mode}: {code}");
+        }
+    }
+}
+
+/// A pointer that a function only hands on is a parameter of it, though the wide value after it
+/// would leave out its register as well.
+#[test]
+fn a_pointer_handed_on_before_a_wide_value_is_a_parameter() {
+    let source = "extern long long total;\n\
+        __attribute__((noinline)) void inner(int *a, int *p, long long x, long long y, int e,\n\
+            int f) { *a += *p + e * f; total = total * x + y; }\n\
+        void outer(int *a, int *p, long long x, long long y) {\n\
+            inner(a, p, x, y, 0, 0); *a = 1; }\n";
+    for mode in ["-marm", "-mthumb"] {
+        let flags = [
+            "--target=armv7-unknown-linux-gnueabihf",
+            "-O2",
+            "-fno-pic",
+            mode,
+        ];
+        let Some(mut binary) = common::compiler::object("handed-pointer", &flags, source) else {
+            return;
+        };
+        let address = binary.find("outer").unwrap().addr;
+        let code = binary.decompile(address, None).unwrap();
+        assert!(
+            code.contains("outer(uint32_t *a0, void *a1, uint64_t a2, uint64_t a3) {"),
+            "{mode}: {code}"
+        );
+        assert!(!code.contains("on entry"), "{mode}: {code}");
+    }
 }

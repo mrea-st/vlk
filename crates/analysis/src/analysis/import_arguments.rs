@@ -3470,6 +3470,7 @@ fn sites_of(
     // Where the code computes with what a write leaves, and where it reaches memory by it.
     let mut computed: FxHashMap<(usize, usize), Vec<(usize, usize)>> = FxHashMap::default();
     let mut addressed: FxHashMap<(usize, usize), Vec<(usize, usize)>> = FxHashMap::default();
+    let mut spent: FxHashMap<(usize, usize), Vec<(usize, usize)>> = FxHashMap::default();
     // Where it so uses, copies or keeps in its frame an integer register as the function was
     // entered.
     let mut entry_computed: Vec<(usize, (usize, usize))> = Vec::new();
@@ -3652,7 +3653,9 @@ fn sites_of(
                         _ => {}
                     }
                 }
-                if let Some(used) = used {
+                let spent =
+                    counts::spends(&blocks[block].stmts, position, *register).then_some(&mut spent);
+                for used in used.into_iter().chain(spent) {
                     for source in sources {
                         if let Source::Write(at, write) = source {
                             used.entry((*at, *write))
@@ -3790,6 +3793,7 @@ fn sites_of(
                     values.computed |= u16::from(used(&computed)) << position;
                     let elsewhere = used(&copies) || used(&addressed);
                     values.elsewhere |= u16::from(elsewhere) << position;
+                    values.spent |= u16::from(used(&spent)) << position;
                     let popped = writes().flatten().any(|(block, write)| {
                         super::call_arguments::stacked::drops(
                             image.isa,

@@ -2869,6 +2869,25 @@ fn a_variadic_function_with_a_large_frame_is_known_as_one() {
     }
 }
 
+/// The named argument is not saved, and the list is kept where it would have been.
+#[test]
+fn a_list_right_below_the_registers_saved_for_it_is_one() {
+    let source = "__attribute__((noinline)) int told(const char *f, ...) {
+            __builtin_va_list l; __builtin_va_start(l, f); int all = 0;
+            for (; *f; f++) if (*f == 37) all += __builtin_va_arg(l, int);
+            __builtin_va_end(l); return all; }";
+    for mode in ["-marm", "-mthumb"] {
+        let flags = ["--target=armv7-unknown-linux-gnueabihf", "-O2", mode];
+        let Some(mut binary) = common::compiler::object("list-below", &flags, source) else {
+            return;
+        };
+        let address = binary.find("told").unwrap().addr;
+        let code = binary.decompile(address, None).unwrap();
+        assert!(code.contains("told(const char *a0, ...)"), "{mode}\n{code}");
+        assert!(code.contains("va_arg("), "{mode}\n{code}");
+    }
+}
+
 /// Code that reads its arguments where they were saved, or in the registers they came in, sets
 /// the list up all the same and never moves it.
 #[test]

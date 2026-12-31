@@ -2,7 +2,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
-use super::Memo;
+use super::{EnteredFirst, Memo, ResultFate};
 use vlk_types::types::{CType, Precision};
 
 #[derive(Debug, Clone)]
@@ -54,6 +54,17 @@ pub struct Calls {
     pub handed_on: FxHashSet<u64>,
     /// Whether the body was lifted whole, with no jump to an unknown place.
     pub complete: bool,
+    pub first: FirstShown,
+}
+
+/// What a function does with the register of its first argument and result.
+#[derive(Debug, Default)]
+pub struct FirstShown {
+    /// With what it holds on entry; none where no result comes back in it.
+    pub entered: Option<EnteredFirst>,
+    pub returns_value: bool,
+    /// With what each function it calls leaves there.
+    pub results: FxHashMap<u64, ResultFate>,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]

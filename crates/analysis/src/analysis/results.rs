@@ -257,7 +257,7 @@ pub(super) fn shown_by(image: &Image, blocks: &[Block]) -> BodyShown {
 
 /// What `blocks` do with the result of each function they call, apart from handing it to
 /// another function, and whether they do that.
-fn result_fates(image: &Image, blocks: &[Block]) -> BTreeMap<u64, (Fate, bool)> {
+pub(super) fn result_fates(image: &Image, blocks: &[Block]) -> BTreeMap<u64, (Fate, bool)> {
     let result = Followed::integer(image);
     let mut found = BTreeMap::new();
     let mut successors = None;

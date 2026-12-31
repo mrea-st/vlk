@@ -5,7 +5,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use vlk_arch::arch::RegisterIndex;
 use vlk_ir::ir::cfg::{Cfg, Lists};
 use vlk_ir::ir::visit::{
-    collect_reads, for_each_write, low_word, partial_write, reads_memory, reads_register,
+    children, collect_reads, for_each_write, low_word, partial_write, reads_memory, reads_register,
     statement_reads_register, statement_writes_register, substitute_values, unsupported_reads,
 };
 use vlk_ir::ir::{BinOp, Block, Cond, Expr, Operation, RegRef, Select, Stmt, StmtKind, is_temp};
@@ -54,19 +54,27 @@ pub(super) fn forget_unchosen(convention: Convention, blocks: &mut [Block]) {
         let Some(known) = conditions.after(&known, at, at.0 != next.0) else {
             continue;
         };
-        for dest in written {
-            if follow.unread(next, dest.index, known.clone()) {
-                unset.push((at, dest));
+        for (dest, part) in written {
+            let whole = follow.unread(next, dest.index, u64::MAX, known.clone());
+            if whole || part != u64::MAX && follow.unread(next, dest.index, part, known.clone()) {
+                unset.push((at, dest, if whole { u64::MAX } else { part }));
             }
         }
     }
-    for ((index, position), dest) in unset.into_iter().rev() {
+    for ((index, position), dest, part) in unset.into_iter().rev() {
         let stmts = &mut blocks[index].stmts;
         if let StmtKind::Assign { value, .. } = &mut stmts[position].kind {
             take_first(value);
         } else {
             let nothing = Expr::apply(Operation::Undefined, Vec::new());
-            stmts.insert(position, Stmt::assign(dest, nothing));
+            let value = if part == u64::MAX {
+                nothing
+            } else {
+                let bits = |value, mask| Expr::bin(BinOp::And, value, Expr::number(mask));
+                let kept = bits(Expr::reg(dest.index, dest.width), !part);
+                Expr::bin(BinOp::Or, kept, bits(nothing, part))
+            };
+            stmts.insert(position, Stmt::assign(dest, value));
         }
     }
 }
@@ -77,7 +85,8 @@ struct Choice {
     at: (usize, usize),
     /// Where the code goes on without it.
     next: (usize, usize),
-    written: Vec<RegRef>,
+    /// The registers, and the bits that are written of each.
+    written: Vec<(RegRef, u64)>,
 }
 
 fn choices(blocks: &[Block]) -> Vec<Choice> {
@@ -90,11 +99,12 @@ fn choices(blocks: &[Block]) -> Vec<Choice> {
                     if keeping(value, dest.index)
                         .is_some_and(|select| !reads_register(&select.then, dest.index)) =>
                 {
-                    ((index, position + 1), vec![*dest])
+                    let part = !put(value, dest.index).0;
+                    ((index, position + 1), vec![(*dest, part)])
                 }
                 StmtKind::Brif { target, .. } => {
                     let mut written = written_instead(blocks, index, *target);
-                    written.retain(|dest| !statement_reads_register(stmt, dest.index));
+                    written.retain(|(dest, _)| !statement_reads_register(stmt, dest.index));
                     if written.is_empty() {
                         continue;
                     }
@@ -119,39 +129,88 @@ fn passes_on(stmt: &Stmt) -> bool {
     )
 }
 
+/// The bits of `register` that `value`, written to it, keeps, and what it puts into the others.
+fn put(value: &Expr, register: RegisterIndex) -> (u64, &Expr) {
+    partial_write(value, register).unwrap_or((0, value))
+}
+
 /// The choice that `value`, written to `register`, is or puts into a part of it.
 fn choice(value: &Expr, register: RegisterIndex) -> Option<&Select> {
-    match partial_write(value, register) {
-        Some((
-            _,
+    match put(value, register) {
+        (
+            1..,
             Expr::Bin {
                 op: BinOp::Shl,
                 lhs,
                 ..
             },
-        )) => lhs.as_select(),
-        Some((_, part)) => part.as_select(),
-        None => value.as_select(),
+        ) => lhs.as_select(),
+        (_, part) => part.as_select(),
     }
 }
 
-/// Whether `value` is what `register` holds, or a part of that.
-fn held(value: &Expr, register: RegisterIndex) -> bool {
-    match value {
-        Expr::Reg { index, .. } => *index == register,
+/// Whether `value` is what `register` holds in the bits that a write of it leaving `kept` alone
+/// puts it into.
+fn held(value: &Expr, register: RegisterIndex, kept: u64) -> bool {
+    let whole = |value: &Expr| matches!(value, Expr::Reg { index, .. } if *index == register);
+    if kept == 0 {
+        return whole(value);
+    }
+    match low_word(value) {
         Expr::Bin {
-            op: BinOp::And | BinOp::Shr,
+            op: BinOp::Shr,
             lhs,
             rhs,
             ..
-        } => matches!(rhs.as_ref(), Expr::Const(..)) && held(lhs, register),
-        _ => false,
+        } => {
+            matches!(rhs.as_ref(), Expr::Const(shift, _) if *shift == u64::from(kept.trailing_ones()))
+                && whole(lhs)
+        }
+        value => kept & 1 == 0 && whole(value),
+    }
+}
+
+/// Whether `expr` reads any of the bits `part` of `register`, where the bits `wanted` of `expr`
+/// are read.
+fn reads(expr: &Expr, register: RegisterIndex, part: u64, wanted: u64) -> bool {
+    match expr {
+        Expr::Reg { index, width } => {
+            *index == register && part & wanted & vlk_ir::ir::semantics::mask((*width).into()) != 0
+        }
+        Expr::Bin {
+            op: op @ (BinOp::And | BinOp::Shl | BinOp::Shr),
+            width: 64,
+            lhs,
+            rhs,
+            ..
+        } if let Expr::Const(by, _) = rhs.as_ref()
+            && (*op == BinOp::And || *by < 64) =>
+        {
+            let wanted = match op {
+                BinOp::And => wanted & by,
+                BinOp::Shl => wanted >> by,
+                _ => wanted << by,
+            };
+            reads(lhs, register, part, wanted)
+        }
+        _ => (children(expr).into_iter()).any(|child| reads(child, register, part, u64::MAX)),
+    }
+}
+
+/// Whether `stmt` reads any of the bits `part` of `register`, but to keep them there.
+fn statement_reads(stmt: &Stmt, register: RegisterIndex, part: u64) -> bool {
+    let read = |value: &Expr| reads(value, register, part, u64::MAX);
+    match &stmt.kind {
+        StmtKind::Assign { dest, value } if dest.index == register => read(put(value, register).1),
+        StmtKind::Call(_) => statement_reads_register(stmt, register),
+        _ => stmt.operands().into_iter().any(read),
     }
 }
 
 /// The [`choice`] of `value` where that is one between another value and what `register` holds.
 pub(super) fn keeping(value: &Expr, register: RegisterIndex) -> Option<&Select> {
-    choice(value, register).filter(|select| held(&select.els, register))
+    let (kept, _) = put(value, register);
+    choice(value, register).filter(|select| held(&select.els, register, kept))
 }
 
 /// Puts the first value in the place of the [`choice`] of `value`.
@@ -175,9 +234,9 @@ pub(super) fn take_first(value: &mut Expr) {
     }
 }
 
-/// The registers that the block after `index` writes before it reads them, where it holds one
-/// conditional instruction that a branch to `target` passes over.
-fn written_instead(blocks: &[Block], index: usize, target: u64) -> Vec<RegRef> {
+/// The registers that the block after `index` writes before it reads them, and the bits it
+/// writes, where it holds one conditional instruction that a branch to `target` passes over.
+fn written_instead(blocks: &[Block], index: usize, target: u64) -> Vec<(RegRef, u64)> {
     let Some(body) = blocks.get(index + 1) else {
         return Vec::new();
     };
@@ -191,17 +250,24 @@ fn written_instead(blocks: &[Block], index: usize, target: u64) -> Vec<RegRef> {
     if !leads_on || !conditional {
         return Vec::new();
     }
-    let mut found: Vec<RegRef> = Vec::new();
+    let mut found: Vec<(RegRef, u64)> = Vec::new();
     for (position, stmt) in body.stmts.iter().enumerate() {
-        let StmtKind::Assign { dest, .. } = &stmt.kind else {
+        let StmtKind::Assign { dest, value } = &stmt.kind else {
             continue;
         };
         let read = body.stmts[..=position]
             .iter()
-            .any(|stmt| statement_reads_register(stmt, dest.index));
-        let known = found.iter().any(|other| other.index == dest.index);
-        if !is_temp(dest.index) && dest.index != STACK && !read && !known {
-            found.push(*dest);
+            .any(|stmt| statement_reads(stmt, dest.index, u64::MAX));
+        if is_temp(dest.index) || dest.index == STACK || read {
+            continue;
+        }
+        let part = !put(value, dest.index).0;
+        match found
+            .iter_mut()
+            .find(|(other, _)| other.index == dest.index)
+        {
+            Some((_, written)) => *written |= part,
+            None => found.push((*dest, part)),
         }
     }
     found
@@ -442,17 +508,24 @@ struct Follow<'a> {
 }
 
 impl Follow<'_> {
-    /// Whether no way from `from`, where `known` holds, reads what `register` holds there.
-    fn unread(&mut self, from: (usize, usize), register: RegisterIndex, known: Known) -> bool {
+    /// Whether no way from `from`, where `known` holds, reads what the bits `part` of `register`
+    /// hold there.
+    fn unread(
+        &mut self,
+        from: (usize, usize),
+        register: RegisterIndex,
+        part: u64,
+        known: Known,
+    ) -> bool {
         let mut seen = FxHashSet::default();
-        let mut work = vec![(from.0, from.1, known)];
-        'ways: while let Some((index, start, mut known)) = work.pop() {
+        let mut work = vec![(from.0, from.1, part, known)];
+        'ways: while let Some((index, start, mut part, mut known)) = work.pop() {
             for (position, stmt) in self.blocks[index].stmts.iter().enumerate().skip(start) {
                 let Some(left) = self.left.checked_sub(1) else {
                     return false;
                 };
                 self.left = left;
-                match self.pass((index, position), stmt, register, known) {
+                match self.pass((index, position), stmt, (register, &mut part), known) {
                     After::Read => return false,
                     After::Gone => continue 'ways,
                     After::Kept(after) => known = after,
@@ -483,8 +556,8 @@ impl Follow<'_> {
                     }
                     known = self.conditions.after(&known, end, holds).unwrap_or(known);
                 }
-                if seen.insert((next, known.clone())) {
-                    work.push((next, 0, known));
+                if seen.insert((next, part, known.clone())) {
+                    work.push((next, 0, part, known));
                 }
             }
         }
@@ -495,12 +568,12 @@ impl Follow<'_> {
         &self,
         at: (usize, usize),
         stmt: &Stmt,
-        register: RegisterIndex,
+        (register, part): (RegisterIndex, &mut u64),
         mut known: Known,
     ) -> After {
         match &stmt.kind {
             StmtKind::Assign { dest, value } => {
-                if let Some(after) = self.choose(at, dest.index, value, register, &known) {
+                if let Some(after) = self.choose(at, dest.index, value, (register, part), &known) {
                     return after;
                 }
             }
@@ -508,7 +581,7 @@ impl Follow<'_> {
                 let unlisted = call.args.is_none()
                     && (call.convention.arguments().contains(&register)
                         || call.convention.float_arguments().contains(&register));
-                if unlisted || statement_reads_register(stmt, register) {
+                if unlisted || statement_reads(stmt, register, *part) {
                     return After::Read;
                 }
                 if call
@@ -536,7 +609,7 @@ impl Follow<'_> {
                     StmtKind::Unsupported { .. } => {
                         unsupported_reads(stmt, register) != Some(false)
                     }
-                    _ => statement_reads_register(stmt, register),
+                    _ => statement_reads(stmt, register, *part),
                 };
                 if read {
                     return After::Read;
@@ -546,50 +619,47 @@ impl Follow<'_> {
                 }
                 return After::Kept(Known::default());
             }
-            _ if statement_reads_register(stmt, register) => return After::Read,
+            _ if statement_reads(stmt, register, *part) => return After::Read,
             _ => {}
         }
         self.conditions.pass(&mut known, stmt);
         After::Kept(known)
     }
 
-    /// What becomes of the value of `register` where `value` is written to `dest`, none where
-    /// it stays and nothing decides that.
+    /// What becomes of the bits `part` of `register` where `value` is written to `dest`, none
+    /// where any of them stay, which are then left in `part`, and nothing decides that.
     fn choose(
         &self,
         at: (usize, usize),
         dest: RegisterIndex,
         value: &Expr,
-        register: RegisterIndex,
+        (register, part): (RegisterIndex, &mut u64),
         known: &Known,
     ) -> Option<After> {
-        let Some(select) = choice(value, dest) else {
-            return if reads_register(value, register) {
-                Some(After::Read)
-            } else {
-                (dest == register).then_some(After::Gone)
-            };
+        let read = |value: &Expr| reads(value, register, *part, u64::MAX);
+        let (kept, written) = if dest == register {
+            put(value, dest)
+        } else {
+            (u64::MAX, value)
         };
-        if reads_register(&select.lhs, register) || reads_register(&select.rhs, register) {
+        let mut stays = false;
+        let reads = if let Some(select) = choice(value, dest) {
+            let chosen = self.conditions.holds(known, at);
+            stays = chosen != Some(true) && dest == register && held(&select.els, register, kept);
+            read(&select.lhs)
+                || read(&select.rhs)
+                || chosen != Some(false) && read(&select.then)
+                || chosen != Some(true) && !stays && read(&select.els)
+        } else {
+            read(written)
+        };
+        if reads {
             return Some(After::Read);
         }
-        let chosen = self.conditions.holds(known, at);
-        let keeps = |value: &Expr| dest == register && held(value, register);
-        let arms: &[&Expr] = match chosen {
-            Some(true) => &[&select.then],
-            Some(false) => &[&select.els],
-            None => &[&select.then, &select.els],
-        };
-        if (arms.iter()).any(|arm| !keeps(arm) && reads_register(arm, register)) {
-            Some(After::Read)
-        } else if dest == register
-            && matches!(value, Expr::Select(_))
-            && !arms.iter().any(|arm| keeps(arm))
-        {
-            Some(After::Gone)
-        } else {
-            None
+        if !stays {
+            *part &= kept;
         }
+        (*part == 0).then_some(After::Gone)
     }
 }
 

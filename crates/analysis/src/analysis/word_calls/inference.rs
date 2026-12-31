@@ -564,6 +564,8 @@ struct Condition {
 struct Observed {
     /// Whether the result of some call is unknown.
     partial: bool,
+    /// The calls whose arguments are known.
+    counted: FxHashSet<u64>,
     narrow_call: bool,
     /// The low and the high result word at each return.
     returns: Vec<(Value, Value)>,
@@ -592,6 +594,10 @@ struct Evidence {
     float_abi: vlk_base::target::FloatAbi,
     high_first: bool,
     used: u64,
+    /// The words in r0 at a return, which may be no result.
+    returned: u64,
+    /// The words that calls of known arguments take.
+    passed: u64,
     reads: u64,
     /// The words that something is computed from, not only copied.
     computed: u64,
@@ -631,12 +637,28 @@ struct Floats {
     stack: std::collections::BTreeMap<i64, Precision>,
     /// What s0 to s7 hold at each return.
     returns: Vec<Results>,
+    /// The argument words in r0 at a return that wrote it after s0, which are read only where
+    /// no float is the result.
+    beside: u64,
 }
 
 impl Floats {
+    /// Whether the code takes any argument as a float.
+    fn any(&self) -> bool {
+        self.singles | self.doubles != 0 || !self.stack.is_empty()
+    }
+
     fn read(&mut self, (singles, doubles): (u16, u16), state: &State) {
         self.singles |= singles & !state.floats_written;
         self.doubles |= doubles & !state.floats_written;
+    }
+
+    fn results(&self) -> Vec<Results> {
+        let (singles, doubles) = (self.singles as u8, self.doubles as u8);
+        let returns = self.returns.iter();
+        returns
+            .map(|results| results.of_parameters(singles, doubles))
+            .collect()
     }
 }
 
@@ -1161,15 +1183,19 @@ impl Evidence {
                 state.expressions.clear();
                 state.sums.clear();
                 state.arrived = 0;
-                let (unknown, narrow) =
-                    self.call(program, stmt, state, &mut observed.handed, depth)?;
+                let (unknown, narrow) = self.call(program, stmt, state, observed, depth)?;
                 observed.partial |= unknown;
                 observed.narrow_call |= narrow;
             }
             StmtKind::Ret { .. } => {
                 // r0 is no result where a float is.
-                if state.results.written & 1 == 0 || state.results.core {
-                    self.used |= state.registers.get(&0).copied().unwrap_or_default().inputs;
+                let inputs = state.registers.get(&0).copied().unwrap_or_default().inputs;
+                if state.results.written & 1 == 0 {
+                    self.returned |= inputs;
+                } else if state.results.core
+                    && let Some(floats) = &mut self.floats
+                {
+                    floats.beside |= inputs;
                 }
                 let (low, high) = crate::conventions::words::result_registers(program.image());
                 let (low_value, high_value) = (
@@ -1486,7 +1512,7 @@ impl Evidence {
         program: &Program,
         stmt: &Stmt,
         state: &mut State,
-        handed: &mut Vec<(u32, Precision)>,
+        observed: &mut Observed,
         depth: u8,
     ) -> Option<(bool, bool)> {
         let image = program.image();
@@ -1556,6 +1582,7 @@ impl Evidence {
             crate::conventions::runtime::float_abi_at(image, target)
         });
         let locations = super::call_locations(program, target, *convention, abi, &params)?;
+        observed.counted.extend(stmt.at);
         let narrow = ret
             .as_ref()
             .is_some_and(|ret| ret.integer().is_some() && !crate::conventions::words::wide(ret))
@@ -1603,7 +1630,7 @@ impl Evidence {
                 && let Some(word) = low.word
                 && (!pair || high.word == Some(word + 1))
             {
-                handed.push((word, precision));
+                observed.handed.push((word, precision));
             }
             if pair {
                 let proven = if self.high_first {
@@ -1619,6 +1646,7 @@ impl Evidence {
             inputs |= self.further_on_stack(*kind, *convention, state);
         }
         self.used |= inputs;
+        self.passed |= inputs;
         state.invalidate_call_registers(*convention);
         state.floats_written = u16::MAX;
         state.results = match homogeneous {
@@ -2158,9 +2186,11 @@ fn infer(program: &Program, address: u64, size: u64, depth: u8) -> Option<Declar
         Summary::default()
     })
     .ok()?;
+    let cfg = vlk_ir::ir::cfg::Cfg::normal(&blocks);
+    let mut reached = cfg.order().iter().flat_map(|at| &blocks[*at].stmts);
     if blocks.is_empty()
         || blocks.len() > 2048
-        || blocks.iter().flat_map(|block| &block.stmts).any(|stmt| {
+        || reached.any(|stmt| {
             matches!(
                 &stmt.kind,
                 StmtKind::Unsupported { .. }
@@ -2179,6 +2209,8 @@ fn infer(program: &Program, address: u64, size: u64, depth: u8) -> Option<Declar
         float_abi: image.float_abi,
         high_first: crate::conventions::words::high_first(image),
         used: 0,
+        returned: 0,
+        passed: 0,
         reads: 0,
         computed: 0,
         pairs: 0,
@@ -2224,7 +2256,6 @@ fn infer(program: &Program, address: u64, size: u64, depth: u8) -> Option<Declar
         .collect();
     let mut entries: Vec<Option<State>> = vec![None; blocks.len()];
     entries[0] = Some(entry);
-    let successors = vlk_ir::ir::cfg::Cfg::normal(&blocks).successors;
     let padding =
         crate::analysis::call_arguments::padding(image.isa, convention, &[], &blocks, &|_| None);
     let follow = |evidence: &mut Evidence, index: usize, state: &State, observed: &mut Observed| {
@@ -2244,7 +2275,7 @@ fn infer(program: &Program, address: u64, size: u64, depth: u8) -> Option<Declar
             continue;
         };
         let left = follow(&mut evidence, index, &state, &mut Observed::default())?;
-        for &next in &successors[index] {
+        for &next in &cfg.successors[index] {
             let Some(reached) = left.along(&blocks, index, next) else {
                 continue;
             };
@@ -2261,6 +2292,8 @@ fn infer(program: &Program, address: u64, size: u64, depth: u8) -> Option<Declar
     // What the statements show counts only from what is known in the end.
     evidence = Evidence {
         used: 0,
+        returned: 0,
+        passed: 0,
         reads: 0,
         computed: 0,
         pairs: 0,
@@ -2278,6 +2311,7 @@ fn infer(program: &Program, address: u64, size: u64, depth: u8) -> Option<Declar
     }
     let Observed {
         partial,
+        counted,
         narrow_call,
         returns,
         paired,
@@ -2285,6 +2319,12 @@ fn infer(program: &Program, address: u64, size: u64, depth: u8) -> Option<Declar
         handed,
         list,
     } = observed;
+    let nothing = evidence.floats.is_some()
+        && evidence.used & 1 == 0
+        && crate::analysis::results::left_alone::passes_nothing(program, address);
+    if !nothing {
+        evidence.used |= evidence.returned;
+    }
     if list {
         evidence.used |= (1 << crate::conventions::words::register_words(convention)) - 1;
     }
@@ -2425,18 +2465,27 @@ fn infer(program: &Program, address: u64, size: u64, depth: u8) -> Option<Declar
     let ret = made_result(program, &blocks, address, depth)
         .filter(|ret| ret.precision() != Some(Precision::Single) || !caller_evidence.high_result)
         .or(ret);
-    if let Some(floats) = evidence.floats.take()
-        && let Some(declaration) = float_declaration(
-            program,
-            &blocks,
-            &evidence,
-            &floats,
-            caller_evidence,
-            ret.clone(),
-        )
-    {
-        return Some(declaration);
+    if let Some(floats) = evidence.floats.take() {
+        let callers = (caller_evidence.float_singles, caller_evidence.float_doubles);
+        let result = float_result(&floats.results(), callers);
+        if result.is_none() {
+            evidence.used |= floats.beside;
+        }
+        if floats.any() || result.is_some() {
+            let returned = if result.is_some() {
+                Some(Expr::reg(vlk_arch::arch::arm32::D0, 64))
+            } else {
+                nothing.then(|| Expr::number(0))
+            };
+            let read = without_known(&blocks, &counted, returned.as_ref());
+            let ret = ret.clone();
+            let declaration = float_declaration(program, &read, &evidence, &floats, result, ret);
+            if declaration.is_some() {
+                return declaration;
+            }
+        }
     }
+    evidence.used |= evidence.returned;
     if undecided {
         evidence.pairs &= evidence.parameter_pairs | evidence.carry_pairs;
         // Under o32 the words that leading floats take stay unused, also before the stack's.
@@ -2741,7 +2790,7 @@ fn word_params(evidence: &Evidence, words: u32, first: u32) -> Vec<CType> {
         ) >> index
             & 1
             == 0
-            && evidence.reads & (1 << index) == 0
+            && (evidence.reads | evidence.passed) & (1 << index) == 0
             && (evidence.pairs & (1 << (index + 1)) != 0
                 || evidence.stack_floats.get(&(index + 1)) == Some(&Precision::Double))
         {
@@ -2759,11 +2808,13 @@ fn word_params(evidence: &Evidence, words: u32, first: u32) -> Vec<CType> {
 /// doubles in s0 to s3 or d0 to d3 that every return leaves, written by
 /// the function or returned by its last call, with no r0 after them that is
 /// left unread, as far as some of them are results: a return leaves one with
-/// nothing reading it after it was written, or a caller reads one after the call. One the
-/// caller passed counts where another path gives it a value. One is a
-/// float or double, two to four a homogeneous aggregate of them.
+/// nothing reading it after it was written, or a caller reads one after the call. Where a
+/// caller reads s0, an unread r0 is no result. A register the caller passed counts where
+/// another path gives it a value. One is a float or double, two to four a homogeneous
+/// aggregate of them.
 fn float_result(returns: &[Results], callers: (u8, u8)) -> Option<(Precision, u8)> {
-    if returns.is_empty() || returns.iter().any(|results| results.core) {
+    let first_read = (callers.0 | callers.1) & 1 != 0;
+    if returns.is_empty() || !first_read && returns.iter().any(|results| results.core) {
         return None;
     }
     let written = returns
@@ -2804,40 +2855,45 @@ fn float_result(returns: &[Results], callers: (u8, u8)) -> Option<(Precision, u8
     (count > 0).then_some((precision, count as u8))
 }
 
+/// `blocks` without the reads of core registers that pass nothing: by the calls at `counted`,
+/// whose arguments are known, and by the returns where the function gives back `returned`
+/// instead.
+fn without_known(
+    blocks: &[vlk_ir::ir::Block],
+    counted: &FxHashSet<u64>,
+    returned: Option<&Expr>,
+) -> Vec<vlk_ir::ir::Block> {
+    let mut read = blocks.to_vec();
+    for stmt in read.iter_mut().flat_map(|block| &mut block.stmts) {
+        let known = stmt.at.is_some_and(|at| counted.contains(&at));
+        match &mut stmt.kind {
+            StmtKind::Ret { value, .. } if let Some(returned) = returned => {
+                value.clone_from(returned);
+            }
+            StmtKind::Call(call) if known => {
+                call.args.get_or_insert_default();
+            }
+            _ => {}
+        }
+    }
+    read
+}
+
 /// The declaration of a function that takes or returns floats in VFP
-/// registers or loads arguments on the stack into them: the words the code
-/// reads in core registers and on the stack stay words, and the result is
-/// the one [`float_result`] finds.
+/// registers or loads arguments on the stack into them: the words that
+/// `blocks`, the code [`without_known`] reads, takes in core registers and on
+/// the stack stay words, and `result` is what [`float_result`] finds.
 fn float_declaration(
     program: &Program,
     blocks: &[vlk_ir::ir::Block],
     evidence: &Evidence,
     floats: &Floats,
-    callers: super::callers::Evidence,
+    result: Option<(Precision, u8)>,
     ret: Option<CType>,
 ) -> Option<Declaration> {
     let image = program.image();
-    let returns: Vec<Results> = floats
-        .returns
-        .iter()
-        .map(|results| results.of_parameters(floats.singles as u8, floats.doubles as u8))
-        .collect();
-    let result = float_result(&returns, (callers.float_singles, callers.float_doubles));
-    if floats.singles | floats.doubles == 0 && floats.stack.is_empty() && result.is_none() {
-        return None;
-    }
-    // A float result is no read of r0.
-    let mut returning = Vec::new();
-    if result.is_some() {
-        returning = blocks.to_vec();
-        for stmt in returning.iter_mut().flat_map(|block| &mut block.stmts) {
-            if let StmtKind::Ret { value, .. } = &mut stmt.kind {
-                *value = Expr::reg(vlk_arch::arch::arm32::D0, 64);
-            }
-        }
-    }
     let signature = crate::analysis::signature::recover_with(
-        if result.is_some() { &returning } else { blocks },
+        blocks,
         &[],
         image.isa,
         evidence.convention,
