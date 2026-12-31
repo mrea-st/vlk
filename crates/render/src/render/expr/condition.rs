@@ -53,6 +53,11 @@ pub(crate) fn condition(cond: Cond, width: u8, lhs: &Expr, rhs: &Expr, ctx: &Ctx
         return condition(signed, bits, &Expr::reg(*index, bits), rhs, ctx);
     }
     if let (Cond::Ne | Cond::Eq, Expr::Const(0, _)) = (cond, rhs)
+        && let Some((tested, bits)) = tested_field(lhs, bits, ctx)
+    {
+        return condition(cond, bits, &tested, rhs, ctx);
+    }
+    if let (Cond::Ne | Cond::Eq, Expr::Const(0, _)) = (cond, rhs)
         && let Some((text, _)) = logic(lhs, cond == Cond::Eq, ctx)
     {
         return text;
@@ -138,6 +143,46 @@ pub(crate) fn condition(cond: Cond, width: u8, lhs: &Expr, rhs: &Expr, ctx: &Ctx
             unreachable!("a test of one flag is printed as a test of a sign")
         }
     }
+}
+
+/// Some bits of a byte of which `tested` keeps the low `bits` bits, as those bits of the
+/// wider field the byte is in, and the field's width in bits.
+fn tested_field(tested: &Expr, bits: u32, ctx: &Ctx<'_>) -> Option<(Expr, u8)> {
+    let Expr::Bin {
+        op: BinOp::And,
+        lhs,
+        rhs,
+        ..
+    } = tested
+    else {
+        return None;
+    };
+    let (
+        Expr::Load {
+            addr,
+            width: 1,
+            signed,
+        },
+        Expr::Const(mask, _),
+    ) = (lhs.as_ref(), rhs.as_ref())
+    else {
+        return None;
+    };
+    let kept = mask & vlk_ir::ir::semantics::mask(bits);
+    let sign = if *signed && kept > 0xff { 0x80 } else { 0 };
+    let kept = kept & 0xff | sign;
+    if matches!(kept, 0 | 0xff) {
+        return None;
+    }
+    let field = crate::render::naming::field_around(addr, ctx)?;
+    let place = if ctx.ir.big_endian {
+        field.width - 1 - field.byte
+    } else {
+        field.byte
+    };
+    let value = Expr::load(field.addr, field.width);
+    let kept = Expr::number(kept << (8 * place));
+    Some((Expr::bin(BinOp::And, value, kept), field.width * 8))
 }
 
 /// The value whose sign is the flag `cond` tests after comparing `lhs` with

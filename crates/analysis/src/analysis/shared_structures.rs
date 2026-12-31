@@ -69,6 +69,11 @@ impl Node {
         }
     }
 
+    /// Whether it is what memory at an offset from a pointer holds.
+    fn is_field(self) -> bool {
+        matches!(self, Node::Field(..) | Node::SlotField(..))
+    }
+
     fn function(self) -> Option<usize> {
         match self {
             Node::Register(i, _)
@@ -101,6 +106,40 @@ struct Seed {
     name: String,
     size: Option<u64>,
     layout: Option<Layout>,
+}
+
+impl Seed {
+    /// Whether the code may only test bits of one of its fields.
+    fn may_be_tested(&self) -> bool {
+        self.size.is_none()
+            && (self.layout.iter().flat_map(|layout| &layout.fields))
+                .any(|(_, ty)| matches!(ty, CType::Int { bytes: 1, .. }))
+    }
+}
+
+/// Notes in the layouts of `seeds` the bytes of which the code only tests bits, through
+/// whatever holds a pointer to the structure.
+fn note_tested(ir: &FunctionIr, accesses: &Accesses, seeds: &mut BTreeMap<Node, Seed>) {
+    let mut found: FxHashMap<String, Vec<u64>> = FxHashMap::default();
+    for seed in seeds.values_mut().filter(|seed| seed.may_be_tested()) {
+        let tested = found.entry(seed.name.clone()).or_insert_with(|| {
+            let points = |ty: &CType| ty.pointee_struct() == Some(seed.name.as_str());
+            let params = ir.declaration.params.iter();
+            let registers = params
+                .map(|param| (param.index, &param.ty))
+                .chain(ir.types.value_types.iter().map(|(index, ty)| (*index, ty)))
+                .filter_map(|(index, ty)| points(ty).then_some(index))
+                .collect();
+            let slots: Vec<i64> = (ir.types.slot_types.iter())
+                .filter_map(|(slot, ty)| points(ty).then_some(*slot))
+                .collect();
+            accesses.tested_through(registers, &slots)
+        });
+        seed.layout = seed
+            .layout
+            .take()
+            .map(|layout| layout.with_tested(tested.clone()));
+    }
 }
 
 /// What a node's own accesses show: its element size, its evidence for no element
@@ -285,6 +324,9 @@ impl Summary {
             .flat_map(|(block, code)| code.stmts.iter().enumerate().map(move |at| (block, at)));
         for (block, (position, stmt)) in stmts {
             let read = |register| !chosen.unread.contains(&(register, block, position));
+            // Null is a pointer to nothing: where it goes tells no type.
+            let null = |value: &Expr| matches!(value, Expr::Reg { index, .. } if chosen.is_null(*index, block, position));
+            let node = |value: &Expr| node(value).filter(|_| !null(value));
             match &stmt.kind {
                 StmtKind::Store { addr, value, .. }
                     if frame
@@ -387,10 +429,11 @@ impl Summary {
         asked.retain(|node| {
             matches!(node, Node::Register(..) | Node::Slot(..)) && !seeds.contains_key(node)
         });
-        let facts = if asked.is_empty() {
+        let facts = if asked.is_empty() && !seeds.values().any(Seed::may_be_tested) {
             Box::default()
         } else {
             let accesses = Accesses::with(ir, frame, copies, settings);
+            note_tested(ir, &accesses, &mut seeds);
             asked
                 .into_iter()
                 .map(|node| (node, node_facts(ir, &accesses, node)))
@@ -443,12 +486,22 @@ impl Summary {
 /// The variables that are set more than once, to one of several pointers each time: their type is
 /// that of all of them, as with a slot of the frame. What memory holds is none of them: code that
 /// walks along a list starts at its head, which is no element. A register used again for another
-/// value is none of them either.
+/// value is none of them either. What a call clobbers is the machine's: it sets no variable.
 #[derive(Default)]
 struct Chosen {
     registers: FxHashSet<RegisterIndex>,
     /// Where one is set to what nothing reads, by block and position: that is of any type.
     unread: FxHashSet<(RegisterIndex, usize, usize)>,
+    /// What those that are set to null hold.
+    nulls: BTreeMap<RegisterIndex, Values>,
+}
+
+impl Chosen {
+    /// Whether `register` holds null wherever the statement at `position` of `block` runs.
+    fn is_null(&self, register: RegisterIndex, block: usize, position: usize) -> bool {
+        (self.nulls.get(&register))
+            .is_some_and(|values| values.is_null(values.leaving(block, position)))
+    }
 }
 
 fn chosen(
@@ -475,7 +528,7 @@ fn chosen(
                 .map(|output| (output.dest.index, None)),
             _ => None,
         };
-        vlk_ir::ir::visit::for_each_write(stmt, |register| {
+        vlk_ir::ir::visit::for_each_named_write(stmt, |register| {
             if set.is_none_or(|(dest, _)| dest != register) {
                 others.insert(register);
             }
@@ -492,12 +545,16 @@ fn chosen(
         return Chosen::default();
     }
     let mut unread = FxHashSet::default();
+    let mut nulls = BTreeMap::new();
     let cfg = Cfg::of(ir);
     for (register, mut values) in values(ir, frame, &copied) {
         let given = (ir.declaration.params.iter()).any(|param| param.index == register);
         values.follow(&cfg, given);
         if values.are_one(given) {
             unread.extend(values.unread().map(|(block, at)| (register, block, at)));
+            if !values.nulls.is_empty() {
+                nulls.insert(register, values);
+            }
         } else {
             copied.remove(&register);
         }
@@ -510,6 +567,7 @@ fn chosen(
             return Chosen {
                 registers: known,
                 unread,
+                nulls,
             };
         }
     }
@@ -565,7 +623,7 @@ fn values<T>(
             {
                 values.join(values.leaving(block, usize::MAX), Value::Slot(*slot));
             }
-            vlk_ir::ir::visit::for_each_write(stmt, |register| {
+            vlk_ir::ir::visit::for_each_named_write(stmt, |register| {
                 if registers.contains_key(&register) {
                     let sets = &mut values.entry(register).or_default().sets;
                     sets.entry(block).or_default().push(at);
@@ -653,7 +711,7 @@ impl Values {
             .filter(|(block, at)| !self.read.contains(&Value::Set(*block, *at)))
     }
 
-    /// Whether all it is set to that is read, and what is `given` in it, is one.
+    /// Whether all it is set to that is read, and what is `given` in it, is one, null apart.
     fn are_one(&self, given: bool) -> bool {
         let mut values = (self.sets())
             .map(|(block, at)| Value::Set(block, at))
@@ -662,6 +720,17 @@ impl Values {
             .map(|value| self.root(value));
         let first = values.next();
         values.all(|value| Some(value) == first)
+    }
+
+    /// Whether `value`, which is read, is null and meets nothing else.
+    fn is_null(&self, value: Value) -> bool {
+        let root = self.root(value);
+        let holds = |value: Value| self.root(value) == root;
+        self.nulls.iter().any(|null| holds(*null))
+            && !holds(Value::Given)
+            && (self.sets())
+                .map(|(block, at)| Value::Set(block, at))
+                .all(|set| self.nulls.contains(&set) || !holds(set))
     }
 }
 
@@ -722,6 +791,8 @@ struct Flow<'s> {
     nodes: Vec<Node>,
     /// The edges within one function, or through a shared static address.
     edges: Vec<(usize, usize)>,
+    /// Each field with what its function loads from it and stores to it.
+    held: BTreeMap<usize, Vec<usize>>,
     /// The edges from a caller to its callee's parameter or result, the callee's last,
     /// with whether they pass an argument.
     calls: Vec<(usize, usize, bool)>,
@@ -777,8 +848,18 @@ fn flow<'s>(summaries: &[&'s Summary]) -> Flow<'s> {
     for (node, seed) in seeds {
         seeded[at(node)] = Some(seed);
     }
+    let edges: Vec<(usize, usize)> = edges.into_iter().map(|(a, b)| (at(a), at(b))).collect();
+    let mut held: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    for &(a, b) in &edges {
+        for (field, value) in [(a, b), (b, a)] {
+            if nodes[field].is_field() {
+                held.entry(field).or_insert_with(|| vec![field]).push(value);
+            }
+        }
+    }
     Flow {
-        edges: edges.into_iter().map(|(a, b)| (at(a), at(b))).collect(),
+        edges,
+        held,
         calls: (calls.into_iter())
             .map(|(a, b, argument)| (at(a), at(b), argument))
             .collect(),
@@ -1248,6 +1329,9 @@ impl<'s> Unifier<'_, 's> {
     /// Joins the classes of what one field holds. Where they conflict it holds pointers to
     /// anything, as a buffer of them does, and joins none.
     fn join_held(&mut self, nodes: &[usize]) -> bool {
+        for node in nodes {
+            self.start(*node);
+        }
         let mut held: Vec<usize> = nodes.iter().map(|node| self.classes.find(*node)).collect();
         held.sort_unstable();
         held.dedup();
@@ -1275,12 +1359,13 @@ impl<'s> Unifier<'_, 's> {
                     Node::SlotField(i, slot, offset) => (Node::Slot(i, slot), offset),
                     _ => continue,
                 };
-                if self.classes.started(node)
-                    && let Ok(base) = self.flow.nodes.binary_search(&base)
+                if let Ok(base) = self.flow.nodes.binary_search(&base)
                     && self.classes.started(base)
                 {
                     let class = self.classes.find(base);
-                    fields.entry((class, offset)).or_default().push(node);
+                    let held = self.flow.held.get(&node);
+                    let held = held.map_or(std::slice::from_ref(&node), Vec::as_slice);
+                    fields.entry((class, offset)).or_default().extend(held);
                 }
             }
             let mut joined = false;
@@ -1313,7 +1398,12 @@ fn unify(flow: &Flow<'_>, summaries: &[&Summary]) -> Vec<Class> {
         unifier.start(node);
     }
     for (a, b) in &flow.edges {
-        unifier.join(*a, *b);
+        if !flow.nodes[*a].is_field() && !flow.nodes[*b].is_field() {
+            unifier.join(*a, *b);
+        }
+    }
+    for nodes in flow.held.values() {
+        unifier.join_held(nodes);
     }
     let start_only = unifier.start_only();
     for last in [false, true] {

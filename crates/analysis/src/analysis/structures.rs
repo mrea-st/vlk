@@ -12,6 +12,7 @@ use crate::types::declared_pointers::{
 };
 
 mod accesses;
+mod bits;
 mod members;
 mod pointers;
 

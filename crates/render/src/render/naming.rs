@@ -572,6 +572,54 @@ fn field_of<'c>(
         .and_then(|views| views.iter().find(|view| view.width == width))
 }
 
+/// A field that a byte is part of.
+pub(crate) struct Around {
+    pub(crate) addr: Expr,
+    pub(crate) width: u8,
+    /// How far the byte is from the start of the field.
+    pub(crate) byte: u8,
+}
+
+/// The integer field of a structure that the byte at `addr` is part of, where nothing
+/// names the byte itself.
+pub(crate) fn field_around(addr: &Expr, ctx: &Ctx<'_>) -> Option<Around> {
+    if member_access(addr, 1, ctx).is_some_and(|byte| byte.strength == 13)
+        || ctx.variable_at(addr).is_some()
+        || ctx.is_volatile(addr)
+    {
+        return None;
+    }
+    let (base, structure, offset) =
+        if let Some((start, offset, structure)) = data_structure(addr, ctx) {
+            (Expr::address(start), structure, offset as i64)
+        } else if let Some((base, offset)) = member_address(addr, ctx) {
+            let base = Expr::reg(base, 64);
+            let structure = pointee_of(&base, ctx)?;
+            (base, structure, offset)
+        } else {
+            let (base, offset) = held_member_address(addr, ctx)?;
+            (base.clone(), pointee_of(base, ctx)?, offset)
+        };
+    let fields = [2u8, 4, 8].into_iter();
+    fields
+        .flat_map(|width| (0..width).map(move |byte| (width, byte)))
+        .find_map(|(width, byte)| {
+            let start = offset - i64::from(byte);
+            field_of(&structure, start, width.into(), ctx)?;
+            let addr = match &base {
+                Expr::Const(address, _) => Expr::address(address.wrapping_add_signed(start)),
+                base if start == 0 => base.clone(),
+                base => Expr::bin(BinOp::Add, base.clone(), Expr::number(start as u64)),
+            };
+            let place = member_access(&addr, width, ctx)?;
+            (place.integer().is_some() && !place.ty.is_volatile()).then_some(Around {
+                addr,
+                width,
+                byte,
+            })
+        })
+}
+
 /// An address inside an element of an array of structures, as the field
 /// there, `p[i].f_8` or `p->f_8`, and the field's width.
 pub(crate) fn array_field(addr: &Expr, ctx: &Ctx<'_>) -> Option<(Place, u64)> {

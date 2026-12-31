@@ -501,7 +501,7 @@ pub fn for_each_write(stmt: &Stmt, mut write: impl FnMut(RegisterIndex)) {
 }
 
 /// [`for_each_write`] without what a call leaves changed and names no output for.
-fn for_each_named_write(stmt: &Stmt, mut write: impl FnMut(RegisterIndex)) {
+pub fn for_each_named_write(stmt: &Stmt, mut write: impl FnMut(RegisterIndex)) {
     match &stmt.kind {
         StmtKind::Machine { outputs, .. } => outputs.iter().for_each(|dest| write(dest.index)),
         StmtKind::Assign { dest, .. } => write(dest.index),

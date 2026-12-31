@@ -10,6 +10,7 @@ use vlk_ir::ir::visit::address_terms;
 use vlk_ir::ir::{BinOp, Cond, Expr, FunctionIr, MachineAccess, Stmt, StmtKind, visit};
 use vlk_types::types::CType;
 
+use super::bits::{Use, Uses, for_each_operand};
 use super::members::{self, Layout};
 use super::{field_type, index_constants, pointers, settle};
 use crate::types::declared_pointers::{FrameSlots, holds_pointer};
@@ -22,6 +23,8 @@ struct MemoryAccess {
     at: Position,
     width: u8,
     signed: Option<bool>,
+    /// Whether it loads a byte of which the code only tests bits.
+    tested: bool,
 }
 
 /// The terms of [`address_terms`] but the constants that are subtracted.
@@ -989,14 +992,58 @@ impl Accesses {
                 return None;
             }
         }
+        if reads_several(&fields, &indexed) {
+            return None;
+        }
         // An access that fits no member reads through a cast.
         let arrays = members::place(&indexed, &mut fields);
         let layout = Layout {
             fields: settle(&fields)?,
             arrays,
-        };
+            tested: Vec::new(),
+        }
+        .with_tested(self.tested(holders, offsets));
         (layout.placed(None, self.pointer) && layout.members(self.pointer) >= minimum)
             .then_some(layout)
+    }
+
+    /// The offsets, ascending, of the bytes read through `holders` as in [`Self::layout`]
+    /// of which the code only tests bits.
+    fn tested(&self, holders: &Holders<'_>, offsets: &FxHashMap<RegisterIndex, i64>) -> Vec<u64> {
+        let through = self.through(holders);
+        if !through.iter().any(|access| access.tested) {
+            return Vec::new();
+        }
+        let mut bytes: BTreeMap<u64, bool> = BTreeMap::new();
+        for access in through.iter().filter(|access| access.width == 1) {
+            let Some(place) = holders.place(&access.addr, &self.constants, |_| None) else {
+                return Vec::new();
+            };
+            let from = match place.base {
+                Base::Register(register) => offsets.get(&register).copied().unwrap_or(0),
+                Base::Slot => 0,
+            };
+            if place.fixed() {
+                let offset = place.constant.wrapping_add(from) as u64;
+                *bytes.entry(offset).or_insert(true) &= access.tested;
+            }
+        }
+        bytes
+            .into_iter()
+            .filter_map(|(offset, tested)| tested.then_some(offset))
+            .collect()
+    }
+
+    /// [`Self::tested`] through any of `registers` and `slots`.
+    pub(in crate::analysis) fn tested_through(
+        &self,
+        registers: FxHashSet<RegisterIndex>,
+        slots: &[i64],
+    ) -> Vec<u64> {
+        let mut holders = self.holding(registers);
+        let slots = slots.iter().flat_map(|slot| self.frame.addresses(*slot));
+        holders.slots.extend(slots);
+        self.tested(&holders, &FxHashMap::default())
     }
 
     fn holding(&self, registers: FxHashSet<RegisterIndex>) -> Holders<'_> {
@@ -1193,6 +1240,7 @@ fn memory_accesses(ir: &FunctionIr) -> Vec<MemoryAccess> {
     // A load into a variable only ever used as a signed number, or compared as one
     // itself, reads a signed field.
     let signs = crate::types::signs::SignEvidence::of(ir);
+    let uses = Uses::of(ir);
     for (at, stmt) in positions(ir) {
         if let StmtKind::Store { addr, width, .. } = &stmt.kind {
             accesses.push(MemoryAccess {
@@ -1200,6 +1248,7 @@ fn memory_accesses(ir: &FunctionIr) -> Vec<MemoryAccess> {
                 at,
                 width: *width,
                 signed: None,
+                tested: false,
             });
         }
         if let Some((addr, accessed)) = stmt.machine_memory() {
@@ -1219,6 +1268,7 @@ fn memory_accesses(ir: &FunctionIr) -> Vec<MemoryAccess> {
                     at,
                     width,
                     signed: None,
+                    tested: false,
                 });
             }
         }
@@ -1229,7 +1279,7 @@ fn memory_accesses(ir: &FunctionIr) -> Vec<MemoryAccess> {
                 ..
             }
         );
-        for operand in stmt.operands() {
+        for (position, operand) in stmt.operands().into_iter().enumerate() {
             match operand {
                 Expr::Load {
                     addr,
@@ -1246,17 +1296,19 @@ fn memory_accesses(ir: &FunctionIr) -> Vec<MemoryAccess> {
                         at,
                         width: *width,
                         signed: Some(true),
+                        tested: false,
                     });
-                    loads(addr, at, &mut accesses);
+                    loads(addr, Use::Other, at, &mut accesses);
                 }
-                _ => loads(operand, at, &mut accesses),
+                _ => loads(operand, uses.of_operand(stmt, position), at, &mut accesses),
             }
         }
     }
     accesses
 }
 
-fn loads(expr: &Expr, at: Position, out: &mut Vec<MemoryAccess>) {
+/// Adds the loads of `expr`, whose value is `used` so.
+fn loads(expr: &Expr, used: Use, at: Position, out: &mut Vec<MemoryAccess>) {
     let (loaded, extended) = match expr {
         Expr::SignExtend { value, width } if matches!(value.as_ref(), Expr::Load { width: loaded, .. } if loaded == width) => {
             (value.as_ref(), true)
@@ -1274,11 +1326,10 @@ fn loads(expr: &Expr, at: Position, out: &mut Vec<MemoryAccess>) {
             at,
             width: *width,
             signed: Some(*signed || extended),
+            tested: *width == 1 && used == Use::Tested && !extended,
         });
     }
-    for child in visit::children(loaded) {
-        loads(child, at, out);
-    }
+    for_each_operand(loaded, used, |operand, used| loads(operand, used, at, out));
 }
 
 const MAX_STRUCTURE_SIZE: u64 = 1 << 16;
@@ -1471,4 +1522,24 @@ impl Strides {
                 .collect(),
         })
     }
+}
+
+/// Whether the accesses are those of an array of scalars that starts at the pointer and is
+/// also read several elements at a time, as vector code reads a text: its elements begin
+/// where a wider access does, and what is at fixed offsets has one width.
+fn reads_several(fields: &BTreeMap<(u64, u8), bool>, indexed: &[members::Indexed]) -> bool {
+    let first = || indexed.iter().filter(|access| access.constant == 0);
+    let elements = first().filter(|access| match access.stride {
+        0 => access.width == 1,
+        stride => stride == u64::from(access.width),
+    });
+    let Some(element) = elements.map(|access| access.width).min() else {
+        return false;
+    };
+    let mut widths = fields.keys().map(|(_, width)| *width);
+    let read = widths.next();
+    widths.all(|width| Some(width) == read)
+        && read.is_none_or(|width| width > element)
+        && (fields.contains_key(&(0, read.unwrap_or(0)))
+            || first().any(|access| access.width > element))
 }

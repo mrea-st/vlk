@@ -359,7 +359,11 @@ fn members(accesses: &[(u64, &Access)], size: u64) -> Option<Layout> {
     }
     let arrays = place_members(&indexed, &mut fields);
     let fields = settle(&fields)?;
-    Some(Layout { fields, arrays })
+    Some(Layout {
+        fields,
+        arrays,
+        ..Layout::default()
+    })
 }
 
 /// Those of the program that are structures, in order, and where each datum starts of which

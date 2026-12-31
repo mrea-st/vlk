@@ -1304,3 +1304,94 @@ fn a_float_taken_from_its_own_bits_is_the_float() {
     let single = bits_to_float(bits(), Precision::Single).text;
     assert!(single.contains("float value;"), "{single}");
 }
+
+/// A byte of a field has no name, so a test of its bits reads the field, whose bits these are
+/// in the target's byte order.
+#[test]
+fn a_test_of_a_byte_within_a_field_is_one_of_the_field() {
+    use vlk_smt::smt::Proofs;
+    let at = |offset| Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::number(offset));
+    let tested = |value, mask| {
+        let bits = Expr::bin(BinOp::And, value, Expr::number(mask));
+        Expr::choice(
+            Cond::Ne,
+            bits,
+            Expr::number(0),
+            Expr::number(1),
+            Expr::number(0),
+        )
+    };
+    let structure = |fields| {
+        move |value: Expr, big_endian| {
+            let record = CType::pointer_to(CType::Named("struct S1".to_owned()));
+            let mut ir = function(vec![Stmt::ret(value)], &[record]);
+            ir.big_endian = big_endian;
+            ir.types.structures = vec![vlk_types::types::Structure {
+                name: "S1".to_owned(),
+                fields,
+                size: None,
+                elements: Vec::new(),
+            }];
+            let text = crate::render::render(&ir, &[], &Default::default(), &[]);
+            (ir, text)
+        }
+    };
+    let mut proofs = Proofs::default();
+    for (width, signed_field) in [(2, false), (4, true), (4, false), (8, true), (8, false)] {
+        for (byte, big_endian) in (0..width).flat_map(|byte| [(byte, false), (byte, true)]) {
+            for (signed, mask) in [(false, 0x40), (true, 0x3), (true, 0x8000_0000)] {
+                let load = Expr::Load {
+                    addr: Box::new(at(0x10 + u64::from(byte))),
+                    width: 1,
+                    signed,
+                };
+                let fields = vec![(8, CType::U64), (0x10, CType::int(width, signed_field))];
+                let (before, text) = structure(fields)(tested(load, mask), big_endian);
+                let (_, printed) = text
+                    .split_once("return (a0->f_10 & 0x")
+                    .unwrap_or_else(|| panic!("{text}"));
+                let digits = printed
+                    .split(|digit: char| !digit.is_ascii_hexdigit())
+                    .next();
+                let printed = u64::from_str_radix(digits.unwrap(), 16).unwrap();
+                let mut after = before.clone();
+                after.code.blocks[0].stmts =
+                    vec![Stmt::ret(tested(Expr::load(at(0x10), width), printed))];
+                let name = format!("{width}/{byte}/{big_endian}/{mask:#x}");
+                proofs.function(name, &before, &after);
+            }
+        }
+    }
+    if Proofs::available() {
+        proofs.check();
+    }
+    let byte = || Expr::load(at(0x11), 1);
+    let equal = |value, to| {
+        Expr::choice(
+            Cond::Eq,
+            value,
+            Expr::number(to),
+            Expr::number(1),
+            Expr::number(0),
+        )
+    };
+    let whole = vec![(8, CType::U64), (0x10, CType::U32)];
+    let pointer = vec![(8, CType::U64), (0x10, CType::pointer_to(CType::U32))];
+    let own = vec![
+        (8, CType::U64),
+        (0x10, CType::U32),
+        (0x11, CType::int(1, false)),
+    ];
+    let bits = Expr::bin(BinOp::And, byte(), Expr::number(4));
+    for (fields, value) in [
+        (whole.clone(), equal(byte(), 0)),
+        (whole.clone(), equal(bits.clone(), 4)),
+        (whole, bits),
+        (vec![(8, CType::U64), (0x12, CType::U32)], tested(byte(), 4)),
+        (pointer, tested(byte(), 4)),
+        (own, tested(byte(), 4)),
+    ] {
+        let (_, text) = structure(fields)(value, false);
+        assert!(!text.contains("& 0x400"), "{text}");
+    }
+}

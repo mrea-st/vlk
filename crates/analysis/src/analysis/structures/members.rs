@@ -54,14 +54,35 @@ pub fn extent(structure: &Structure, offset: u64, stride: u64) -> Option<u64> {
 pub struct Layout {
     pub fields: Vec<(u64, CType)>,
     pub arrays: Vec<ArrayMember>,
+    /// The offsets, ascending, of the bytes among the fields of which the code only tests
+    /// bits. Each may be a byte of a wider integer.
+    pub(in crate::analysis) tested: Vec<u64>,
 }
 
 impl Layout {
     pub(crate) fn scalars(fields: Vec<(u64, CType)>) -> Self {
         Layout {
             fields,
-            arrays: Vec::new(),
+            ..Layout::default()
         }
+    }
+
+    /// The same with those of `tested` that are the offset of a field of one byte.
+    pub(in crate::analysis) fn with_tested(mut self, tested: Vec<u64>) -> Self {
+        self.tested = tested;
+        let bytes = |offset| (self.fields.iter()).any(|(at, ty)| *at == offset && is_byte(ty));
+        self.tested.retain(|offset| bytes(*offset));
+        self
+    }
+
+    /// Whether the code only tests bits of the field `ty` at `offset`.
+    fn only_tests(&self, offset: u64, ty: &CType) -> bool {
+        is_byte(ty) && self.tested.binary_search(&offset).is_ok()
+    }
+
+    /// Whether one of its fields is a wider integer that the byte at `offset` is in.
+    fn has_around(&self, offset: u64) -> bool {
+        self.fields.iter().any(|field| is_around(field, offset))
     }
 
     /// The structure `name` declares for this layout, and before it those of the
@@ -304,6 +325,16 @@ fn viewed(known: &CType, ty: &CType, pointer: u8) -> bool {
     }
 }
 
+fn is_byte(ty: &CType) -> bool {
+    matches!(ty, CType::Int { bytes: 1, .. })
+}
+
+fn is_around((start, ty): &(u64, CType), offset: u64) -> bool {
+    ty.integer().is_some_and(|(bits, _)| {
+        bits > 8 && *start <= offset && offset - start < u64::from(bits / 8)
+    })
+}
+
 fn word_wide(ty: &CType, pointer: u8) -> bool {
     matches!(ty, CType::Int { bytes, .. } if *bytes == pointer)
 }
@@ -351,7 +382,11 @@ impl Layout {
         }) && other.fields.iter().all(|(offset, ty)| {
             match array_at(*offset).filter(|array| offset - array.offset < array.stride) {
                 Some(array) => shown(&array.fields, offset - array.offset, ty),
-                None => shown(&self.fields, *offset, ty),
+                None if other.only_tests(*offset, ty) => {
+                    shown(&self.fields, *offset, ty)
+                        || self.has_around(*offset) && !other.has_around(*offset)
+                }
+                None => shown(&self.fields, *offset, ty) && !self.only_tests(*offset, ty),
             }
         })
     }
@@ -359,7 +394,8 @@ impl Layout {
     /// Both layouts' evidence together, or None where they conflict: different widths
     /// or strides at one offset, members that overlap or that C would place elsewhere,
     /// or members past the element size of an array of them. A union one of them reads
-    /// stays a union where the other reads one of its views or none.
+    /// stays a union where the other reads one of its views or none. A byte of which one
+    /// only tests bits is part of a wider integer the other reads there.
     pub(crate) fn merged(&self, other: &Layout, size: Option<u64>, pointer: u8) -> Option<Layout> {
         let mut arrays: Vec<ArrayMember> = Vec::with_capacity(self.arrays.len());
         for array in self.arrays.iter().chain(&other.arrays) {
@@ -406,15 +442,26 @@ impl Layout {
                 }
                 continue;
             }
+            let (from, beside) = if side == 0 {
+                (self, other)
+            } else {
+                (other, self)
+            };
+            let tested = from.only_tests(*offset, ty);
+            if tested && beside.has_around(*offset) && !from.has_around(*offset) {
+                continue;
+            }
             let width = width(ty, pointer)?;
             if side == 0 {
                 fields.push((*offset, ty.clone()));
                 ours += 1;
                 continue;
             }
-            let overlapping = |(known, ty): &(u64, CType)| {
+            let overlapping = |field: &(u64, CType)| {
+                let (known, ty) = field;
                 *known < offset.saturating_add(width)
                     && width_or_zero(ty, pointer).saturating_add(*known) > *offset
+                    && !(tested && is_around(field, *offset))
             };
             let same = fields.iter().position(|(known, known_ty)| {
                 *known == *offset && width_or_zero(known_ty, pointer) == width
@@ -430,7 +477,20 @@ impl Layout {
             }
         }
         fields.sort_by_key(|(offset, ty)| (*offset, std::cmp::Reverse(width_or_zero(ty, pointer))));
-        let layout = Layout { fields, arrays };
+        let mut tested = [self.tested.as_slice(), &other.tested].concat();
+        tested.sort_unstable();
+        tested.dedup();
+        let whole = |side: &Layout, offset| {
+            let mut fields = side.fields.iter();
+            fields.any(|(at, ty)| *at == offset && is_byte(ty) && !side.only_tests(offset, ty))
+        };
+        tested.retain(|offset| !whole(self, *offset) && !whole(other, *offset));
+        let layout = Layout {
+            fields,
+            arrays,
+            tested: Vec::new(),
+        }
+        .with_tested(tested);
         layout.placed(size, pointer).then_some(layout)
     }
 

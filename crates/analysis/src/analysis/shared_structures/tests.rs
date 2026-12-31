@@ -3,7 +3,7 @@ use crate::testing::compile_and_run;
 use vlk_arch::arch::RegisterIndex;
 use vlk_base::target::Isa;
 use vlk_ir::ir::{
-    BinOp, Call, CallOutput, Expr, FunctionIr, RegRef, Stmt, StmtKind, VARIABLE_BASE,
+    BinOp, Call, CallOutput, Cond, Expr, FunctionIr, RegRef, Stmt, StmtKind, VARIABLE_BASE,
 };
 use vlk_prototypes::prototypes;
 use vlk_types::types::{CType, CallKind, Convention, Param};
@@ -131,6 +131,68 @@ fn conflicting_widths_overlaps_and_array_strides_stay_separate() {
         ] {
             assert_eq!(after[0].fields, before[0].fields);
             assert_eq!(after[0].size, before[0].size);
+        }
+    }
+}
+
+#[test]
+fn a_byte_only_tested_for_bits_does_not_tell_how_wide_its_field_is() {
+    let at = |offset| Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::number(offset));
+    let byte = || Expr::load(at(9), 1);
+    let bits = |value| Expr::bin(BinOp::And, value, Expr::number(0x40));
+    let variable = |at| RegRef::new(VARIABLE_BASE + at, 64);
+    let read = |at| Expr::reg(VARIABLE_BASE + at, 64);
+    let equal = |value, to| {
+        let (one, zero) = (Expr::number(1), Expr::number(0));
+        let value = Expr::select(Cond::Eq, 64, value, Expr::number(to), one, zero);
+        Stmt::assign(variable(1), value)
+    };
+    let two = Expr::bin(BinOp::Or, bits(byte()), bits(Expr::load(at(11), 1)));
+    let tested = [
+        vec![equal(bits(byte()), 0)],
+        vec![equal(two, 0)],
+        vec![Stmt::assign(variable(0), byte()), equal(bits(read(0)), 0)],
+        vec![Stmt::assign(variable(0), bits(byte())), equal(read(0), 0)],
+        vec![Stmt::brif(Cond::Ne, bits(byte()), Expr::number(0), 0)],
+    ];
+    let told = [
+        vec![equal(byte(), 0)],
+        vec![equal(bits(byte()), 0x40)],
+        vec![equal(bits(byte()), 0), put(7, 9, 1)],
+        vec![equal(bits(byte()), 0), call(9, byte())],
+        vec![
+            Stmt::assign(variable(0), byte()),
+            equal(bits(read(0)), 0),
+            Stmt::store(at(32), read(0), 1),
+        ],
+    ];
+    let cases =
+        (tested.iter().map(|stmts| (stmts, true))).chain(told.iter().map(|stmts| (stmts, false)));
+    for (stmts, joined) in cases {
+        for (narrow_calls, more) in [(false, false), (false, true), (true, false), (true, true)] {
+            let mut wide = function(1, &[(8, 4), (16, 8)]);
+            let mut narrow = function(2, &[]);
+            if more {
+                narrow.code.blocks[0].stmts.push(put(7, 16, 8));
+            }
+            narrow.code.blocks[0].stmts.extend(stmts.iter().cloned());
+            recover(&mut narrow);
+            let (caller, target) = if narrow_calls {
+                (&mut narrow, 1)
+            } else {
+                (&mut wide, 2)
+            };
+            let pass = call(target, Expr::reg(7, 64));
+            caller.code.blocks[0].stmts.insert(0, pass);
+            let before = wide.types.structures[0].fields.clone();
+            share(&mut [&mut wide, &mut narrow], &[]);
+            let types = [&wide, &narrow].map(|ir| &ir.declaration.params[0].ty);
+            assert_eq!(
+                types[0] == types[1],
+                joined,
+                "{stmts:?} {narrow_calls} {more}"
+            );
+            assert_eq!(wide.types.structures[0].fields, before);
         }
     }
 }
@@ -316,6 +378,38 @@ fn redefined_parameters_do_not_connect_other_functions() {
         first.declaration.params[0].ty,
         second.declaration.params[0].ty
     );
+}
+
+/// Null passed in a register that holds a parameter elsewhere tells nothing of what the
+/// callee takes; where the register may still hold the parameter, the call passes that.
+#[test]
+fn null_connects_a_parameter_only_where_it_meets_the_pointer() {
+    for (meets, reset) in [(false, true), (true, true), (true, false)] {
+        let mut first = function(1, &[(0, 4), (8, 4)]);
+        let mut second = function(2, &[(16, 8), (24, 4)]);
+        let block = |start, stmts| vlk_ir::ir::Block { start, stmts };
+        let past = if meets { 0x30 } else { 0x20 };
+        first.code.blocks[0].stmts.push(Stmt::brif(
+            Cond::Ne,
+            Expr::reg(6, 64),
+            Expr::number(0),
+            past,
+        ));
+        let null = reset.then(|| Stmt::assign(RegRef::new(7, 64), Expr::number(0)));
+        first.code.blocks.extend([
+            block(0x20, null.into_iter().collect()),
+            block(
+                0x30,
+                vec![call(2, Expr::reg(7, 64)), Stmt::ret(Expr::number(0))],
+            ),
+        ]);
+        share(&mut [&mut first, &mut second], &[]);
+        assert_eq!(
+            first.declaration.params[0].ty == second.declaration.params[0].ty,
+            meets,
+            "{meets} {reset}"
+        );
+    }
 }
 
 #[test]
@@ -690,19 +784,30 @@ fn repeated_field_loads_merge_only_observed_compatible_fields() {
     }
 }
 
-/// What one field holds is of one type where all of it can be.
+/// A field two of whose pointers conflict holds pointers to anything: the others are not of
+/// one type for being kept there.
 #[test]
-fn a_field_whose_pointers_agree_keeps_their_type() {
-    let mut ir = function(1, &[]);
-    let held = Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::number(8));
-    for (register, (offset, width)) in (VARIABLE_BASE..).zip([(0, 8), (16, 4), (24, 4)]) {
-        let load = Stmt::assign(RegRef::new(register, 64), Expr::load(held.clone(), 8));
-        let stmts = &mut ir.code.blocks[0].stmts;
-        stmts.extend([load, put(register, offset, width)]);
-        ir.types.pointer_values.push(register);
-    }
-    share(&mut [&mut ir], &[]);
-    assert_eq!(ir.types.structures[0].fields.len(), 3);
+fn a_field_that_conflicting_pointers_are_kept_in_joins_none_of_them() {
+    let structures = |fields: &[(u64, u8)]| {
+        let mut ir = function(1, &[]);
+        let held = Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::number(8));
+        for (register, (offset, width)) in (VARIABLE_BASE..).zip(fields) {
+            let load = Stmt::assign(RegRef::new(register, 64), Expr::load(held.clone(), 8));
+            let stmts = &mut ir.code.blocks[0].stmts;
+            stmts.extend([load, put(register, *offset, *width)]);
+            ir.types.pointer_values.push(register);
+        }
+        share(&mut [&mut ir], &[]);
+        let fields = ir
+            .types
+            .structures
+            .first()
+            .map(|shared| shared.fields.len());
+        fields.unwrap_or(0)
+    };
+    assert_eq!(structures(&[(0, 8), (16, 4), (24, 4)]), 3);
+    assert_eq!(structures(&[(0, 8), (16, 4), (4, 4)]), 0);
+    assert_eq!(structures(&[(4, 4), (16, 4), (0, 8)]), 0);
 }
 
 /// Each function puts its parameter where a call tells it to, as a write barrier has it: what
@@ -895,25 +1000,22 @@ fn a_pointer_passed_from_its_frame_slot_unifies_the_callees_fields() {
 fn a_parameter_loaded_again_from_its_frame_slot_is_still_one_pointer() {
     let returned = |read: bool| {
         let mut first = function(1, &[]);
-        let invoke = |target, arg| {
-            let mut invoke = call(target, arg);
-            if let Some(Call { outputs, .. }) = invoke.call_mut() {
-                outputs.push(CallOutput {
-                    register: 0,
-                    dest: RegRef::new(7, 64),
-                });
-            }
-            invoke
-        };
+        let mut invoke = call(3, Expr::number(1));
+        if let Some(Call { outputs, .. }) = invoke.call_mut() {
+            outputs.push(CallOutput {
+                register: 0,
+                dest: RegRef::new(7, 64),
+            });
+        }
         let stmts = &mut first.code.blocks[0].stmts;
-        stmts.extend([spill(8, Expr::reg(7, 64)), invoke(3, Expr::number(1))]);
+        stmts.extend([spill(8, Expr::reg(7, 64)), invoke]);
         if read {
             stmts.push(put(7, 0x20, 8));
         }
         stmts.extend([
             Stmt::assign(RegRef::new(7, 64), kept(8)),
             put(7, 8, 8),
-            invoke(2, Expr::reg(7, 64)),
+            call(2, Expr::reg(7, 64)),
         ]);
         let mut second = function(2, &[(0x10, 8), (0x18, 4)]);
         let mut other = function(3, &[(0x30, 8), (0x38, 4)]);

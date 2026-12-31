@@ -690,6 +690,28 @@ fn indexed_and_fixed_accesses_of_one_width_stay_an_array_of_scalars() {
 }
 
 #[test]
+fn an_array_read_several_elements_at_a_time_is_no_structure() {
+    let made = |stmts: Vec<Stmt>| {
+        let mut ir = pointer_function(stmts);
+        recover(&mut ir);
+        !ir.types.structures.is_empty()
+    };
+    let fixed = |offset: u64, width: u8| put(at(Expr::reg(7, 64), offset), width);
+    let indexed = |offset: u64, width: u8| {
+        put(
+            element(Expr::reg(7, 64), Expr::reg(6, 64), 1, offset),
+            width,
+        )
+    };
+    assert!(!made(vec![fixed(0, 2), fixed(2, 2), indexed(0, 1)]));
+    assert!(!made(vec![indexed(0, 1), indexed(0, 2), indexed(2, 2)]));
+    // Bytes past the fields, bytes before them, and fields of several widths.
+    assert!(made(vec![fixed(0, 4), fixed(4, 4), indexed(8, 1)]));
+    assert!(made(vec![fixed(16, 4), fixed(20, 4), indexed(0, 1)]));
+    assert!(made(vec![fixed(0, 8), fixed(8, 4), indexed(0, 1)]));
+}
+
+#[test]
 fn a_slot_holding_a_loaded_pointer_points_at_a_structure() {
     // s = a0->state at -O0: the slot holds a loaded pointer, read at fixed offsets.
     let state = || load(frame_slot(0x10), 8, false);
@@ -880,6 +902,39 @@ fn a_field_one_function_reads_as_a_pointer_and_another_as_a_word_is_the_pointer(
 }
 
 #[test]
+fn a_byte_only_tested_for_bits_is_part_of_a_wider_integer() {
+    use super::members::Layout;
+    let byte = |offset| Layout::scalars(vec![(offset, CType::int(1, false))]);
+    let both = |one: &Layout, other: &Layout| {
+        let merged = one.merged(other, None, 8);
+        assert_eq!(merged, other.merged(one, None, 8));
+        merged
+    };
+    for (ty, integer) in [
+        (CType::U32, true),
+        (CType::U64, true),
+        (CType::pointer_to(CType::Void), false),
+        (CType::Named("float".to_owned()), false),
+    ] {
+        let wide = Layout::scalars(vec![(8, ty)]);
+        let tested = both(&wide, &byte(11).with_tested(vec![11]));
+        assert_eq!(tested, integer.then(|| wide.clone()));
+        assert_eq!(both(&wide, &byte(11)), None);
+    }
+    let word = Layout::scalars(vec![(8, CType::U32)]);
+    let beside = both(&word, &byte(12).with_tested(vec![12])).expect("fields side by side");
+    assert_eq!(beside.fields.len(), 2);
+    let tested = both(&byte(11), &byte(11).with_tested(vec![11])).expect("one byte");
+    assert_eq!(both(&word, &tested), None);
+
+    let union = Layout::scalars(vec![(8, CType::U32), (9, CType::int(1, false))]);
+    let union = union.with_tested(vec![9]);
+    for other in [&word, &byte(11).with_tested(vec![11])] {
+        assert_eq!(both(&union, other), Some(union.clone()));
+    }
+}
+
+#[test]
 fn on_a_32_bit_target_a_pointer_field_is_one_with_a_word_of_four_bytes() {
     use super::members::Layout;
     let pointer = CType::pointer_to(CType::int(1, false));
@@ -1026,9 +1081,17 @@ fn a_layout_includes_what_merging_does_not_change() {
         evidence.push(Layout::scalars(vec![(0, ty.clone()), (8, ty.clone())]));
         for (offset, stride, reach) in [(8, 8, 1), (8, 8, 2), (8, 16, 1), (16, 8, 1)] {
             evidence.push(Layout {
-                fields: Vec::new(),
                 arrays: vec![array(offset, stride, reach, Some((0, ty.clone())))],
+                ..Layout::default()
             });
+        }
+    }
+    for offset in [8, 9, 11] {
+        let byte = (offset, CType::int(1, false));
+        let union = Layout::scalars(vec![(8, CType::U32), byte.clone()]);
+        for layout in [Layout::scalars(vec![byte]), union] {
+            evidence.push(layout.clone());
+            evidence.push(layout.with_tested(vec![offset]));
         }
     }
     let mut included = 0;
