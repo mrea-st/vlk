@@ -2,6 +2,7 @@
 //! function from one that returns the register's value.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use vlk_arch::arch::RegisterIndex;
 
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -414,11 +415,19 @@ fn follow(
 /// What the callers of `addr`, itself among them, do with its further results, each
 /// caller with its use.
 fn uses_by_callers(program: &Program, addr: u64) -> Vec<(u64, ResultUse)> {
+    uses_shown(program, addr, &body_shown::of_code)
+}
+
+fn uses_shown(
+    program: &Program,
+    addr: u64,
+    shown: &dyn Fn(&Program, u64) -> Option<Arc<BodyShown>>,
+) -> Vec<(u64, ResultUse)> {
     callers(program, addr)
         .iter()
         .chain([&addr])
         .filter_map(|&caller| {
-            let shown = body_shown::of_code(program, caller)?;
+            let shown = shown(program, caller)?;
             Some((caller, shown.further_results.get(addr)?.clone()))
         })
         .collect()
@@ -466,7 +475,7 @@ fn further_used(program: &Program, addr: u64) -> Uses {
     let returned = kept::registers(program, addr);
     let left = !go
         && (returned.contains(convention.integer_results()[1])
-            || registers::second_left(program, addr));
+            || registers::second_left(program, addr, false));
     if uses.is_empty() && !go && !left {
         return none(0);
     }

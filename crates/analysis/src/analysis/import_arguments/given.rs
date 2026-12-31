@@ -61,7 +61,8 @@ fn left_within(program: &Program, stmt: &Stmt, passes: u8) -> FloatLeft {
 
 /// `site`, a call in `blocks`, with the registers that another call left changed told apart
 /// from those it may have returned a value in. Where `shown`, an import that nothing declares
-/// returns a second word only if a caller reads one.
+/// returns a second word only if a caller reads one, and pairs of registers are left alone:
+/// they are inferred from what this finds.
 pub(super) fn holding_results(
     program: &Program,
     convention: Convention,
@@ -134,7 +135,7 @@ fn leaves_second(program: &Program, stmt: &Stmt, shown: bool) -> bool {
     crate::lift::called(image, stmt).is_none_or(|target| {
         !shown && undeclared(image, target)
             || image.go_code(target)
-            || crate::analysis::results::registers::second_left(program, target)
+            || crate::analysis::results::registers::second_left(program, target, shown)
     })
 }
 

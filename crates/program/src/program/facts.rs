@@ -58,6 +58,9 @@ pub struct Facts {
     /// What the body of each function shows by itself; none where it has no body to lift.
     #[serde(skip)]
     pub bodies: Memo<u64, Option<Arc<BodyShown>>>,
+    /// The same of a body before 64-bit values are found in pairs of registers.
+    #[serde(skip)]
+    pub unpaired_bodies: Memo<u64, Option<Arc<BodyShown>>>,
     /// Whether the code of a function repeats.
     #[serde(skip)]
     pub loops: Memo<u64, bool>,
@@ -110,9 +113,10 @@ pub struct Facts {
     #[serde(skip)]
     pub floats_made: Memo<(u64, u8), usize>,
     /// Whether the code of each function leaves its second integer result for nothing but
-    /// its return, for each such number of calls.
+    /// its return, for each such number of calls, and whether its body before pairs of
+    /// registers are found was asked.
     #[serde(skip)]
-    pub second_left: Memo<(u64, u8), bool>,
+    pub second_left: Memo<(u64, u8, bool), bool>,
     /// What each function leaves in the register that passes the first float, for each number
     /// of calls in a row that may leave one there.
     #[serde(skip)]
@@ -262,6 +266,7 @@ impl Facts {
         self.floats_left.clear();
         self.floats_made.clear();
         self.second_left.clear();
+        self.unpaired_bodies.clear();
         self.float_left.clear();
         self.float_reads.clear();
         self.takes.clear();

@@ -483,6 +483,52 @@ fn a_float_an_import_called_through_its_slot_returns_is_returned() {
     assert_eq!([0, 9, 21].map(returned), [8; 3]);
 }
 
+/// What an import may have left in `r1` on one way to a call of a function that calls it too is
+/// read of its callers before their registers are paired, which takes what is asked here.
+#[test]
+fn a_second_result_on_one_way_to_a_call_is_told_without_the_imports() {
+    let words = [
+        // push {r4, lr}; cmp r0, #0; beq 16; bl 52; bl 28; add r0, r0, #1; pop {r4, pc}
+        0xe92d_4010_u32,
+        0xe350_0000,
+        0x0a00_0000,
+        0xeb00_0008,
+        0xeb00_0001,
+        0xe280_0001,
+        0xe8bd_8010,
+        // push {r4, lr}; add r0, r1, r0; mov r4, r1; bl 52; add r0, r0, r4; pop {r4, pc}
+        0xe92d_4010,
+        0xe081_0000,
+        0xe1a0_4001,
+        0xeb00_0001,
+        0xe080_0004,
+        0xe8bd_8010,
+        // bx lr
+        0xe12f_ff1e,
+    ];
+    let code: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+    let mut image = vlk_loader::loader::Image::from_code(vlk_base::target::Isa::Arm32, 0, code);
+    for (addr, size, name) in [(0, 28, None), (28, 24, None), (52, 4, Some("make"))] {
+        let function = vlk_loader::loader::Function {
+            addr,
+            size: Some(size),
+            size_estimated: false,
+            name: name.map(str::to_owned),
+            aliases: Vec::new(),
+            library: None,
+            sources: name
+                .map(|_| vlk_loader::loader::NameSource::Plt)
+                .into_iter()
+                .collect(),
+        };
+        image.functions.insert(addr, function);
+    }
+    let program = vlk_program::program::Program::new(image);
+    let shown = crate::analysis::summary::summary(&program, 52);
+    let arguments = shown.arguments.expect("the calls show arguments");
+    assert_eq!(arguments.values.len(), 1);
+}
+
 #[test]
 fn a_float_write_that_clears_the_rest_of_its_register_shows_an_argument() {
     // ldr d0, [x19]

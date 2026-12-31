@@ -2626,7 +2626,7 @@ pub(super) fn listed_doubles(
     clippy::rc_buffer,
     reason = "Only a body to change is cloned out of the shared lift."
 )]
-fn lifted(program: &Program, addr: u64) -> Option<Arc<Vec<Block>>> {
+pub(super) fn lifted(program: &Program, addr: u64) -> Option<Arc<Vec<Block>>> {
     let image = program.image();
     let noreturn = |target| Summary {
         noreturn: (program.facts().noreturn_names).get_or(target, || {

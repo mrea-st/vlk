@@ -401,23 +401,31 @@ pub(super) fn precision_read(
 /// Whether the code of the function at `addr`, outside Go, leaves a value in the second
 /// integer result register for nothing but its return. Where it has callers, they tell
 /// whether it returns what a call left there, and of an import that nothing declares,
-/// whether it returns anything there.
-pub(in crate::analysis) fn second_left(program: &Program, addr: u64) -> bool {
-    second_left_within(program, addr, PASSED_ON)
+/// whether it returns anything there. With `unpaired` all of them are read before 64-bit
+/// values are found in pairs of registers.
+pub(in crate::analysis) fn second_left(program: &Program, addr: u64, unpaired: bool) -> bool {
+    let unpaired = unpaired && vlk_arch::arch::register_pairs(program.image().isa);
+    second_left_within(program, addr, PASSED_ON, unpaired)
 }
 
-fn second_left_within(program: &Program, addr: u64, passes: u8) -> bool {
-    program.facts().second_left.get_or((addr, passes), || {
+fn second_left_within(program: &Program, addr: u64, passes: u8, unpaired: bool) -> bool {
+    let known = &program.facts().second_left;
+    known.get_or((addr, passes, unpaired), || {
         let image = program.image();
         let convention = crate::lift::language_convention(image, addr);
         let &[first, second, ..] = convention.integer_results() else {
             return false;
         };
+        let shown = if unpaired {
+            body_shown::of_unpaired_code
+        } else {
+            body_shown::of_code
+        };
         if undeclared(image, addr) {
-            let uses = super::uses_by_callers(program, addr);
+            let uses = super::uses_shown(program, addr, &shown);
             return uses.iter().any(|(_, uses)| uses.read & 1 != 0);
         }
-        let Some(shown) = body_shown::of_code(program, addr) else {
+        let Some(shown) = shown(program, addr) else {
             return false;
         };
         // What a call left counts only where its callee leaves more than a constant, which
@@ -429,7 +437,12 @@ fn second_left_within(program: &Program, addr: u64, passes: u8) -> bool {
         if !crate::lift::transfers::callers(program, addr).is_empty() {
             return false;
         }
-        let Some(blocks) = super::body(program, addr) else {
+        let blocks = if unpaired {
+            super::super::import_arguments::lifted(program, addr)
+        } else {
+            super::body(program, addr)
+        };
+        let Some(blocks) = blocks else {
             return false;
         };
         let blocks = super::cleared::without_clearing(image, addr, convention, &blocks);
@@ -440,7 +453,7 @@ fn second_left_within(program: &Program, addr: u64, passes: u8) -> bool {
                 return false;
             };
             (undeclared(image, callee) || !super::declared(image, callee))
-                && second_left_within(program, callee, passes)
+                && second_left_within(program, callee, passes, unpaired)
         };
         blocks.iter().flat_map(|block| &block.stmts).any(of_call)
             && made_to_return(

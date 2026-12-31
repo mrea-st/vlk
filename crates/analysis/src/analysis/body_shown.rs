@@ -42,6 +42,18 @@ pub(super) fn of_code(program: &Program, addr: u64) -> Option<Arc<BodyShown>> {
     of(program, addr).filter(|_| !function.is_import_stub())
 }
 
+/// The same as [`of_code`], of the body as it is before 64-bit values are found in pairs of
+/// registers, which asks nothing of the calls of imports.
+pub(super) fn of_unpaired_code(program: &Program, addr: u64) -> Option<Arc<BodyShown>> {
+    if program.image().functions.get(&addr)?.is_import_stub() {
+        return None;
+    }
+    program.facts().unpaired_bodies.get_or(addr, || {
+        let blocks = super::import_arguments::lifted(program, addr)?;
+        Some(Arc::new(shown(program, addr, &blocks)))
+    })
+}
+
 fn shown(program: &Program, addr: u64, blocks: &[Block]) -> BodyShown {
     let image = program.image();
     let mut read = Registers::default();
