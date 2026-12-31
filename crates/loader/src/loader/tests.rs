@@ -385,3 +385,75 @@ fn the_load_configuration_of_a_pe_image_gives_functions_and_names_the_cookie() {
         assert_eq!(guard(0x6f8), wide.then_some(pe::Guard::Dispatch));
     }
 }
+
+#[test]
+fn linkage_stubs_after_thumb_code_are_arm_code() {
+    // The Thumb code before them marks what follows it, too.
+    let mut image = Image::from_code(Isa::Arm32, 0x1000, vec![0; 32]);
+    let stubs = Section {
+        name: ".plt".to_owned(),
+        vaddr: 0x1010,
+        size: 16,
+        ..image.sections[0].clone()
+    };
+    image.sections.push(stubs);
+    image.arm_modes.insert(0x1000, ArmMode::Thumb);
+    image.mark_arm_stubs();
+    assert_eq!(image.arm_mode(0x1010), ArmMode::Thumb);
+    let stub = Function {
+        addr: 0x1010,
+        size: Some(16),
+        size_estimated: false,
+        name: Some("puts".to_owned()),
+        aliases: Vec::new(),
+        library: None,
+        sources: vec![NameSource::Plt],
+    };
+    image.functions.insert(0x1010, stub);
+    image.mark_arm_stubs();
+    assert_eq!(image.arm_mode(0x1010), ArmMode::Arm);
+    assert_eq!(image.arm_mode(0x100e), ArmMode::Thumb);
+}
+
+#[test]
+fn functions_without_a_symbol_beside_exported_ones_are_read_in_their_mode() {
+    let halves =
+        |code: &[u16]| -> Vec<u8> { code.iter().flat_map(|half| half.to_le_bytes()).collect() };
+    let words =
+        |code: &[u32]| -> Vec<u8> { code.iter().flat_map(|word| word.to_le_bytes()).collect() };
+    // push {r4, lr}; mov r4, r0; movs r0, #1; adds r0, #1; add r0, r4; lsls r0, r0, #1;
+    // subs r0, #1; pop {r4, pc}
+    let thumb = halves(&[
+        0xb510, 0x4604, 0x2001, 0x3001, 0x4420, 0x0040, 0x3801, 0xbd10,
+    ]);
+    // push {r4, lr}; mov r4, r0; add r0, r0, #1; pop {r4, pc}
+    let arm = words(&[0xe92d_4010, 0xe1a0_4000, 0xe280_0001, 0xe8bd_8010]);
+    let parts = [
+        (thumb, ArmMode::Thumb),
+        // movs r0, #0; b .
+        (halves(&[0x2000, 0xe7fe]), ArmMode::Thumb),
+        (arm.clone(), ArmMode::Arm),
+        // moveq r0, #0; bx lr
+        (words(&[0x03a0_0000, 0xe12f_ff1e]), ArmMode::Arm),
+        // bx lr
+        (halves(&[0x4770]), ArmMode::Thumb),
+        // The exported one: adds r0, #1; bx lr; nop
+        (halves(&[0x3001, 0x4770, 0xbf00]), ArmMode::Thumb),
+        (arm, ArmMode::Arm),
+    ];
+    let (mut code, mut expected) = (Vec::new(), Vec::new());
+    for (part, mode) in parts {
+        expected.push((0x1000 + code.len() as u64, mode));
+        code.extend(part);
+    }
+    let mut image = Image::from_code(Isa::Arm32, 0x1000, code);
+    image.arm_modes.clear();
+    image.arm_modes.insert(expected[5].0, ArmMode::Thumb);
+    let starts: Vec<u64> = expected.iter().map(|(start, _)| *start).collect();
+    image.find_arm_modes(&starts);
+    let found: Vec<_> = starts
+        .iter()
+        .map(|&start| (start, image.arm_mode(start)))
+        .collect();
+    assert_eq!(found, expected);
+}

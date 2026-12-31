@@ -1588,7 +1588,11 @@ fn discover(image: &mut Image, file: &ObjFile, scan: Option<&'static dyn Scan>) 
     if let Some(configuration) = load_configuration(file) {
         image.add_configured_functions(&configuration);
     }
-    image.add_arm_exception_index_functions();
+    let mapped = file
+        .symbols()
+        .any(|symbol| relocate::mapping_mode(&symbol).is_some());
+    image.add_arm_exception_index_functions(mapped);
+    image.mark_arm_stubs();
     macho::add_functions(file, image);
     objc::read(image);
     swift::read(image);
@@ -1833,47 +1837,32 @@ impl Image {
         }
     }
 
+    /// Marks the sections of ELF linkage stubs as ARM code, which known ones are made of,
+    /// also where the code before them is Thumb and nothing marks them.
+    pub(super) fn mark_arm_stubs(&mut self) {
+        if self.isa != Isa::Arm32 || self.format != Format::Elf {
+            return;
+        }
+        for section in self.sections.iter().filter(|section| section.holds_stubs()) {
+            let end = section.vaddr.saturating_add(section.size);
+            let mut functions = self.functions.range(section.vaddr..end);
+            if functions.any(|(_, function)| function.is_import_stub()) {
+                self.arm_modes.entry(section.vaddr).or_insert(ArmMode::Arm);
+            }
+        }
+    }
+
     /// Adds the functions the ARM exception index lists and the personality
-    /// routines their entries name. The index does not tell the instruction set. Where no symbol places code in one, a
-    /// function is ARM by the share of its words that carry the condition
-    /// "always", which nearly every ARM instruction does and Thumb code read
-    /// as words seldom does: over three quarters is ARM, under a fifth Thumb,
-    /// and a share between, as literal pools and conditional code leave in
-    /// short functions, goes by the share over all of them.
-    fn add_arm_exception_index_functions(&mut self) {
+    /// routines their entries name. The index does not tell the instruction set, which
+    /// is found for those without a symbol unless mapping symbols tell it, as `mapped`
+    /// states.
+    pub(super) fn add_arm_exception_index_functions(&mut self, mapped: bool) {
         let entries = unwind::ehabi::index(self);
         let mut starts: Vec<u64> = entries.iter().map(|entry| entry.function).collect();
         starts.sort_unstable();
         starts.dedup();
-        if self.arm_modes.is_empty() {
-            let shares: Vec<(usize, usize)> = starts
-                .iter()
-                .enumerate()
-                .map(|(position, &start)| {
-                    let end = starts.get(position + 1).copied().unwrap_or_else(|| {
-                        self.section_at(start)
-                            .map_or(start, |section| section.vaddr.saturating_add(section.size))
-                    });
-                    let code = self.bytes_from(start, end - start).unwrap_or_default();
-                    let (always, _) = discover::arm_instructions(self, code);
-                    (always, code.len() / 4)
-                })
-                .collect();
-            let (always, words) = shares
-                .iter()
-                .fold((0, 0), |(a, w), (always, words)| (a + always, w + words));
-            let arm_overall = discover::mostly_arm(always, words);
-            for (&start, &(always, words)) in starts.iter().zip(&shares) {
-                let arm = if always * 4 > words * 3 {
-                    true
-                } else if always * 5 < words {
-                    false
-                } else {
-                    arm_overall
-                };
-                self.arm_modes
-                    .insert(start, if arm { ArmMode::Arm } else { ArmMode::Thumb });
-            }
+        if !mapped {
+            self.find_arm_modes(&starts);
         }
         let mut personalities: Vec<u64> = entries
             .iter()
@@ -1886,6 +1875,47 @@ impl Image {
         }
         for start in starts {
             upsert(&mut self.functions, start, None, None, NameSource::Unwind);
+        }
+    }
+
+    /// Finds the instruction set of the functions at `starts` that no symbol tells. One
+    /// that starts or ends within a word is Thumb. Others are ARM by the share of their
+    /// words that carry the condition "always", which nearly every ARM instruction does and
+    /// Thumb code read as words seldom does: over three quarters is ARM, under a fifth
+    /// Thumb. A share between, as literal pools and conditional code leave, and one of
+    /// under four words go by the function before, or by the share over all functions.
+    pub(super) fn find_arm_modes(&mut self, starts: &[u64]) {
+        let shares: Vec<(u64, usize, usize)> = starts
+            .iter()
+            .enumerate()
+            .map(|(position, &start)| {
+                let end = starts.get(position + 1).copied().unwrap_or_else(|| {
+                    self.section_at(start)
+                        .map_or(start, |section| section.vaddr.saturating_add(section.size))
+                });
+                let code = self.bytes_from(start, end - start).unwrap_or_default();
+                let (always, _) = discover::arm_instructions(self, code);
+                (end, always, code.len() / 4)
+            })
+            .collect();
+        let (always, words) = shares
+            .iter()
+            .fold((0, 0), |(a, w), (_, always, words)| (a + always, w + words));
+        let mut before = if discover::mostly_arm(always, words) {
+            ArmMode::Arm
+        } else {
+            ArmMode::Thumb
+        };
+        for (&start, &(end, always, words)) in starts.iter().zip(&shares) {
+            let within = !start.is_multiple_of(4) || !end.is_multiple_of(4);
+            let mode = if within || words >= 4 && always * 5 < words {
+                ArmMode::Thumb
+            } else if words >= 4 && always * 4 > words * 3 {
+                ArmMode::Arm
+            } else {
+                before
+            };
+            before = *self.arm_modes.entry(start).or_insert(mode);
         }
     }
 
