@@ -280,6 +280,8 @@ These features use emulation:
 - [src/main.rs](../src/main.rs) is the command line; [src/script/](../src/script/) runs JavaScript
   against the scripting API; [src/mcp.rs](../src/mcp.rs) is the MCP server that exposes that API to
   agents; [src/serve.rs](../src/serve.rs) serves the same API as newline-delimited JSON.
+  Both run the analysis in a second process, which [src/relay.rs](../src/relay.rs) starts again
+  when it ends or takes far longer than a request may.
 - [src/xrefs.rs](../src/xrefs.rs) indexes cross references and the call graph, and provides string
   and constant queries and function summaries.
 - [src/memory.rs](../src/memory.rs) searches bytes and reads typed values from sections;

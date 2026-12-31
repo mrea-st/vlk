@@ -59,8 +59,9 @@ For a function summary use `card({budget})`; for selected instructions use `disa
 Each disassembly record has `addr`, `instruction` and a nullable `comment`. Comments name
 recognized string literals, branch targets, data symbols or decoded strings.
 The script time budget is `timeout_ms` (default 10,000, maximum 120,000), checked
-at JavaScript interrupts and analysis boundaries rather than a hard wall-clock
-cutoff. The first navigation query builds a whole-binary index; on large files,
+at JavaScript interrupts and analysis boundaries. A request that runs on past them is
+answered as timed out two seconds after its time. Its work goes on for at most a minute
+more, which later requests wait for, and is then stopped. The first navigation query builds a whole-binary index; on large files,
 start with function listings or cards and increase the navigation timeout.
 An interrupted index build restarts on retry; the pass that shares structures over
 the binary, which the first decompilation runs, goes on from where it stopped. Opening

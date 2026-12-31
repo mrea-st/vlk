@@ -537,7 +537,7 @@ mod tests {
                     script: PathBuf::from("script.js"),
                 },
             ),
-            (vec![], Command::Mcp),
+            (vec![], Command::Mcp { worker: false }),
         ];
         for ((short, long), (operands, expected)) in OPERATIONS.into_iter().zip(cases) {
             for flag in [short, long] {

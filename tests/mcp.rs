@@ -103,6 +103,43 @@ fn an_unknown_protocol_version_is_answered_with_a_known_one() {
     assert_eq!(version("1999-01-01"), "2025-11-25");
 }
 
+#[cfg(unix)]
+#[test]
+fn a_request_after_the_analysis_was_killed_is_answered() {
+    use std::io::{BufRead as _, BufReader};
+    let mut server = common::command_line()
+        .arg("--mcp")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("the MCP server starts");
+    let mut input = server.stdin.take().expect("piped input");
+    let mut answers = BufReader::new(server.stdout.take().expect("piped output")).lines();
+    let mut ask = |id: usize| {
+        writeln!(input, "{}", script(id, "1 + 1")).expect("the request is written");
+        let answer = answers.next().expect("an answer").expect("UTF-8");
+        let answer: Value = serde_json::from_str(&answer).expect("a JSON-RPC answer");
+        assert_eq!(answer["id"], id, "{answer}");
+        let text = &answer["result"]["content"][0]["text"];
+        text.as_str().expect("a text").to_owned()
+    };
+    assert_eq!(ask(1), "2");
+    let killed = std::process::Command::new("pkill")
+        .args(["-KILL", "-P", &server.id().to_string()])
+        .status()
+        .expect("pkill runs");
+    assert!(killed.success());
+    // The request may still reach the process that is about to end.
+    let next = ask(2);
+    assert!(
+        next == "2" || next.contains("ended without an answer"),
+        "{next}"
+    );
+    assert_eq!(ask(3), "2");
+    drop(input);
+    assert!(server.wait().expect("the server exits").success());
+}
+
 #[test]
 fn script_calls_have_separate_globals() {
     let responses = mcp(&[

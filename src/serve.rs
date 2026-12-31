@@ -9,6 +9,7 @@ use serde_json::value::RawValue;
 
 use crate::error::{Error, Result};
 use crate::mcp::{DEFAULT_TIMEOUT_MS, MAX_TIMEOUT_MS};
+use crate::relay::{Protocol, within};
 use crate::script::{Engine, ScriptSession};
 
 /// Answers each line of the standard input with a line on the standard output, or with
@@ -61,6 +62,13 @@ struct Failure {
     stack: Option<String>,
 }
 
+impl Request<'_> {
+    fn time(&self) -> Duration {
+        let millis = self.timeout_ms.as_u64().unwrap_or(DEFAULT_TIMEOUT_MS);
+        Duration::from_millis(millis.clamp(1, MAX_TIMEOUT_MS))
+    }
+}
+
 impl Response<'_> {
     fn rejected(message: impl Into<String>) -> Self {
         Self {
@@ -75,14 +83,37 @@ impl Response<'_> {
     }
 }
 
+/// What the process that answers has to know of the requests it passes on.
+pub const PROTOCOL: Protocol = Protocol {
+    option: "--serve",
+    limit: |line| {
+        let request = serde_json::from_slice::<Request<'_>>(line);
+        Some(
+            request.map_or(Duration::from_millis(DEFAULT_TIMEOUT_MS), |request| {
+                request.time()
+            }),
+        )
+    },
+    failed: |line, reason| {
+        let request = serde_json::from_slice::<Request<'_>>(line);
+        let response = Response {
+            id: request.ok().and_then(|request| request.id),
+            ..Response::rejected(reason)
+        };
+        serde_json::to_string(&response).unwrap_or_default()
+    },
+};
+
 pub fn serve() -> Result<()> {
     let engine = Engine::new()?;
     let session = engine.session()?;
     answer_lines(|line| {
-        let response = match serde_json::from_slice(line) {
-            Ok(request) => handle(&session, &request),
-            Err(error) => Response::rejected(error.to_string()),
-        };
+        let response = within((PROTOCOL.limit)(line), || {
+            match serde_json::from_slice(line) {
+                Ok(request) => handle(&session, &request),
+                Err(error) => Response::rejected(error.to_string()),
+            }
+        });
         serde_json::to_string(&response)
             .map(Some)
             .map_err(|error| Error::Stdio(std::io::Error::other(error)))
@@ -96,12 +127,7 @@ fn handle<'a>(session: &ScriptSession<'_>, request: &Request<'a>) -> Response<'a
     let Some(code) = request.code.as_str() else {
         return Response::rejected("missing or invalid code");
     };
-    let millis = request
-        .timeout_ms
-        .as_u64()
-        .unwrap_or(DEFAULT_TIMEOUT_MS)
-        .clamp(1, MAX_TIMEOUT_MS);
-    let outcome = session.run_structured(code, Some(Duration::from_millis(millis)));
+    let outcome = session.run_structured(code, Some(request.time()));
     let (error, result) = match outcome.error {
         Some(message) => {
             let stack = outcome.stack;

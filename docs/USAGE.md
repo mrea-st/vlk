@@ -89,7 +89,9 @@ and optionally `timeout_ms`; each reply contains the same `id`, a JSON `result` 
 `error` with `message` and `stack`, and a `log` array. Results are not truncated.
 JavaScript globals, opened binaries and symbolic states persist for the life of the
 process; dispose symbolic states when they are no longer needed. Each log contains only
-that request's output, and an error or timeout does not end the session.
+that request's output, and an error or timeout does not end the session. Only where a
+request runs on for more than a minute after its time, or the analysis runs out of memory,
+does the next one start a new session.
 
 ```sh
 printf '%s\n' '{"id":1,"code":"console.log(\"hello\"); ({answer:42})"}' | vlk --serve

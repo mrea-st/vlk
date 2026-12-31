@@ -280,6 +280,9 @@ pub(super) struct Cli {
     /// Serve the script API as newline-delimited JSON.
     #[arg(long, help_heading = "Operations (choose one)")]
     serve: bool,
+    /// Answer the requests of a server in this process.
+    #[arg(long, hide = true)]
+    worker: bool,
     /// Code and data references, as JSON.
     #[arg(long, help_heading = "Operations (choose one)")]
     xrefs: bool,
@@ -480,11 +483,15 @@ pub(super) enum Command {
     Run {
         script: PathBuf,
     },
-    Mcp,
+    Mcp {
+        worker: bool,
+    },
     McpInstall {
         config: PathBuf,
     },
-    Serve,
+    Serve {
+        worker: bool,
+    },
 }
 
 impl Cli {
@@ -620,8 +627,14 @@ impl Cli {
                 input: Some(script),
                 ..
             } => Command::Run { script },
-            Self { mcp: true, .. } => Command::Mcp,
-            Self { serve: true, .. } => Command::Serve,
+            Self {
+                mcp: true, worker, ..
+            } => Command::Mcp { worker },
+            Self {
+                serve: true,
+                worker,
+                ..
+            } => Command::Serve { worker },
             _ => unreachable!("clap validates the operation and its arguments"),
         })
     }

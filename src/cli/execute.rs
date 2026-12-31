@@ -4,9 +4,10 @@ use std::process::ExitCode;
 use serde_json::json;
 use vlk::error::{Error, Result};
 use vlk::operations::{self, BinaryRef};
+use vlk::relay::relay;
 use vlk::service::OpenOptions;
 use vlk::sigs::Database;
-use vlk::{mcp, script};
+use vlk::{mcp, script, serve};
 
 use super::Command;
 use crate::terminal::{Language, Terminal};
@@ -216,13 +217,21 @@ pub(crate) fn run(
             cli_output::print_identification(&binary, &identification, limit);
         }
         Command::Run { script } => return run_script(script),
-        Command::Mcp => {
-            outliving_pipes(mcp::serve)?;
-        }
+        Command::Mcp { worker } => outliving_pipes(|| {
+            if worker {
+                mcp::serve()
+            } else {
+                relay(&mcp::PROTOCOL)
+            }
+        })?,
         Command::McpInstall { config } => println!("{}", mcp::install(&config)?),
-        Command::Serve => {
-            outliving_pipes(vlk::serve::serve)?;
-        }
+        Command::Serve { worker } => outliving_pipes(|| {
+            if worker {
+                serve::serve()
+            } else {
+                relay(&serve::PROTOCOL)
+            }
+        })?,
     }
     Ok(ExitCode::SUCCESS)
 }

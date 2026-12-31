@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 
 use crate::error::{Error, Result};
 use crate::operations::Request;
+use crate::relay::{Protocol, within};
 use crate::script::Engine;
 
 type RpcError = (i32, &'static str);
@@ -132,6 +133,29 @@ pub const TOPICS: [(&str, &str); 6] = [
     ("overview", include_str!("script/api/index.md")),
 ];
 
+/// What the process that answers has to know of the requests it passes on.
+pub const PROTOCOL: Protocol = Protocol {
+    option: "--mcp",
+    limit: |line| {
+        if line.trim_ascii().is_empty() {
+            return None;
+        }
+        match serde_json::from_slice::<Value>(line) {
+            Ok(Value::Array(requests)) if !requests.is_empty() => {
+                requests.iter().filter_map(time_of).reduce(|a, b| a + b)
+            }
+            Ok(request) => time_of(&request),
+            Err(_) => Some(Duration::from_millis(DEFAULT_TIMEOUT_MS)),
+        }
+    },
+    failed: |line, reason| {
+        let response = answers(line, |request| {
+            Some(failure(request, reply_id(request)?, reason))
+        });
+        response.unwrap_or_default().to_string()
+    },
+};
+
 /// Serves newline-delimited JSON-RPC requests on standard input and output.
 pub fn serve() -> Result<()> {
     let engine = Engine::new()?;
@@ -139,30 +163,61 @@ pub fn serve() -> Result<()> {
         if line.trim_ascii().is_empty() {
             return Ok(None);
         }
-        let response = match serde_json::from_slice::<Value>(line) {
-            Ok(Value::Array(requests)) if !requests.is_empty() => {
-                let responses = requests
-                    .iter()
-                    .filter_map(|request| dispatch_request(&engine, request));
-                let responses: Vec<Value> = responses.collect();
-                (!responses.is_empty()).then_some(Value::Array(responses))
-            }
-            Ok(request) => dispatch_request(&engine, &request),
-            Err(_) => Some(reply(Value::Null, Err(PARSE_ERROR))),
-        };
+        let response = within((PROTOCOL.limit)(line), || {
+            answers(line, |request| dispatch_request(&engine, request))
+        });
         Ok(response.map(|response| response.to_string()))
     })
 }
 
-/// Answers a request; notifications, which have a method but no id, get no reply.
-fn dispatch_request(engine: &Engine, request: &Value) -> Option<Value> {
-    let method = request.get("method").and_then(Value::as_str);
-    let id = match request.get("id") {
-        Some(id) => id.clone(),
-        None if method.is_some() => return None,
-        None => Value::Null,
+/// The answers to a line, where `answer` gives that to each request.
+fn answers(line: &[u8], answer: impl Fn(&Value) -> Option<Value>) -> Option<Value> {
+    match serde_json::from_slice::<Value>(line) {
+        Ok(Value::Array(requests)) if !requests.is_empty() => {
+            let responses: Vec<Value> = requests.iter().filter_map(answer).collect();
+            (!responses.is_empty()).then_some(Value::Array(responses))
+        }
+        Ok(request) => answer(&request),
+        Err(_) => Some(reply(Value::Null, Err(PARSE_ERROR))),
+    }
+}
+
+/// The id a request is answered with; notifications, which have a method but no id, get
+/// no reply.
+fn reply_id(request: &Value) -> Option<Value> {
+    match request.get("id") {
+        Some(id) => Some(id.clone()),
+        None if request.get("method").is_some_and(Value::is_string) => None,
+        None => Some(Value::Null),
+    }
+}
+
+/// The time a request has, none for one that gets no reply.
+fn time_of(request: &Value) -> Option<Duration> {
+    reply_id(request)?;
+    let name = request.pointer("/params/name").and_then(Value::as_str);
+    let operation = OPERATIONS.iter().any(|(tool, ..)| Some(*tool) == name);
+    let default = if operation {
+        MAX_TIMEOUT_MS
+    } else {
+        DEFAULT_TIMEOUT_MS
     };
-    let result = match method {
+    let arguments = request.pointer("/params/arguments").unwrap_or(&Value::Null);
+    Some(timeout(arguments, default))
+}
+
+/// The answer to a request that failed for a reason outside it.
+fn failure(request: &Value, id: Value, reason: &str) -> Value {
+    if request.get("method").and_then(Value::as_str) == Some("tools/call") {
+        let text = script_output("", Some(reason), MAX_OUTPUT_CHARS);
+        return reply(id, Ok(tool_result(&text, /* is_error */ true)));
+    }
+    json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32603, "message": reason } })
+}
+
+fn dispatch_request(engine: &Engine, request: &Value) -> Option<Value> {
+    let id = reply_id(request)?;
+    let result = match request.get("method").and_then(Value::as_str) {
         Some("initialize") => Ok(json!({
             "protocolVersion": protocol_version(request),
             "capabilities": { "tools": {} },
@@ -330,10 +385,11 @@ fn call_tool(engine: &Engine, request: &Value) -> std::result::Result<Value, Rpc
             None => return Err((-32602, "unknown tool")),
         },
     };
-    Ok(json!({
-        "content": [{ "type": "text", "text": text }],
-        "isError": is_error
-    }))
+    Ok(tool_result(&text, is_error))
+}
+
+fn tool_result(text: &str, is_error: bool) -> Value {
+    json!({ "content": [{ "type": "text", "text": text }], "isError": is_error })
 }
 
 /// Runs one operation. What is not an argument of the operation is an option for opening
@@ -731,6 +787,25 @@ mod tests {
             );
             assert!(text.chars().count() <= limit);
         }
+    }
+
+    #[test]
+    fn a_line_has_the_time_of_its_requests_and_each_is_told_of_a_failure() {
+        let script = r#"{"id":1,"method":"tools/call","params":{"name":"vlk_run_script","arguments":{"timeout_ms":5}}}"#;
+        let ping = r#"{"id":2,"method":"ping"}"#;
+        let notice = r#"{"method":"notifications/initialized"}"#;
+        let time = |line: &str| (PROTOCOL.limit)(line.as_bytes()).map(|time| time.as_millis());
+        assert_eq!(time(script), Some(5));
+        assert_eq!(time(notice), None);
+        assert_eq!(time(&format!("[{notice}]")), None);
+        let batch = format!("[{script},{notice},{ping}]");
+        assert_eq!(time(&batch), Some(10_005));
+        let failed: Value =
+            serde_json::from_str(&(PROTOCOL.failed)(batch.as_bytes(), "ended")).unwrap();
+        assert_eq!(failed.as_array().map(Vec::len), Some(2));
+        assert_eq!(failed[0]["result"]["content"][0]["text"], "error: ended");
+        assert_eq!(failed[0]["result"]["isError"], true);
+        assert_eq!(failed[1]["error"]["message"], "ended");
     }
 
     #[test]

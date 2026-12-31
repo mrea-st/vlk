@@ -42,6 +42,9 @@ pub mod mcp;
 pub mod memory;
 #[doc(hidden)]
 pub mod project;
+#[cfg(feature = "cli")]
+#[doc(hidden)]
+pub mod relay;
 mod replace;
 #[cfg(feature = "cli")]
 #[doc(hidden)]
