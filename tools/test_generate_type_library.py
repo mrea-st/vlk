@@ -1,5 +1,6 @@
 """Check callback extraction against Clang's target type and layout checks."""
 
+import json
 from pathlib import Path
 import tempfile
 import unittest
@@ -71,6 +72,14 @@ class DefaultOutput(unittest.TestCase):
     def test_every_platform_writes_its_data_file(self):
         for platform in ["macos", "windows", "linux"]:
             self.assertTrue(generator.default_output(platform).is_file(), platform)
+
+    def test_only_the_records_of_the_library_itself_are_opaque(self):
+        for platform in ["macos", "windows", "linux"]:
+            targets = json.loads(generator.default_output(platform).read_text())["targets"]
+            for target, data in targets.items():
+                opaque = {name for name, record in data["records"].items() if record["opaque"]}
+                internal = {name for name in data["records"] if generator.internal(name, target)}
+                self.assertEqual(opaque, internal, target)
 
 
 if __name__ == "__main__":

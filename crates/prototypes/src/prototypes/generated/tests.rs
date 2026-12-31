@@ -481,7 +481,7 @@ fn all_target_declarations_use_supported_scalar_types_and_fitted_fields() {
 
 #[test]
 fn generated_fields_fit_the_record_without_overlap() {
-    assert!(macos_library().record("struct sigaction").unwrap().opaque);
+    assert!(macos_library().record("struct __sigaction").unwrap().opaque);
     assert!(
         macos_library()
             .record("struct iovec")
@@ -508,6 +508,30 @@ fn generated_fields_fit_the_record_without_overlap() {
             assert!(ty.is_pointer() || ty.integer().is_some() || ty.is_sse_float());
             end = field.offset.checked_add(field.width).unwrap();
             assert!(end <= record.size);
+        }
+    }
+}
+
+#[test]
+fn a_record_that_a_standard_header_defines_shows_its_members() {
+    for (library, names) in [
+        (macos_library(), ["struct timeval", "struct rusage"]),
+        (
+            linux().target("x86_64-linux-gnu"),
+            ["struct timeval", "struct timespec"],
+        ),
+        (
+            linux().target("aarch64-linux-gnu"),
+            ["struct timeval", "struct timespec"],
+        ),
+        (
+            windows().target("x86_64-w64-mingw32"),
+            ["struct timeval", "struct _heapinfo"],
+        ),
+    ] {
+        for name in names {
+            let record = library.record(name).unwrap();
+            assert!(!record.opaque && record.fields.len() > 1, "{name}");
         }
     }
 }

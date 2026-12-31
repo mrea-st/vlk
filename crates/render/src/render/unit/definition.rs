@@ -826,6 +826,11 @@ mod tests {
         // <fcntl.h> defines it on Linux only; <sys/stat.h> does on either.
         let linux = printed([Definition::include("fcntl.h"), stat()], Platform::Linux);
         assert_eq!(linux, "#include <fcntl.h>\n#include <sys/stat.h>\n");
+        let time = Definition::record("struct timeval", "struct timeval { long tv_sec; };", []);
+        for platform in [Platform::Linux, Platform::MacOs] {
+            let code = printed([Definition::include("stdlib.h"), time.clone()], platform);
+            assert_eq!(code, "#include <stdlib.h>\n");
+        }
     }
 
     #[test]

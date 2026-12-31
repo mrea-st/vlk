@@ -112,16 +112,14 @@ def guid_constants(nodes):
     return values
 
 
+def internal(record, target):
+    """Whether only the library itself names the members of `record`."""
+    return record.endswith("__") if "mingw" in target else record.startswith("struct _")
+
+
 def extract(clang, sdk, target, source, extensions=True):
     args = compiler_args(clang, sdk, target, extensions) + ["-fsyntax-only", str(source)]
     nodes = json.loads(run(args + ["-Xclang", "-ast-dump=json"]))["inner"]
-    standard = source.parent / "standard.c"
-    standard.write_text("".join(f"#include <{h}>\n" for h in STANDARD_HEADERS))
-    standard_args = [arg if arg != str(source) else str(standard) for arg in args]
-    standard_nodes = json.loads(run(standard_args + ["-Xclang", "-ast-dump=json"]))["inner"]
-    predefined = {"struct " + n["name"] for n in standard_nodes
-                  if n.get("kind") == "RecordDecl" and n.get("name")
-                  and n.get("tagUsed") == "struct" and n.get("completeDefinition")}
     typedefs = {n["name"]: n["type"].get("desugaredQualType", n["type"]["qualType"])
                 for n in nodes if n.get("kind") == "TypedefDecl"}
     aliased = {n["name"]: n["type"]["qualType"] for n in nodes if n.get("kind") == "TypedefDecl"}
@@ -303,8 +301,7 @@ def extract(clang, sdk, target, source, extensions=True):
         if size and align and all(o + w <= size and o % w == 0 and align >= w
                                   for o, _, _, w in members):
             records[name] = {"size": size, "align": align,
-                             "opaque": name in predefined or ("mingw" not in target and name.startswith("struct _"))
-                             or ("mingw" in target and name.endswith("__")),
+                             "opaque": internal(name, target),
                              "fields": members}
 
     # The compiler knows the format strings of the C library's own functions
