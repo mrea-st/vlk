@@ -3,11 +3,12 @@ use std::cell::OnceCell;
 use std::collections::BTreeSet;
 use vlk_arch::arch::RegisterIndex;
 
+use vlk_base::target::Isa;
 use vlk_ir::ir::cfg::Cfg;
 use vlk_ir::ir::frame::{Base, Frame, Rules, State};
 use vlk_ir::ir::semantics::mask;
 use vlk_ir::ir::{BinOp, Block, Expr, FunctionIr, MachineInstruction, RegRef, Stmt, StmtKind};
-use vlk_loader::loader::Image;
+use vlk_loader::loader::{ArmMode, Image};
 
 use crate::registers::RegisterSet;
 use crate::ssa::Ssa;
@@ -108,7 +109,15 @@ fn connected(image: &Image, blocks: &[Block], known: &Known) -> Vec<Block> {
         let index = Expr::bin(BinOp::And, target.clone(), Expr::number(mask(bits)));
         let targets = known.get(&block.start).into_iter().flatten().copied();
         open |= targets.clone().any(|target| target == ANYWHERE_START);
-        let jump = leading_to(index, targets);
+        let mut jump = leading_to(index, targets);
+        if let StmtKind::Switch { cases, .. } = &mut jump.kind
+            && image.isa == Isa::Arm32
+        {
+            // The address of Thumb code that a jump computes has its lowest bit set.
+            for (address, target) in cases {
+                *address |= i64::from(image.arm_mode(*target) == ArmMode::Thumb);
+            }
+        }
         block.stmts.pop();
         block.stmts.push(jump);
     }

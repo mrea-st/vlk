@@ -743,6 +743,30 @@ fn a_reachable_break_after_a_nonterminal_nested_switch_stays() {
 }
 
 #[test]
+fn branches_that_only_a_jump_enters_are_preserved() {
+    let test = |then| Node::If {
+        width: 64,
+        cond: Cond::Eq,
+        lhs: Expr::reg(0, 64),
+        rhs: Expr::number(1),
+        then,
+        els: Vec::new(),
+        at: None,
+    };
+    let ret = |value| Node::Stmt(Stmt::ret(Expr::number(value)));
+    let entered = test(vec![Node::Label(0x100), ret(7)]);
+    let before = vec![
+        test(vec![Node::Stmt(Stmt::branch(0x100))]),
+        ret(8),
+        test(vec![ret(9)]),
+        entered.clone(),
+    ];
+    let mut after = before.clone();
+    super::prune_unreachable(&mut after);
+    assert_eq!(after, [before[0].clone(), before[1].clone(), entered]);
+}
+
+#[test]
 fn reachable_continues_and_label_entries_are_preserved() {
     use vlk_base::target::Isa;
     use vlk_eval::eval;

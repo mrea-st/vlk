@@ -77,6 +77,11 @@ fn string_comments_precede_symbols_and_are_escaped_and_truncated() {
         comment(&image, &instruction, &literals, &[]).as_deref(),
         Some("\"a\\\"bc\"")
     );
+    let number = FxHashMap::from_iter([(0x2000, "馚香香㾹".to_owned())]);
+    assert_eq!(
+        comment(&image, &instruction, &number, &[]).as_deref(),
+        Some("g_name")
+    );
     assert_eq!(quoted(&"x".repeat(50)), format!("\"{}…\"", "x".repeat(48)));
     let wide = FxHashMap::from_iter([(0x2000, "wide😀".to_owned())]);
     assert_eq!(

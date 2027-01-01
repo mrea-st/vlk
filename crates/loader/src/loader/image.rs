@@ -209,6 +209,10 @@ pub struct Image {
     pub global_pointer: Option<u64>,
     /// ARM mapping symbols and function entry modes, keyed by physical address.
     pub arm_modes: BTreeMap<u64, ArmMode>,
+    /// Whether the processors a 32-bit ARM file is for have Thumb instructions only.
+    pub thumb_only: bool,
+    /// Whether the file is built for Android, whose C library has some declarations of its own.
+    pub android: bool,
     /// Code sections of ARM images that the program cannot write, which also hold literal pools.
     pub literal_sections: Vec<std::ops::Range<u64>>,
     /// The addresses in them that the loader may write, or that hold a relocation not applied.
@@ -606,6 +610,8 @@ impl Image {
             isa,
             global_pointer: None,
             arm_modes: BTreeMap::new(),
+            thumb_only: false,
+            android: false,
             literal_sections: Vec::new(),
             literal_relocations: Default::default(),
             constant_sections: Vec::new(),
@@ -771,13 +777,19 @@ impl Image {
             return None;
         }
         if arm {
-            self.arm_modes.entry(start).or_insert(if address & 1 != 0 {
-                ArmMode::Thumb
-            } else {
-                ArmMode::Arm
-            });
+            self.note_arm_mode(address);
         }
         Some(start)
+    }
+
+    /// Notes the mode of the function whose code address is `address`, unless it is known.
+    pub(super) fn note_arm_mode(&mut self, address: u64) {
+        let mode = if self.thumb_only || address & 1 != 0 {
+            ArmMode::Thumb
+        } else {
+            ArmMode::Arm
+        };
+        self.arm_modes.entry(address & !1).or_insert(mode);
     }
 
     /// The bytes from `address` to the zero byte after them, at most `longest`, in memory

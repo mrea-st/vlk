@@ -387,6 +387,47 @@ fn the_load_configuration_of_a_pe_image_gives_functions_and_names_the_cookie() {
 }
 
 #[test]
+fn code_for_a_microcontroller_is_thumb_at_every_address() {
+    use object::write::{Object, StandardSection, Symbol, SymbolSection};
+    for (profile, mode) in [(b'M', ArmMode::Thumb), (b'A', ArmMode::Arm)] {
+        let mut object = Object::new(
+            object::BinaryFormat::Elf,
+            object::Architecture::Arm,
+            Endianness::Little,
+        );
+        // movs r0, #0; bx lr, by a symbol that does not mark it.
+        let text = object.section_id(StandardSection::Text);
+        object.append_section_data(text, &[0x00, 0x20, 0x70, 0x47], 4);
+        object.add_symbol(Symbol {
+            name: b"zero".to_vec(),
+            value: 0,
+            size: 4,
+            kind: object::SymbolKind::Text,
+            scope: object::SymbolScope::Linkage,
+            weak: false,
+            section: SymbolSection::Section(text),
+            flags: object::SymbolFlags::None,
+        });
+        let kind = object::SectionKind::Metadata;
+        let attributes = object.add_section(Vec::new(), b".ARM.attributes".to_vec(), kind);
+        let recorded = [
+            b"A\x11\0\0\0aeabi\0\x01\x07\0\0\0\x07".as_slice(),
+            &[profile],
+        ];
+        object.append_section_data(attributes, &recorded.concat(), 1);
+        let path = std::env::temp_dir().join(format!("vlk-profile-{}.o", std::process::id()));
+        std::fs::write(&path, object.write().expect("ELF object")).expect("scratch object");
+        let image = crate::loader::load_file(&path);
+        std::fs::remove_file(&path).expect("remove scratch object");
+        let mut image = image.expect("parsed ELF object");
+        let zero = *image.functions.keys().next().expect("the function");
+        assert_eq!(image.arm_mode(zero), mode);
+        image.note_arm_mode(zero + 2);
+        assert_eq!(image.arm_mode(zero + 2), mode);
+    }
+}
+
+#[test]
 fn linkage_stubs_after_thumb_code_are_arm_code() {
     // The Thumb code before them marks what follows it, too.
     let mut image = Image::from_code(Isa::Arm32, 0x1000, vec![0; 32]);

@@ -481,9 +481,9 @@ pub(crate) fn prune_unreachable(nodes: &mut Vec<Node>) {
             true
         }
         // Nothing after an `if` or a `switch` runs when every way through
-        // it leaves.
+        // it leaves. A jump may go to a label in one that nothing runs on to.
         Node::If { .. } | Node::Switch { .. } => {
-            if !reachable {
+            if !reachable && !node::has_label(std::slice::from_ref(node)) {
                 return false;
             }
             reachable = !ends(std::slice::from_ref(node));

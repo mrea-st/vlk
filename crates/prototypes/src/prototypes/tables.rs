@@ -89,6 +89,10 @@ pub(super) const LIBRARY: &[&str] = &[
     "char *gets(char *)",
     "char *__fgets_chk(char *, size_t, int, FILE *)",
     "char *__fgets_unlocked_chk(char *, size_t, int, FILE *)",
+    "int __open_2(const char *, int)",
+    "int __open64_2(const char *, int)",
+    "int __openat_2(int, const char *, int)",
+    "int __openat64_2(int, const char *, int)",
     "char *__gets_chk(char *, size_t)",
     "size_t __fread_chk(void *, size_t, size_t, size_t, FILE *)",
     "size_t __fread_unlocked_chk(void *, size_t, size_t, size_t, FILE *)",
@@ -259,6 +263,45 @@ pub(super) const LIBRARY: &[&str] = &[
     "int __ppoll_chk(struct pollfd *, nfds_t, const struct timespec *, const sigset_t *, size_t)",
     "long __fdelt_chk(long)",
     "void __longjmp_chk(struct __jmp_buf_tag *, int)",
+    "void *memalign(size_t, size_t)",
+    "size_t malloc_usable_size(void *)",
+    "int mallopt(int, int)",
+    "void backtrace_symbols_fd(void **, int, int)",
+    "int backtrace(void **, int)",
+    "char **backtrace_symbols(void **, int)",
+    // Android's C library and its log.
+    "void __assert2(const char *, int, const char *, const char *)",
+    "size_t __strlen_chk(const char *, size_t)",
+    "char *__strchr_chk(const char *, int, size_t)",
+    "char *__strrchr_chk(const char *, int, size_t)",
+    "char *__strncpy_chk2(char *, const char *, size_t, size_t, size_t)",
+    "void android_set_abort_message(const char *)",
+    "int __android_log_write(int, const char *, const char *)",
+    "int __android_log_print(int, const char *, const char *format, ...)",
+    "int __android_log_vprint(int, const char *, const char *, va_list)",
+    "void __android_log_assert(const char *, const char *, const char *format, ...)",
+    "int __android_log_buf_write(int, int, const char *, const char *)",
+    "int __android_log_buf_print(int, int, const char *, const char *format, ...)",
+    "void __android_log_call_aborter(const char *)",
+    "void __android_log_default_aborter(const char *)",
+    "int __android_log_is_loggable(int, const char *, int)",
+    "int __android_log_is_loggable_len(int, const char *, size_t, int)",
+    "int32_t __android_log_set_minimum_priority(int32_t)",
+    "int32_t __android_log_get_minimum_priority(void)",
+    "void __android_log_set_default_tag(const char *)",
+    // The runtime ABI of 32-bit ARM, whose memset takes the length before the byte.
+    "void __aeabi_memcpy(void *, const void *, size_t)",
+    "void __aeabi_memcpy4(void *, const void *, size_t)",
+    "void __aeabi_memcpy8(void *, const void *, size_t)",
+    "void __aeabi_memmove(void *, const void *, size_t)",
+    "void __aeabi_memmove4(void *, const void *, size_t)",
+    "void __aeabi_memmove8(void *, const void *, size_t)",
+    "void __aeabi_memset(void *, size_t, int)",
+    "void __aeabi_memset4(void *, size_t, int)",
+    "void __aeabi_memset8(void *, size_t, int)",
+    "void __aeabi_memclr(void *, size_t)",
+    "void __aeabi_memclr4(void *, size_t)",
+    "void __aeabi_memclr8(void *, size_t)",
 ];
 
 /// The C++ runtime's entry points as demangled, by their mangled names.
@@ -357,6 +400,14 @@ pub(super) const QUAD_LIBRARY: &[&str] = &[
 /// Runtime functions whose arguments have stayed the same across releases,
 /// in the registers of the language's own convention. A Go `int` and
 /// `uintptr` are 64 bits.
+/// What the C library of Android declares otherwise than [`LIBRARY`] does, or alone.
+pub(super) const ANDROID: &[&str] = &[
+    "char *__fgets_chk(char *, int, FILE *, size_t)",
+    "size_t __fread_chk(void *, size_t, size_t, FILE *, size_t)",
+    "size_t __fwrite_chk(const void *, size_t, size_t, FILE *, size_t)",
+    "ssize_t __write_chk(int, const void *, size_t, size_t)",
+];
+
 pub(super) const RUNTIME: &[&str] = &[
     STARTUP,
     "int32_t __divsi3(int32_t, int32_t)",

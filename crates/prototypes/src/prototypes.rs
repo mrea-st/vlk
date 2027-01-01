@@ -19,7 +19,7 @@ pub mod optional;
 pub mod syscalls;
 mod tables;
 pub use generated::variable;
-use tables::{DEMANGLED, LIBRARY, PAIR_RUNTIME, QUAD_LIBRARY, QUAD_RUNTIME, RUNTIME};
+use tables::{ANDROID, DEMANGLED, LIBRARY, PAIR_RUNTIME, QUAD_LIBRARY, QUAD_RUNTIME, RUNTIME};
 
 #[derive(Clone)]
 pub struct LibraryVariable {
@@ -203,6 +203,11 @@ fn library(name: &str) -> Option<&'static Prototype> {
     table.get(name).or_else(|| generated::common(name))
 }
 
+fn android_table() -> &'static Table {
+    static TABLE: OnceLock<Table> = OnceLock::new();
+    TABLE.get_or_init(|| table(ANDROID))
+}
+
 fn runtime_table() -> &'static Table {
     static TABLE: OnceLock<Table> = OnceLock::new();
     TABLE.get_or_init(|| table(RUNTIME))
@@ -375,6 +380,11 @@ pub fn of(name: &str, macho: bool) -> Option<&'static Prototype> {
 /// Look up a declaration only in the library for the input's format and target.
 pub fn for_image(name: &str, image: &Image) -> Option<&'static Prototype> {
     if let Some(prototype) = generated::for_image(name, image) {
+        return Some(prototype);
+    }
+    if image.android
+        && let Some(prototype) = android_table().get(undecorated(name, false))
+    {
         return Some(prototype);
     }
     of(name, image.format == vlk_base::target::Format::MachO).or_else(|| runtime(name))

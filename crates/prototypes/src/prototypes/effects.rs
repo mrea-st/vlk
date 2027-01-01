@@ -35,6 +35,12 @@ pub struct Effects {
 pub fn lookup(name: &str) -> Option<&'static Effects> {
     let name = name.strip_prefix("__rustc::").unwrap_or(name);
     let name = name.trim_start_matches('_');
+    // The runtime ABI of 32-bit ARM names the alignment it may rely on last.
+    let name = if name.starts_with("aeabi_mem") {
+        name.trim_end_matches(['4', '8'])
+    } else {
+        name
+    };
     EFFECTS
         .iter()
         .find_map(|(symbol, effects)| (*symbol == name).then_some(effects))
@@ -61,10 +67,14 @@ impl Effects {
 
 /// The first `arguments` point to as many bytes as the third says.
 const fn accesses(arguments: &'static [usize]) -> Effects {
+    accesses_sized(arguments, 2)
+}
+
+const fn accesses_sized(arguments: &'static [usize], size_argument: usize) -> Effects {
     Effects {
         buffer: Some(Buffer {
             arguments,
-            size_argument: 2,
+            size_argument,
         }),
         ..Effects::NONE
     }
@@ -119,6 +129,22 @@ const EFFECTS: &[(&str, Effects)] = &[
     ("open", Effects::NONE.names(&["path", "flags"], Some("fd"))),
     ("read", Effects::NONE.names(&["fd", "buf", "n"], Some("n"))),
     ("write", Effects::NONE.names(&["fd", "buf", "n"], Some("n"))),
+    (
+        "aeabi_memcpy",
+        accesses(&[0, 1]).names(&["dst", "src", "n"], None),
+    ),
+    (
+        "aeabi_memmove",
+        accesses(&[0, 1]).names(&["dst", "src", "n"], None),
+    ),
+    (
+        "aeabi_memset",
+        accesses_sized(&[0], 1).names(&["dst", "n", "c"], None),
+    ),
+    (
+        "aeabi_memclr",
+        accesses_sized(&[0], 1).names(&["dst", "n"], None),
+    ),
     ("memset_pattern16", accesses(&[0])),
     ("memset_pattern8", accesses(&[0])),
     ("memset_pattern4", accesses(&[0])),

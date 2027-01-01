@@ -1,6 +1,6 @@
 use super::*;
 use vlk_arch::arch::RegisterIndex;
-use vlk_ir::ir::{Call, Cond};
+use vlk_ir::ir::{Call, Cond, RegRef};
 
 #[test]
 fn absolute32_entries_are_unsigned_and_checked() {
@@ -265,6 +265,116 @@ fn a_byte_table_ends_at_its_first_case_and_at_a_case_inside_itself() {
 
 /// The lowest bit of an ARM jump's target selects the instruction set, which is that of
 /// the code there or the jump leaves the function.
+#[test]
+fn a_thumb_table_reached_only_through_another_is_found() {
+    // Each byte counts halfwords from its own table: the first leads to the second jump.
+    let start = 0x2_0000u64;
+    let mut bytes = vec![0; 32];
+    (bytes[8], bytes[12]) = (4, 6);
+    let mut program =
+        vlk_program::program::Program::new(Image::from_code(Isa::Arm32, start, bytes));
+    program.image_mut().arm_modes.insert(start, ArmMode::Thumb);
+    let block = |at: u64, table: u64| {
+        let entry = Expr::load(Expr::number(table), 1);
+        let distance = Expr::bin(BinOp::Shl, entry, Expr::number(1));
+        Block {
+            start: at,
+            stmts: vec![Stmt::jump(Expr::bin(
+                BinOp::Add,
+                Expr::number(table | 1),
+                distance,
+            ))],
+        }
+    };
+    let blocks = [
+        block(start, start + 8),
+        block(start + 16, start + 12),
+        Block {
+            start: start + 24,
+            stmts: returned(),
+        },
+    ];
+    let recovered = recover(&blocks, &program, start..start + 32, &FxHashSet::default());
+    let targets: Vec<u64> = recovered.iter().flat_map(JumpTable::targets).collect();
+    assert_eq!(targets, [start + 16, start + 24]);
+}
+
+#[test]
+fn a_table_of_functions_is_none_of_cases() {
+    use vlk_loader::loader::{Function, NameSource};
+    let start = 0x2_0000u64;
+    let words = [start + 0x40, start + 0x48, start + 0x50];
+    let mut bytes = vec![0; 0x80];
+    for (position, word) in words.iter().enumerate() {
+        bytes[0x60 + 8 * position..][..8].copy_from_slice(&word.to_le_bytes());
+    }
+    let index = Expr::bin(BinOp::And, Expr::reg(0, 64), Expr::number(1));
+    let entry = Expr::bin(
+        BinOp::Add,
+        Expr::bin(BinOp::Mul, index, Expr::number(8)),
+        Expr::number(start + 0x60),
+    );
+    let sp = RegRef::new(
+        vlk_arch::arch::stack_pointer(vlk_base::target::Isa::X86_64),
+        64,
+    );
+    let moved = |by: u64| {
+        Stmt::assign(
+            sp,
+            Expr::bin(
+                BinOp::Add,
+                Expr::Reg {
+                    index: sp.index,
+                    width: 64,
+                },
+                Expr::number(by),
+            ),
+        )
+    };
+    // The function ends at +0x20, where another starts, or runs up to that at +0x40; the
+    // jump is made with the stack as on entry, or with a frame open.
+    for (next, released, found) in [(0x20, true, 0), (0x40, true, 1), (0x20, false, 1)] {
+        let image = Image::from_code(vlk_base::target::Isa::X86_64, start, bytes.clone());
+        let mut program = vlk_program::program::Program::new(image);
+        let functions = &mut program.image_mut().functions;
+        functions.clear();
+        for (addr, size) in [(start, 0x20), (start + next, 8)] {
+            functions.insert(
+                addr,
+                Function {
+                    addr,
+                    size: Some(size),
+                    size_estimated: false,
+                    name: None,
+                    aliases: Vec::new(),
+                    library: None,
+                    sources: vec![NameSource::Prologue],
+                },
+            );
+        }
+        let opened = vec![moved(8u64.wrapping_neg()), Stmt::branch(start + 8)];
+        let mut stmts = Vec::new();
+        stmts.extend(released.then(|| moved(8)));
+        stmts.push(Stmt::jump(Expr::load(entry.clone(), 8)));
+        let recovered = recover(
+            &[
+                Block {
+                    start,
+                    stmts: opened,
+                },
+                Block {
+                    start: start + 8,
+                    stmts,
+                },
+            ],
+            &program,
+            start..start + 0x80,
+            &FxHashSet::default(),
+        );
+        assert_eq!(recovered.len(), found, "{next:#x} {released}");
+    }
+}
+
 #[test]
 fn an_entry_that_selects_the_other_instruction_set_is_no_case() {
     let start = 0x2_0000u64;

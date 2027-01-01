@@ -292,6 +292,8 @@ fn x86_reference(instruction: &Instruction, bitness: u32) -> Option<Reference> {
             address,
             kind: if indirect_control {
                 ReferenceKind::IndirectControlFlow
+            } else if instruction.mnemonic() == iced_x86::Mnemonic::Lea {
+                ReferenceKind::Address
             } else {
                 ReferenceKind::Memory
             },
@@ -914,7 +916,14 @@ fn comment(
             .map(|text| quoted(text))
     };
     if let Some(reference) = instruction.reference {
-        if let Some(text) = text(reference.address) {
+        // The bytes of a number may read as characters of other scripts.
+        let number = matches!(
+            reference.kind,
+            ReferenceKind::Memory | ReferenceKind::LiteralPool
+        );
+        if let Some(text) = text(reference.address)
+            .filter(|text| !number || text.trim_matches('"').contains(|c: char| c.is_ascii()))
+        {
             return Some(text);
         }
         match reference.kind {
@@ -963,6 +972,9 @@ fn comment(
                 }
             }
             ReferenceKind::Address => {
+                if let Some(name) = image.imports.get(&reference.address) {
+                    return Some(name.clone());
+                }
                 if let Some(name) = image.data_symbols.get(&reference.address) {
                     return Some(name.clone());
                 }

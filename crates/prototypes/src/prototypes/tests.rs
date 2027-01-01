@@ -117,6 +117,60 @@ fn decorated_and_demangled_names_find_their_prototypes() {
 }
 
 #[test]
+fn android_checks_the_size_of_a_buffer_last() {
+    let mut image =
+        vlk_loader::loader::Image::from_code(vlk_base::target::Isa::AArch64, 0x1000, vec![0; 4]);
+    let params = |image: &vlk_loader::loader::Image| {
+        super::for_image("__fgets_chk", image)
+            .expect("declared")
+            .params
+            .clone()
+    };
+    let common = params(&image);
+    image.android = true;
+    let own = params(&image);
+    assert_eq!(own[0], common[0]);
+    assert_eq!(
+        [&own[1], &own[2], &own[3]],
+        [&common[2], &common[3], &common[1]]
+    );
+}
+
+#[test]
+fn the_log_of_android_formats_what_follows_the_format() {
+    for (name, format) in [
+        ("__android_log_print", 2),
+        ("__android_log_assert", 2),
+        ("__android_log_buf_print", 3),
+    ] {
+        let prototype = of(name, false).expect("known");
+        assert!(prototype.variadic);
+        assert_eq!(prototype.format, Some(format), "{name}");
+        assert_eq!(prototype.fixed(), format + 1, "{name}");
+    }
+}
+
+#[test]
+fn the_runtime_of_arm_takes_a_length_before_the_byte() {
+    use super::effects::lookup;
+    for (name, size) in [
+        ("__aeabi_memcpy", 2),
+        ("__aeabi_memmove4", 2),
+        ("__aeabi_memset8", 1),
+        ("__aeabi_memclr", 1),
+    ] {
+        let buffer = lookup(name).and_then(|effects| effects.buffer.as_ref());
+        assert_eq!(
+            buffer.map(|buffer| buffer.size_argument),
+            Some(size),
+            "{name}"
+        );
+        let declared = of(name, false).expect("known");
+        assert_eq!(declared.params[size].integer(), Some((64, false)), "{name}");
+    }
+}
+
+#[test]
 fn every_declaration_parses_into_a_type_the_analysis_knows() {
     for declaration in LIBRARY.iter().chain(RUNTIME) {
         let (name, prototype) = parse(declaration);

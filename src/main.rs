@@ -236,7 +236,11 @@ fn decompile_functions(
     json: bool,
 ) -> ExitCode {
     let mut status = ExitCode::SUCCESS;
-    let failed = |addr: u64, error: &Error| eprintln!("error: function at 0x{addr:x}: {error}");
+    let failed = |addr: u64, error: &Error| match error {
+        // It names the function itself.
+        Error::Lift { .. } => eprintln!("error: {error}"),
+        _ => eprintln!("error: function at 0x{addr:x}: {error}"),
+    };
     let results = match binary.decompile_many(addresses, None) {
         Ok(results) => results,
         Err(error) => {

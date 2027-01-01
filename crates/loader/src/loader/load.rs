@@ -260,8 +260,9 @@ pub fn load_input(
     }
 
     let arm = isa_of(file.architecture()) == Isa::Arm32;
+    let thumb_only = arm && float_abi::thumb_only(&file);
     let mut arm_modes = if arm {
-        arm_modes(&file, &bases)
+        arm_modes(&file, &bases, thumb_only)
     } else {
         BTreeMap::new()
     };
@@ -291,7 +292,14 @@ pub fn load_input(
         }
         None => (Vec::new(), None),
     };
-    let entry = entry_point(&file, kind, arm, &mut arm_modes, &mut functions);
+    let entry = entry_point(&file, kind, arm, &mut functions);
+    if let Some(entry) = entry.filter(|_| arm && !thumb_only) {
+        arm_modes.entry(entry).or_insert(if file.entry() & 1 == 0 {
+            ArmMode::Arm
+        } else {
+            ArmMode::Thumb
+        });
+    }
 
     retain_code_functions(&sections, &mut functions);
     estimate_sizes(&sections, &mut functions);
@@ -345,6 +353,8 @@ pub fn load_input(
                 })
         }),
         arm_modes,
+        thumb_only,
+        android: file.section_by_name(".note.android.ident").is_some(),
         literal_sections,
         literal_relocations,
         constant_sections,
@@ -1097,20 +1107,15 @@ fn data_symbols(
 /// Finds the instruction set mode of the code at each address of a 32-bit ARM
 /// file, from the low bit or the Mach-O Thumb flag of its function symbols and
 /// from its mapping symbols.
-fn arm_modes(file: &ObjFile, bases: &relocate::Bases) -> BTreeMap<u64, ArmMode> {
+fn arm_modes(file: &ObjFile, bases: &relocate::Bases, thumb_only: bool) -> BTreeMap<u64, ArmMode> {
     let mut arm_modes = BTreeMap::new();
-    // Windows runs Thumb code only.
-    let only_thumb = matches!(
-        file.format(),
-        object::BinaryFormat::Coff | object::BinaryFormat::Pe
-    );
-    if only_thumb {
+    if thumb_only {
         arm_modes.insert(0, ArmMode::Thumb);
     }
     for sym in file.symbols().chain(file.dynamic_symbols()) {
         let address = relocate::symbol_address(file, &sym, bases);
         if relocate::defines_function(file, &sym) {
-            let thumb = only_thumb || address & 1 != 0 || relocate::thumb(file, &sym);
+            let thumb = thumb_only || address & 1 != 0 || relocate::thumb(file, &sym);
             arm_modes.insert(
                 address & !1,
                 if thumb { ArmMode::Thumb } else { ArmMode::Arm },
@@ -1250,12 +1255,11 @@ fn symbol_functions(
 }
 
 /// Adds the entry of the file to `functions` and returns its address, unless
-/// the file has none. On ARM it also records the mode of the entry.
+/// the file has none.
 fn entry_point(
     file: &ObjFile,
     kind: object::FileKind,
     arm: bool,
-    arm_modes: &mut BTreeMap<u64, ArmMode>,
     functions: &mut BTreeMap<u64, Function>,
 ) -> Option<u64> {
     let address = physical(file.entry(), arm);
@@ -1263,13 +1267,6 @@ fn entry_point(
         && !(format_of(kind) == Format::Pe && address == file.relative_address_base()))
     .then_some(address);
     if let Some(entry) = entry {
-        if arm && format_of(kind) != Format::Pe {
-            arm_modes.entry(entry).or_insert(if file.entry() & 1 == 0 {
-                ArmMode::Arm
-            } else {
-                ArmMode::Thumb
-            });
-        }
         upsert(functions, entry, None, None, NameSource::Entry);
     }
     entry
@@ -1700,13 +1697,8 @@ impl Image {
         for address in found {
             // A 32-bit ARM scan marks Thumb starts by their lowest bit.
             let address = if self.isa == Isa::Arm32 {
-                let start = address & !1;
-                self.arm_modes.entry(start).or_insert(if address & 1 != 0 {
-                    ArmMode::Thumb
-                } else {
-                    ArmMode::Arm
-                });
-                start
+                self.note_arm_mode(address);
+                address & !1
             } else {
                 address
             };
@@ -1840,7 +1832,7 @@ impl Image {
     /// Marks the sections of ELF linkage stubs as ARM code, which known ones are made of,
     /// also where the code before them is Thumb and nothing marks them.
     pub(super) fn mark_arm_stubs(&mut self) {
-        if self.isa != Isa::Arm32 || self.format != Format::Elf {
+        if self.isa != Isa::Arm32 || self.format != Format::Elf || self.thumb_only {
             return;
         }
         for section in self.sections.iter().filter(|section| section.holds_stubs()) {
@@ -1861,7 +1853,7 @@ impl Image {
         let mut starts: Vec<u64> = entries.iter().map(|entry| entry.function).collect();
         starts.sort_unstable();
         starts.dedup();
-        if !mapped {
+        if !mapped && !self.thumb_only {
             self.find_arm_modes(&starts);
         }
         let mut personalities: Vec<u64> = entries

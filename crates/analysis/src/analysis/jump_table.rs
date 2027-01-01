@@ -1,4 +1,4 @@
-use std::cell::RefCell;
+use std::cell::{OnceCell, RefCell};
 use vlk_arch::arch::RegisterIndex;
 
 use rustc_hash::FxHashSet;
@@ -21,7 +21,7 @@ mod graph;
 /// takes the values the branches before the jump and its own computation leave it; where
 /// they leave more than the table holds, entries are read while they lead into `extent`,
 /// to none of the addresses in `between`, where no instruction starts, and before any
-/// address the code computes.
+/// address the code computes. A jump that calls one of a table of functions is none of them.
 pub fn recover(
     blocks: &[Block],
     program: &Program,
@@ -125,8 +125,20 @@ impl Tables<'_> {
                 })
                 .collect()
         };
+        let heights = OnceCell::new();
+        // Whether the frame the function opened is released again where the block ends.
+        let released = |own: usize| {
+            let heights = heights.get_or_init(|| {
+                crate::lift::stack_heights(blocks, self.program.image(), self.extent.start)
+            });
+            heights[own] == Some(0) && heights.iter().flatten().any(|height| *height < 0)
+        };
         found
             .into_iter()
+            .filter(|(_, own, found)| {
+                let mut entries = found.iter().map(|(_, _, entries, _)| entries);
+                !entries.any(|entries| self.functions(entries)) || !released(*own)
+            })
             .filter_map(|(block, own, found)| {
                 let end = blocks[own].stmts.len() - 1;
                 let (shifted, (index, width, read_at), entries, default) = found
@@ -152,6 +164,20 @@ impl Tables<'_> {
                 })
             })
             .collect()
+    }
+
+    /// Whether the cases may be functions of their own: none lies in the function, and none
+    /// is the code after it, which the scan for functions may have parted from it.
+    fn functions(&self, entries: &Entries) -> bool {
+        let start = self.extent.start;
+        let functions = &self.program.image().functions;
+        let Some(function) = functions.get(&start) else {
+            return false;
+        };
+        let end = start.saturating_add(function.size.unwrap_or(super::UNKNOWN_SIZE));
+        let next = functions.range(start + 1..).next().map(|(next, _)| *next);
+        let own = |case: u64| (start..end).contains(&case) || next == Some(case);
+        !entries.cases.iter().any(|(_, case)| own(*case))
     }
 
     /// The indices the entry the jump reads may be counted with, the best first, each with

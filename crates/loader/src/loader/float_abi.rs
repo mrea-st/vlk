@@ -21,6 +21,14 @@ pub(super) fn mips_wide_registers(file: &ObjFile<'_>) -> bool {
                 || matches!(mips_recorded(file), Some(FP_64 | FP_64A)))
 }
 
+/// Whether the processors a 32-bit ARM file is for have Thumb instructions only: Windows
+/// runs no others, and those of the profile for microcontrollers know no others.
+pub(super) fn thumb_only(file: &ObjFile<'_>) -> bool {
+    use object::BinaryFormat;
+    matches!(file.format(), BinaryFormat::Coff | BinaryFormat::Pe)
+        || attribute(file, "aeabi", TAG_CPU_ARCH_PROFILE) == Some(u64::from(b'M'))
+}
+
 /// The float ABI of a file. An ELF file records it: RISC-V in its header flags, ARM in
 /// its header flags or build attributes, MIPS in its ABI flags or GNU
 /// attributes, `PowerPC` in its GNU attributes. Where MIPS or `PowerPC`
@@ -133,6 +141,7 @@ fn calls_arithmetic_helpers(file: &ObjFile<'_>) -> bool {
     })
 }
 
+const TAG_CPU_ARCH_PROFILE: u64 = 7;
 const TAG_ABI_VFP_ARGS: u64 = 28;
 const TAG_GNU_ABI_FP: u64 = 4;
 

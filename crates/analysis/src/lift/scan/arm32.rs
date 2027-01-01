@@ -12,6 +12,7 @@ use crate::lift::arm32::{
 };
 
 const SP: u8 = 13;
+const LR: u8 = 14;
 const PC: u8 = 15;
 
 /// Function starts in stripped 32-bit ARM code: the targets of its direct
@@ -73,20 +74,32 @@ fn sweep(image: &Image, bytes: &[u8], base: u64) -> (Sweep, bool) {
             .collect(),
         ..Sweep::default()
     };
-    if mostly_arm(always, words) {
-        sweep_code(&mut sweep, image, bytes, base, ArmMode::Arm, big);
+    if !image.thumb_only && mostly_arm(always, words) {
+        sweep_code(&mut sweep, image, bytes, base, ArmMode::Arm, big, &[]);
         return (sweep, false);
     }
-    sweep_code(&mut sweep, image, bytes, base, ArmMode::Thumb, big);
     let end = base + bytes.len() as u64;
+    let mut data = Vec::new();
     if let Some((table, size, handlers)) = vector_table(image, &|at| executable(image, at)) {
         if (base..end).contains(&table) {
             sweep.literal(table, size);
+            data.push((table, table + size));
+            sweep.vectors = table..table + size;
         }
         sweep.handlers = handlers
             .into_iter()
             .filter(|handler| (base..end).contains(handler))
             .collect();
+    }
+    let untouched = sweep.clone();
+    sweep_code(&mut sweep, image, bytes, base, ArmMode::Thumb, big, &data);
+    // Data swept as code names more data, where functions may lie.
+    let regions = sweep.data_regions(base, end, &|site| !sweep.literals.contains(&(site & !3)));
+    if !regions.is_empty() {
+        data.extend(regions);
+        data.sort_unstable();
+        sweep = untouched;
+        sweep_code(&mut sweep, image, bytes, base, ArmMode::Thumb, big, &data);
     }
     (sweep, true)
 }
@@ -128,7 +141,7 @@ fn vector_table(image: &Image, code: &dyn Fn(u64) -> bool) -> Option<(u64, u64, 
 }
 
 /// What a sweep over the instructions of a section learns.
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Sweep {
     /// Each call's site and target.
     calls: Vec<(u64, u64)>,
@@ -146,13 +159,19 @@ struct Sweep {
     /// Where the code after a return, trap or unconditional branch resumes.
     ends: Vec<u64>,
     padding: FxHashSet<u64>,
+    /// The parts of the padding that are instructions without effect.
+    hints: FxHashSet<u64>,
     relocated: FxHashSet<u64>,
     /// Each instruction that moves the stack pointer, and how.
     stack: Vec<(u64, Stack)>,
+    /// Where no instruction can be decoded.
+    undecoded: Vec<u64>,
     /// The words that single loads relative to the pc read.
     constants: Vec<u64>,
     /// The handlers a vector table names, each with its Thumb bit.
     handlers: Vec<u64>,
+    /// Where that table is.
+    vectors: std::ops::Range<u64>,
     /// Where the code after each table branch would resume.
     tables: Vec<u64>,
     /// The start and end of each function a symbol bounds.
@@ -254,6 +273,7 @@ impl Sweep {
             .iter()
             .copied()
             .filter(|value| value & 1 == 0 && (base..end).contains(value))
+            .filter(|value| !self.vectors.contains(value))
             .collect();
         if labels.is_empty() {
             return Vec::new();
@@ -494,13 +514,27 @@ impl Sweep {
             }
             false
         };
-        // Code that underflows the stack is data, and so is the code after
-        // an end in it, up to an instruction that other code reaches.
+        let decodes = |start: u64, stop: u64| {
+            let first = self.undecoded.partition_point(|at| *at < start);
+            self.undecoded.get(first).is_none_or(|at| *at >= stop)
+        };
+        // Code that underflows the stack or holds what is no instruction is data, and
+        // so is the code after an end in it, up to an instruction that other code reaches.
         let mut data_until: Option<u64> = None;
         let mut held = BTreeSet::new();
-        for &next in std::iter::once(&base).chain(&resumes) {
-            let after_data = data_until.is_some_and(|until| next <= until);
-            let next = skip(next);
+        for &first in std::iter::once(&base).chain(&resumes) {
+            let after_data = data_until.is_some_and(|until| first <= until);
+            let mut next = skip(first);
+            // Padding ends at a multiple of four, so a nop before code elsewhere is the
+            // first instruction of a function, unless something reaches the one after it.
+            if next & 3 != 0
+                && next > first
+                && self.hints.contains(&(next - unit))
+                && !jumps.contains_key(&next)
+                && !found.contains(&(next | bit))
+            {
+                next -= unit;
+            }
             if next >= end
                 || branches.contains(&next)
                 || within(&regions, next)
@@ -512,11 +546,12 @@ impl Sweep {
                 .range(next | bit..)
                 .next()
                 .map_or(end, |start| start & !1);
+            let until = stop(next).min(called);
             if !jumps.contains_key(&next)
                 && called != next
-                && (after_data || underflows(next, stop(next).min(called)))
+                && (after_data || underflows(next, until) || !decodes(next, until))
             {
-                data_until = Some(stop(next).min(called));
+                data_until = Some(until);
                 continue;
             }
             if jumps.contains_key(&next) {
@@ -646,6 +681,13 @@ fn stack_move(instruction: &Instruction) -> Option<Stack> {
     }
 }
 
+/// Whether the instruction stores the link register for a frame, which a function that
+/// has called another did before.
+fn opens(instruction: &Instruction) -> bool {
+    matches!(instruction.op, Op::TransferMultiple { load: false, n: SP, list, writeback: true, .. }
+        if list >> LR & 1 != 0)
+}
+
 /// Whether the instruction returns, jumps to a register or traps.
 fn leaves(instruction: &Instruction) -> bool {
     matches!(instruction.op, Op::BranchRegister { .. } | Op::Undefined(_)) || instruction.returns()
@@ -733,8 +775,16 @@ impl Known {
 }
 
 /// Sweeps code of one mode whose instructions are big-endian as `big` says,
-/// and whose data is in the image's order.
-fn sweep_code(sweep: &mut Sweep, image: &Image, bytes: &[u8], base: u64, mode: ArmMode, big: bool) {
+/// and whose data is in the image's order, past `known_data`.
+fn sweep_code(
+    sweep: &mut Sweep,
+    image: &Image,
+    bytes: &[u8],
+    base: u64,
+    mode: ArmMode,
+    big: bool,
+    known_data: &[(u64, u64)],
+) {
     let thumb = mode == ArmMode::Thumb;
     let unit: usize = if thumb { 2 } else { 4 };
     let code: Cow<'_, [u8]> = if big {
@@ -757,8 +807,19 @@ fn sweep_code(sweep: &mut Sweep, image: &Image, bytes: &[u8], base: u64, mode: A
     let mut known = Known::default();
     // Where code may resume after an end and the padding and data after it.
     let mut resume = u64::MAX;
+    // Where the code after a call goes on, and past the padding there.
+    let mut called: Option<(u64, u64)> = None;
     while offset + unit <= code.len() {
         let pc = base + offset as u64;
+        let before = known_data.partition_point(|(start, _)| *start <= pc);
+        if let Some((_, end)) = known_data[..before].last()
+            && pc < *end
+        {
+            known = Known::default();
+            conditional = 0;
+            offset = ((end - base) as usize).next_multiple_of(unit);
+            continue;
+        }
         // Data that a load before it read, where code ends, is no code. A
         // call that it follows does not return.
         if sweep.ends.last() == Some(&pc) || sweep.returns.last() == Some(&pc) {
@@ -779,6 +840,7 @@ fn sweep_code(sweep: &mut Sweep, image: &Image, bytes: &[u8], base: u64, mode: A
         }
         let Some(instruction) = arm32::instruction(rest, mode, inside) else {
             known = Known::default();
+            sweep.undecoded.push(pc);
             offset += arm32::length(rest, mode);
             continue;
         };
@@ -789,10 +851,25 @@ fn sweep_code(sweep: &mut Sweep, image: &Image, bytes: &[u8], base: u64, mode: A
             sweep.stack.push((pc, stack));
         }
         if rest[..unit].iter().all(|byte| *byte == 0) || pads(&instruction) {
-            sweep.padding.extend((pc..pc + size).step_by(unit));
+            let padding = (pc..pc + size).step_by(unit);
+            if pads(&instruction) {
+                sweep.hints.extend(padding.clone());
+            }
+            sweep.padding.extend(padding);
             if resume == pc {
                 resume += size;
             }
+        }
+        let after = called.take_if(|(_, next)| *next == pc);
+        if let Some((end, _)) = after {
+            if always && opens(&instruction) {
+                sweep.ends.push(end);
+            } else if sweep.padding.contains(&pc) {
+                called = Some((end, pc + size));
+            }
+        }
+        if matches!(instruction.op, Op::Call { .. } | Op::CallRegister { .. }) && always {
+            called = Some((pc + size, pc + size));
         }
         if let Some((from, distance, size)) = instruction.loads() {
             let from = if from == PC {
@@ -869,10 +946,46 @@ fn sweep_code(sweep: &mut Sweep, image: &Image, bytes: &[u8], base: u64, mode: A
 mod tests {
     use super::*;
 
+    #[test]
+    fn data_swept_as_code_hides_no_function() {
+        // ldr r0, [pc, #0]; bx lr; the address 0x1008; data that reads as a load of the
+        // word at 0x1010 | movs; bx lr | movs; bx lr | bl 0x100c; bx lr
+        let code = halves(&[
+            0x4800, 0x4770, 0x1008, 0x0000, 0x4801, 0x4770, 0x2001, 0x4770, 0x2002, 0x4770, 0xf7ff,
+            0xfffa, 0x4770,
+        ]);
+        let image = Image::from_code(vlk_base::target::Isa::Arm32, 0x1000, code.clone());
+        assert_eq!(
+            function_starts(&image, &code, 0x1000),
+            [0x1001, 0x100d, 0x1011, 0x1015]
+        );
+    }
+
+    #[test]
+    fn code_after_a_vector_table_whose_address_is_loaded_is_code() {
+        // The stack, 15 handlers at 0x1044 | movs; bx lr | ldr r0, [pc, #0]; bx lr;
+        // the address of the table
+        let mut code: Vec<u8> = 0x2000_1000u32.to_le_bytes().to_vec();
+        code.extend(0x1045u32.to_le_bytes().repeat(15));
+        code.extend(halves(&[0x2001, 0x4770, 0x4800, 0x4770, 0x1000, 0x0000]));
+        let image = Image::from_code(vlk_base::target::Isa::Arm32, 0x1000, code.clone());
+        assert_eq!(function_starts(&image, &code, 0x1000), [0x1041, 0x1045]);
+    }
+
+    #[test]
+    fn code_known_to_be_thumb_is_swept_as_such() {
+        // push {r3, lr}; b.n 0x1002; nop; b.n 0x1006, whose two words read as ARM instructions
+        let code = halves(&[0xb508, 0xe7fe, 0xbf00, 0xe7fe]);
+        let mut image = Image::from_code(vlk_base::target::Isa::Arm32, 0x1000, code.clone());
+        assert_eq!(function_starts(&image, &code, 0x1000)[0], 0x1000);
+        image.thumb_only = true;
+        assert_eq!(function_starts(&image, &code, 0x1000)[0], 0x1001);
+    }
+
     fn swept(code: &[u8], mode: ArmMode) -> Sweep {
         let image = Image::from_code(vlk_base::target::Isa::Arm32, 0x1000, code.to_vec());
         let mut sweep = Sweep::default();
-        sweep_code(&mut sweep, &image, code, 0x1000, mode, false);
+        sweep_code(&mut sweep, &image, code, 0x1000, mode, false, &[]);
         sweep
     }
 
@@ -1055,6 +1168,20 @@ mod tests {
                 &[0x1001, 0x1011, 0x1015],
             ),
             (
+                // push {r4, lr}; bl 0x1000 | push {r3, lr}; pop {r3, pc}
+                "a frame opened after a call",
+                &[0xb510, 0xf7ff, 0xfffd, 0xb508, 0xbd08],
+                &[0x1001, 0x1007],
+            ),
+            (
+                // movs; bx lr | nop; bx lr | movs; movs; bx lr; nop | bx lr
+                "a nop that is no padding",
+                &[
+                    0x2001, 0x4770, 0xbf00, 0x4770, 0x2001, 0x2002, 0x4770, 0xbf00, 0x4770,
+                ],
+                &[0x1001, 0x1005, 0x1009, 0x1011],
+            ),
+            (
                 // ldr r0, [pc, #4]; bx lr; movs; adds; the loaded word
                 "code runs into no data",
                 &[0x4801, 0x4770, 0x2101, 0x3101, 0x5678, 0x1234],
@@ -1121,6 +1248,28 @@ mod tests {
             ..Sweep::default()
         };
         assert_eq!(sweep.data_regions(base, end, &|_| true), [(base, end)]);
+    }
+
+    #[test]
+    fn data_that_is_no_instruction_starts_no_function() {
+        // mov r0, #1; bx lr | words of a table, one of them no instruction, and one that
+        // reads as a return; mov r0, #3; bx lr
+        let code = [
+            0xe3a0_0001,
+            0xe12f_ff1e,
+            0xee0e_612c,
+            0x9909_51ba,
+            0x076d_c419,
+            0xe12f_ff1e,
+            0xe3a0_0003,
+            0xe12f_ff1e,
+        ];
+        let mut sweep = arm(&code);
+        assert_eq!(sweep.undecoded, [0x1010]);
+        assert_eq!(sweep.starts(0x1000, 0x1020, 4, false), [0x1000]);
+        // A call from the first function names the last one.
+        sweep.calls = vec![(0x1000, 0x1018)];
+        assert_eq!(sweep.starts(0x1000, 0x1020, 4, false), [0x1000, 0x1018]);
     }
 
     #[test]
