@@ -4,10 +4,16 @@
 use rustc_hash::{FxHashMap, FxHashSet};
 use vlk_arch::arch::RegisterIndex;
 
-use super::{List, add, address, fresh_register, mentions_list, reads_slots, sets_up, slot};
-use crate::passes::register_saves::register_saves;
-use vlk_ir::ir::cfg::{self, Cfg, UnusedStarts};
+use super::contents::{Contents, Frame};
+use super::{
+    List, add, address, fresh_register, mentions_list, reads_slots, saved_places, sets_up, slot,
+    unread_without_floats,
+};
+use crate::passes::register_saves::{RegisterSaves, register_saves, with_saves_read};
+use vlk_ir::ir::cfg::{Cfg, UnusedStarts};
+use vlk_ir::ir::semantics;
 use vlk_ir::ir::{Block, Expr, FunctionIr, RegRef, Stmt, StmtKind};
+use vlk_types::types::variadic::ListLayout;
 
 /// The width and the sign of a load.
 type Form = (u8, bool);
@@ -43,51 +49,179 @@ pub(super) fn moved(
     list: &List,
     used: &mut FxHashSet<RegisterIndex>,
 ) -> Option<(FunctionIr, Option<u64>)> {
-    let mut moved = ir.clone();
-    read_setup(&mut moved, list);
-    super::propagate_frame_addresses(&mut moved, list.layout, list.sp);
+    let mut moved = with_saves_read(ir).unwrap_or_else(|| ir.clone());
     let saves = register_saves(&moved)?;
-    let place = |register: &RegisterIndex| {
-        saves.stores.iter().find_map(|(block, position)| {
-            match &moved.code.blocks[*block].stmts[*position].kind {
-                StmtKind::Store {
-                    addr,
-                    value: Expr::Reg { index, .. },
-                    ..
-                } if index == register => slot(addr, list.sp),
-                _ => None,
-            }
-        })
+    let saved = saved_places(&moved, Some(&saves), list.sp)?;
+    read_list(
+        &mut moved,
+        list,
+        &Frame::new(&[*list], &saved, ir.big_endian),
+    );
+    super::propagate_frame_addresses(&mut moved, list.layout, list.sp);
+    crate::passes::dce::dce(&mut moved);
+    let saves = register_saves(&moved)?;
+    let setup = setup(&moved, list, &saves)?;
+    let slots = |registers: &[RegisterIndex]| -> Vec<(i64, u8)> {
+        let places = registers
+            .iter()
+            .map_while(|register| place(&moved, &saves, *register, list.sp));
+        places.map(|at| (at, 8)).collect()
     };
-    let slots: Vec<(i64, u8)> = (saves.unnamed.iter())
-        .map_while(place)
-        .map(|at| (at, 8))
-        .collect();
-    let uses_list = |stmt: &Stmt| match &stmt.kind {
-        StmtKind::Store { value, .. } if sets_up(list, stmt) => mentions_list(value, list),
-        _ => (stmt.operands().into_iter()).any(|expr| mentions_list(expr, list)),
-    };
+    let classes = [
+        (false, slots(&saves.unnamed)),
+        (true, slots(&saves.unnamed_floats)),
+    ];
+    let saved = saved_places(&moved, Some(&saves), list.sp)?;
+    for block in &mut moved.code.blocks {
+        block.stmts.retain(|stmt| !sets_up(list, stmt));
+    }
     let mut stmts = moved.code.blocks.iter().flat_map(|block| &block.stmts);
-    if saves.guard || stmts.any(uses_list) {
+    if stmts.any(|stmt| (stmt.operands().into_iter()).any(|expr| mentions_list(expr, list))) {
         return None;
     }
-    let first = set_up_first(&mut moved.code.blocks, list, &saves.stores, &slots);
-    let cfg = Cfg::of(&moved);
+    let home = if saves.guard { 2 } else { 0 };
+    let taken: Vec<(i64, u8)> = classes
+        .iter()
+        .flat_map(|(_, slots)| slots)
+        .copied()
+        .collect();
+    let own = |stmt: &Stmt| match &stmt.kind {
+        StmtKind::Store {
+            addr,
+            value: Expr::Reg { .. },
+            width,
+        } => slot(addr, list.sp).is_some_and(|at| saved.contains(&(at, *width))),
+        _ => false,
+    };
+    let first = set_up_first(
+        &mut moved.code.blocks.get_mut(home)?.stmts,
+        setup,
+        list.sp,
+        &own,
+        &taken,
+    );
+    let mut any = false;
+    for (floating, slots) in classes {
+        any |= take_all(&mut moved, &List { floating, ..*list }, &slots, used)?;
+    }
+    if !any {
+        return None;
+    }
+    let mut rest = super::split_after_setup(&mut moved, list.layout, home, list.sp);
+    if first < moved.code.blocks[home].stmts.len() {
+        let stmts = moved.code.blocks[home].stmts.split_off(first);
+        if rest.is_none() {
+            let start = UnusedStarts::of(ir).take();
+            let empty = Block {
+                start,
+                stmts: Vec::new(),
+            };
+            moved.code.blocks.insert(home + 1, empty);
+            rest = Some(start);
+        }
+        moved.code.blocks[home + 1].stmts.splice(0..0, stmts);
+    }
+    Some((moved, rest))
+}
+
+/// Where `saves` keep `register`.
+fn place(
+    ir: &FunctionIr,
+    saves: &RegisterSaves,
+    register: RegisterIndex,
+    sp: RegisterIndex,
+) -> Option<i64> {
+    saves.stores.iter().find_map(|(block, position)| {
+        match &ir.code.blocks[*block].stmts[*position].kind {
+            StmtKind::Store {
+                addr,
+                value: Expr::Reg { index, .. },
+                ..
+            } if *index == register => slot(addr, sp),
+            _ => None,
+        }
+    })
+}
+
+/// The stores that set the list up, where the code has them all.
+fn setup(ir: &FunctionIr, list: &List, saves: &RegisterSaves) -> Option<Vec<Stmt>> {
+    let descriptor = list.layout.list.descriptor();
+    let areas = super::save_areas(ir, Some(saves), list)?;
+    let incoming = address(list.sp, list.layout.incoming(list.named));
+    let mut fields = vec![(descriptor.stack, descriptor.pointer, incoming)];
+    fields.extend((descriptor.tops.into_iter().zip(areas)).map(|(at, area)| {
+        let pointer = descriptor.pointer;
+        (at, pointer, area)
+    }));
+    for floating in [false, true] {
+        let class = List { floating, ..*list };
+        let at = descriptor.offsets[usize::from(floating)]?;
+        let count = if floating && !saves.floats && list.layout.list == ListLayout::Aapcs64 {
+            0
+        } else {
+            class.first()
+        };
+        fields.push((at, descriptor.counter, class.counter(count)));
+    }
+    let unread = unread_without_floats(&list.layout, Some(saves));
+    let given = |at: i64, width: u8, value: &Expr| {
+        let stmts = ir.code.blocks.iter().flat_map(|block| &block.stmts);
+        stmts.into_iter().any(|stmt| match &stmt.kind {
+            StmtKind::Store {
+                addr,
+                value: stored,
+                width: whole,
+            } => {
+                let Some(by) = slot(addr, list.sp).map(|start| list.base + at - start) else {
+                    return false;
+                };
+                match (stored, value) {
+                    (Expr::Const(stored, _), Expr::Const(value, _)) => {
+                        (0..=i64::from(*whole) - i64::from(width)).contains(&by)
+                            && stored >> (8 * by) & semantics::mask(8 * u32::from(width)) == *value
+                    }
+                    _ => {
+                        by == 0 && *whole == width && slot(stored, list.sp) == slot(value, list.sp)
+                    }
+                }
+            }
+            _ => false,
+        })
+    };
+    fields
+        .into_iter()
+        .filter(|(at, ..)| Some(*at) != unread)
+        .map(|(at, width, value)| {
+            given(at, width, &value)
+                .then(|| Stmt::store(address(list.sp, list.base + at), value, width))
+        })
+        .collect()
+}
+
+/// Moves `list` past each argument of its class that `ir` takes from `slots`, and tells whether
+/// there is one. None where it may take them in another order.
+fn take_all(
+    ir: &mut FunctionIr,
+    list: &List,
+    slots: &[(i64, u8)],
+    used: &mut FxHashSet<RegisterIndex>,
+) -> Option<bool> {
+    let cfg = Cfg::of(ir);
     let none = Taken {
         count: Some(0),
         read: Vec::new(),
     };
-    let mut entries: Vec<Option<Taken>> = vec![None; moved.code.blocks.len()];
+    let mut entries: Vec<Option<Taken>> = vec![None; ir.code.blocks.len()];
     entries[0] = Some(none);
     let mut any = false;
     let mut ends = Vec::new();
     for &block in cfg.order() {
         let mut taken = entries[block].clone()?;
         let mut stmts = Vec::new();
-        for mut stmt in std::mem::take(&mut moved.code.blocks[block].stmts) {
+        for mut stmt in std::mem::take(&mut ir.code.blocks[block].stmts) {
             let mut loads = FxHashMap::default();
             for operand in stmt.operands() {
-                find(operand, list.sp, &slots, &mut loads)?;
+                find(operand, list, slots, &mut loads)?;
             }
             if let Some(last) = loads.keys().max() {
                 any = true;
@@ -113,11 +247,11 @@ pub(super) fn moved(
                 }
             }
             for operand in stmt.operands_mut() {
-                replace(operand, list.sp, &slots, &taken.read);
+                replace(operand, list.sp, slots, &taken.read);
             }
             stmts.push(stmt);
         }
-        moved.code.blocks[block].stmts = stmts;
+        ir.code.blocks[block].stmts = stmts;
         for &after in &cfg.successors[block] {
             match &mut entries[after] {
                 Some(entry) => entry.meet(&taken),
@@ -127,84 +261,46 @@ pub(super) fn moved(
         ends.push((block, entries[block].clone()));
     }
     // A way back brings nothing that was not known where it leads.
-    if !any || ends.iter().any(|(block, entry)| entries[*block] != *entry) {
-        return None;
-    }
-    let mut rest = super::split_after_setup(&mut moved, list.layout, 0, list.sp);
-    if first < moved.code.blocks[0].stmts.len() {
-        let stmts = moved.code.blocks[0].stmts.split_off(first);
-        if rest.is_none() {
-            let start = UnusedStarts::of(ir).take();
-            let empty = Block {
-                start,
-                stmts: Vec::new(),
-            };
-            moved.code.blocks.insert(1, empty);
-            rest = Some(start);
-        }
-        moved.code.blocks[1].stmts.splice(0..0, stmts);
-    }
-    Some((moved, rest))
+    let settled = ends.iter().all(|(block, entry)| entries[*block] == *entry);
+    settled.then_some(any)
 }
 
-/// Reads each field of the list that the code writes once, with a value known on entry, as that
-/// value, and leaves out what the code never does then, as where no register is left.
-fn read_setup(ir: &mut FunctionIr, list: &List) {
-    fn read(expr: &mut Expr, sp: RegisterIndex, fields: &[((i64, u8), Expr)]) {
-        if let Expr::Load {
-            addr,
-            width,
-            signed: false,
-        } = expr
-            && let Some(at) = slot(addr, sp)
-            && let Some((_, value)) = fields.iter().find(|(field, _)| *field == (at, *width))
-        {
-            *expr = value.clone();
-            return;
-        }
-        for child in vlk_ir::ir::visit::children_mut(expr) {
-            read(child, sp, fields);
-        }
-    }
-    let fields = (list.fields().into_iter())
-        .filter_map(|field| Some((field, written_once(ir, list.sp, field)?)))
-        .collect::<Vec<_>>();
-    for stmt in ir.code.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
-        for operand in stmt.operands_mut() {
-            read(operand, list.sp, &fields);
-        }
-    }
-    let step = |held: &mut Vec<(RegisterIndex, Expr)>, _, stmt: &Stmt| {
-        let value = match &stmt.kind {
-            StmtKind::Assign { dest, value } if dest.width == 64 => {
-                let found = vlk_ir::ir::visit::substitute_values(value.clone(), held);
-                known(&found, list.sp).then_some((dest.index, found))
-            }
+/// Reads what is known of the list where the code reads it, and leaves out what the code never
+/// does then, as where no register is left.
+fn read_list(ir: &mut FunctionIr, list: &List, frame: &Frame) {
+    fn read(expr: &mut Expr, list: &List, frame: &Frame, known: &Contents) -> bool {
+        let from_list = |addr: &Expr| {
+            let at = frame.points(&frame.value(known, addr));
+            at.is_some_and(|at| list.holds(at))
+        };
+        let value = match expr {
+            Expr::Reg { .. } if slot(expr, list.sp).is_none() => frame.known(known, expr),
+            Expr::Load { addr, .. } if from_list(addr) => frame.known(known, expr),
             _ => None,
         };
-        held.retain(|(register, _)| !vlk_ir::ir::visit::statement_writes_register(stmt, *register));
-        held.extend(value);
-    };
-    let mut analysis = cfg::analysis(step, |held: &mut Vec<_>, other: &Vec<_>| {
-        let before = held.len();
-        held.retain(|value| other.contains(value));
-        held.len() != before
-    });
-    // A way the code never takes may bring another value, so each branch that goes has them
-    // found anew.
-    loop {
-        let graph = Cfg::of(ir);
-        let blocks = &ir.code.blocks;
-        let entries = cfg::forward(&mut analysis, blocks, &graph, [(0, Vec::new())]);
-        let mut replaced = blocks.clone();
-        cfg::visit(&mut analysis, blocks, &entries, |held, at, _| {
-            let stmt = &mut replaced[at.block].stmts[at.position];
-            vlk_ir::ir::visit::replace_reads(stmt, held);
-        });
-        let decided = replaced.iter_mut().filter_map(drop_decided_branch).count();
-        ir.code.blocks = replaced;
-        if decided == 0 {
-            break;
+        match value {
+            Some(value) => {
+                *expr = value;
+                true
+            }
+            None => (vlk_ir::ir::visit::children_mut(expr).into_iter())
+                .fold(false, |any, child| read(child, list, frame, known) | any),
+        }
+    }
+    // What is read tells more, and a way the code never takes may bring another value.
+    let mut again = true;
+    while again {
+        again = false;
+        let entries = frame.entries(ir);
+        for (block, entry) in ir.code.blocks.iter_mut().zip(entries) {
+            let Some(mut known) = entry else { continue };
+            for stmt in &mut block.stmts {
+                for operand in stmt.operands_mut() {
+                    again |= read(operand, list, frame, &known);
+                }
+                frame.step(&mut known, stmt);
+            }
+            again |= drop_decided_branch(block).is_some();
         }
     }
     let graph = Cfg::of(ir);
@@ -232,68 +328,38 @@ fn drop_decided_branch(block: &mut Block) -> Option<()> {
     Some(())
 }
 
-/// What `field` of the frame holds from its only store on, where that is known on entry.
-fn written_once(ir: &FunctionIr, sp: RegisterIndex, (at, bytes): (i64, u8)) -> Option<Expr> {
-    let stmts = ir.code.blocks.iter().flat_map(|block| &block.stmts);
-    let mut stores = stmts.filter_map(|stmt| match &stmt.kind {
-        StmtKind::Store { addr, value, width } => {
-            let start = slot(addr, sp)?;
-            let end = start.checked_add(i64::from(*width))?;
-            (start < at + i64::from(bytes) && at < end).then_some(((start, *width), value))
-        }
-        _ => None,
-    });
-    let (written, value) = stores.next()?;
-    let only = stores.next().is_none() && written == (at, bytes) && known(value, sp);
-    only.then(|| value.clone())
-}
-
-/// Whether `value` is known on entry.
-fn known(value: &Expr, sp: RegisterIndex) -> bool {
-    matches!(value, Expr::Const(..)) || slot(value, sp).is_some()
-}
-
-/// Puts the saves and the setup of the list, whose values are known on entry, before what first
-/// takes an argument in the first block, and gives how many statements come before that. A
-/// compiler sets a list up only on the ways that read it.
+/// Puts `setup` before what first takes an argument in the block `stmts`, and gives how many
+/// statements come before that. The saves in it, which `own` tells, come first: a compiler may
+/// mix them with other code.
 fn set_up_first(
-    blocks: &mut [Block],
-    list: &List,
-    saves: &[(usize, usize)],
+    stmts: &mut Vec<Stmt>,
+    setup: Vec<Stmt>,
+    sp: RegisterIndex,
+    own: &dyn Fn(&Stmt) -> bool,
     slots: &[(i64, u8)],
 ) -> usize {
     let ends = |stmt: &Stmt| {
         let sets = match &stmt.kind {
             StmtKind::Assign { .. } => true,
-            StmtKind::Store { addr, .. } => slot(addr, list.sp).is_some(),
+            StmtKind::Store { addr, .. } => slot(addr, sp).is_some(),
             _ => false,
         };
         let mut operands = stmt.operands().into_iter();
-        !sets || operands.any(|expr| reads_slots(expr, list.sp, slots))
+        !sets || operands.any(|expr| reads_slots(expr, sp, slots))
     };
-    let mut setup = Vec::new();
-    for (at, block) in blocks.iter_mut().enumerate() {
-        let first = block.stmts.iter().position(ends);
-        let (mut before, mut after) = (Vec::new(), Vec::new());
-        for (position, stmt) in std::mem::take(&mut block.stmts).into_iter().enumerate() {
-            let known =
-                matches!(&stmt.kind, StmtKind::Store { value, .. } if known(value, list.sp));
-            let late = at != 0 || first.is_some_and(|first| position >= first);
-            if late && known && sets_up(list, &stmt) {
-                setup.push(stmt);
-            } else if at != 0 || late && !saves.contains(&(0, position)) {
-                after.push(stmt);
-            } else {
-                before.push(stmt);
-            }
+    let first = stmts.iter().position(ends).unwrap_or(stmts.len());
+    let (mut before, mut after) = (Vec::new(), Vec::new());
+    for (position, stmt) in std::mem::take(stmts).into_iter().enumerate() {
+        if position < first || own(&stmt) {
+            before.push(stmt);
+        } else {
+            after.push(stmt);
         }
-        before.append(&mut after);
-        block.stmts = before;
     }
-    let block = &mut blocks[0].stmts;
-    let first = block.iter().position(ends).unwrap_or(block.len());
-    let start = first + setup.len();
-    block.splice(first..first, setup);
+    before.extend(setup);
+    let start = before.len();
+    before.append(&mut after);
+    *stmts = before;
     start
 }
 
@@ -305,9 +371,12 @@ fn take(
     register: RegisterIndex,
 ) -> Option<[Stmt; 2]> {
     let descriptor = list.layout.list.descriptor();
-    let at = 8 * (list.named + argument as i64);
+    let at = list.first() + list.step() * argument as i64;
     let area = Expr::load(
-        address(list.sp, list.base + descriptor.tops[0]),
+        address(
+            list.sp,
+            list.base + descriptor.tops[usize::from(list.floating)],
+        ),
         descriptor.pointer,
     );
     let load = Expr::Load {
@@ -317,7 +386,7 @@ fn take(
     };
     let count = address(list.sp, list.offset()?);
     Some([
-        Stmt::store(count, list.counter(at + 8), descriptor.counter),
+        Stmt::store(count, list.counter(at + list.step()), descriptor.counter),
         Stmt::assign(RegRef::new(register, 64), load),
     ])
 }
@@ -325,7 +394,7 @@ fn take(
 /// Puts the arguments `expr` loads from `slots` in `found`; none where it reads one otherwise.
 fn find(
     expr: &Expr,
-    sp: RegisterIndex,
+    list: &List,
     slots: &[(i64, u8)],
     found: &mut FxHashMap<usize, Form>,
 ) -> Option<()> {
@@ -334,19 +403,19 @@ fn find(
         width,
         signed,
     } = expr
-        && let Some(argument) = argument(addr, sp, slots)
+        && let Some(argument) = argument(addr, list.sp, slots)
     {
         let form = (*width, *signed);
         let same = *found.entry(argument).or_insert(form) == form;
-        return (same && matches!(width, 4 | 8)).then_some(());
+        return (same && list.argument_width(*width)).then_some(());
     }
     if let Expr::Load { .. } = expr
-        && reads_slots(expr, sp, slots)
+        && reads_slots(expr, list.sp, slots)
     {
         return None;
     }
     (vlk_ir::ir::visit::children(expr).into_iter())
-        .try_for_each(|child| find(child, sp, slots, found))
+        .try_for_each(|child| find(child, list, slots, found))
 }
 
 fn argument(addr: &Expr, sp: RegisterIndex, slots: &[(i64, u8)]) -> Option<usize> {

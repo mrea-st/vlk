@@ -108,6 +108,9 @@ struct Site {
     /// Whether it passes an argument on the stack once these registers are taken, each by
     /// an argument or to align one.
     full: bool,
+    /// Whether it passes one there before they are, under a convention that only further
+    /// arguments go there so.
+    further: bool,
     /// The integer registers, from the lowest bit, of parameters the function has no other
     /// use for than to hand them on.
     unused: u16,
@@ -121,6 +124,17 @@ struct Site {
 }
 
 impl Site {
+    /// Takes the first `count` integer registers for those that hold an argument, and the
+    /// floating-point ones only where they are set for the call.
+    fn name(&mut self, count: usize) {
+        self.integers[count..].fill(Register::Lost);
+        for state in &mut self.floats {
+            if *state != Register::Set {
+                *state = Register::Lost;
+            }
+        }
+    }
+
     /// Takes the first `count` integer registers, and no others, for arguments.
     fn settle(&mut self, count: usize) {
         let set: Vec<bool> = (self.integers.iter())
@@ -1494,10 +1508,12 @@ pub(crate) fn join_doubles(program: &Program, stmt: &mut Stmt) {
     }
 }
 
-/// Whether the calls of the import at `addr` show that it takes further arguments after the
-/// first.
-pub(super) fn takes_further(program: &Program, addr: u64) -> bool {
-    undeclared(program.image(), addr) && found(program).variadic.contains(&addr)
+/// How many arguments of the import at `addr` are named, where its calls show that it takes
+/// further ones after those.
+pub(super) fn named_before_further(program: &Program, addr: u64) -> Option<usize> {
+    undeclared(program.image(), addr)
+        .then(|| found(program).variadic.get(&addr).copied())
+        .flatten()
 }
 
 /// Marks the calls in `ir` of imports nothing declares that may pass more than is known,
@@ -1802,6 +1818,7 @@ fn all(program: &Program, mut known: FxHashMap<u64, Option<CallsShown>>) -> Impo
                     site.values,
                     site.unused,
                     site.counts_vectors,
+                    site.further,
                     site.tail,
                 ))
                 .or_insert(different.len());
@@ -1816,7 +1833,7 @@ fn all(program: &Program, mut known: FxHashMap<u64, Option<CallsShown>>) -> Impo
                 .iter()
                 .any(|site| pairs::paired(site, convention, aligned).0.doubles != 0);
         if further {
-            found.variadic.insert(target);
+            found.variadic.insert(target, 1);
             for site in &mut different {
                 site.floats.fill(Register::Lost);
             }
@@ -1829,10 +1846,25 @@ fn all(program: &Program, mut known: FxHashMap<u64, Option<CallsShown>>) -> Impo
                 && (different.iter()).any(|site| last_set(&site.floats).is_some()));
         // Elsewhere nothing tells the calls of a function with further arguments.
         let fixed = matches!(convention, Convention::SysV | Convention::AppleArm64);
+        // Where further ones go on the stack, only the named ones are in registers, as many for
+        // every call.
+        let beside_stack = named
+            .is_none()
+            .then(|| counts::beside_stack(&different))
+            .flatten();
+        if let Some(count) = beside_stack {
+            found.variadic.insert(target, count);
+            for site in &mut different {
+                site.name(count);
+            }
+        }
         let together = counts::shown(&different);
         let counts: Vec<Option<counts::Count>> = (different.iter_mut())
             .map(|site| {
-                let count = counted.then(|| counts::count(site, together, fixed))?;
+                let count = match beside_stack {
+                    Some(known) => counts::Count { known, open: false },
+                    None => counted.then(|| counts::count(site, together, fixed))?,
+                };
                 site.settle(count.known);
                 Some(count)
             })
@@ -2352,6 +2384,37 @@ pub(super) fn some_lose(program: &Program, addr: u64, register: RegisterIndex) -
         })
 }
 
+/// Whether a call of the function at `addr` sets every argument register and passes nothing on
+/// the stack: an aggregate that starts in the registers and ends there has words on it.
+pub(super) fn some_fill_registers_alone(program: &Program, addr: u64) -> bool {
+    let image = program.image();
+    let callers = crate::lift::transfers::callers(program, addr);
+    callers.iter().any(|caller| {
+        let mut filled: Vec<u64> = (call_sites(program, *caller, addr).into_iter().flatten())
+            .filter(|site| !site.tail && !site.integers.contains(&Register::Lost))
+            .filter_map(|site| site.at)
+            .collect();
+        let Some(blocks) = (!filled.is_empty())
+            .then(|| lifted(program, *caller))
+            .flatten()
+        else {
+            return false;
+        };
+        let convention = crate::lift::convention_of(program, *caller);
+        let on_stack = super::call_arguments::pass_on_stack(
+            image.isa,
+            image.abi(convention).big_endian,
+            convention,
+            &landing_pads(image, &blocks),
+            &blocks,
+        );
+        let stacked = |at: &(usize, usize)| blocks[at.0].stmts[at.1].at;
+        let stacked: FxHashSet<Option<u64>> = on_stack.iter().map(stacked).collect();
+        filled.retain(|at| !stacked.contains(&Some(*at)));
+        !filled.is_empty()
+    })
+}
+
 /// The argument registers that the function at `caller` writes for its call of `callee` at `at`
 /// alone, and those it writes for the call but uses besides.
 pub(super) fn set_for_call(
@@ -2361,15 +2424,8 @@ pub(super) fn set_for_call(
     at: u64,
 ) -> Option<[Registers; 2]> {
     let image = program.image();
-    let blocks = lifted(program, caller)?;
     let convention = crate::lift::convention_of(program, caller);
-    let through = register_calls(program, caller, &blocks);
-    let targets = FxHashSet::from_iter([callee]);
-    let leaves = |stmt: &Stmt| given::left(program, stmt);
-    let variadic = || declared_named(program, caller).is_some();
-    let sites = sites_of(
-        image, &blocks, convention, &targets, &through, &leaves, &variadic,
-    );
+    let sites = call_sites(program, caller, callee)?;
     let site = sites.into_iter().find(|site| site.at == Some(at))?;
     let integers = convention.arguments().iter().zip(&site.integers);
     let floats = float_registers(image, convention).iter().zip(&site.floats);
@@ -2382,6 +2438,25 @@ pub(super) fn set_for_call(
         of(&[Register::Set, Register::Kept]),
         of(&[Register::Shared]),
     ])
+}
+
+/// The calls of `callee` in the function at `caller`; nothing where that has no body.
+fn call_sites(program: &Program, caller: u64, callee: u64) -> Option<Vec<Site>> {
+    let blocks = lifted(program, caller)?;
+    let convention = crate::lift::convention_of(program, caller);
+    let through = register_calls(program, caller, &blocks);
+    let targets = FxHashSet::from_iter([callee]);
+    let leaves = |stmt: &Stmt| given::left(program, stmt);
+    let variadic = || declared_named(program, caller).is_some();
+    Some(sites_of(
+        program.image(),
+        &blocks,
+        convention,
+        &targets,
+        &through,
+        &leaves,
+        &variadic,
+    ))
 }
 
 /// What each call of `callee` in the function at `caller` has in the argument registers up to
@@ -2754,7 +2829,7 @@ fn read_on_entry(
     let shown = || {
         layout
             .filter(|layout| layout.has_register_area())
-            .map_or(0, |_| {
+            .and_then(|_| {
                 let further = super::variadic::further_arguments(
                     image.isa,
                     crate::conventions::words::high_first(image),
@@ -2763,13 +2838,13 @@ fn read_on_entry(
                     blocks,
                     &landing_pads(image, blocks),
                 );
-                usize::from(further.from)
+                (!further.none()).then_some(usize::from(further.from))
             })
     };
-    let named = declared.unwrap_or_else(shown);
+    let named = declared.or_else(shown);
     let further: FxHashSet<RegisterIndex> = match named {
-        0 => FxHashSet::default(),
-        named => (convention.arguments().iter().skip(named).copied()).collect(),
+        None => FxHashSet::default(),
+        Some(named) => (convention.arguments().iter().skip(named).copied()).collect(),
     };
     let floats = float_registers(image, convention);
     let saved = |register: &RegisterIndex, reads: &[&Stmt]| {
@@ -2792,7 +2867,7 @@ fn read_on_entry(
         .iter()
         .filter(|(_, reads)| !reads.iter().all(pushed))
         .filter(|(register, reads)| {
-            named == 0 || !further.contains(register) && !saved(register, reads)
+            named.is_none() || !further.contains(register) && !saved(register, reads)
         })
         .map(|(register, _)| *register)
         .collect();
@@ -3490,6 +3565,24 @@ pub(super) fn at_pointer_calls(image: &Image, ir: &FunctionIr) -> FxHashMap<u64,
     found
 }
 
+/// Whether a store of `blocks` goes where the stack pointer is, as that of the first argument on
+/// the stack does.
+fn stores_at_top(isa: Isa, blocks: &[Block]) -> bool {
+    let sp = vlk_arch::arch::stack_pointer(isa);
+    let stmts = || blocks.iter().flat_map(|block| &block.stmts);
+    let holds_sp = |expr: &Expr| matches!(expr, Expr::Reg { index, .. } if *index == sp);
+    let copies: Registers = stmts()
+        .filter_map(|stmt| match &stmt.kind {
+            StmtKind::Assign { dest, value } if holds_sp(value) => Some(dest.index),
+            _ => None,
+        })
+        .collect();
+    stmts().any(|stmt| {
+        matches!(&stmt.kind, StmtKind::Store { addr: Expr::Reg { index, .. }, .. }
+            if *index == sp || copies.contains(*index))
+    })
+}
+
 /// The calls to `targets` in a function's code, as it was lifted. `through` tells where
 /// the calls through registers go, and `leaves` what a call does to the register that passes
 /// the first float.
@@ -3520,10 +3613,14 @@ fn sites_of(
     let unread = LazyCell::new(|| unread::unread_lists(image.isa, convention, blocks));
     let doubles = crate::analysis::word_calls::doubles_in_registers(image, convention, blocks);
     // Where floats have registers of their own, they may be what is on the stack.
-    let full = if convention.stack_arguments().is_some()
-        && float_registers(image, convention).is_empty()
-        && !convention.go_registers()
-    {
+    let floats_apart = !float_registers(image, convention).is_empty();
+    let on_stack = LazyCell::new(|| {
+        let may = convention.stack_arguments().is_some()
+            && (!floats_apart || stores_at_top(image.isa, blocks))
+            && !convention.go_registers();
+        if !may {
+            return FxHashSet::default();
+        }
         super::call_arguments::pass_on_stack(
             image.isa,
             image.abi(convention).big_endian,
@@ -3531,9 +3628,7 @@ fn sites_of(
             &landing_pads(image, blocks),
             blocks,
         )
-    } else {
-        FxHashSet::default()
-    };
+    });
     // The registers and the upper halves of those that are the lower one of a vector.
     let halved = |register: RegisterIndex| {
         vector_half(image.isa, register) == Some(false)
@@ -4025,13 +4120,18 @@ fn sites_of(
                         _ => state,
                     });
                 let floats = shown.split_off(integers.len());
+                let further = convention.further_on_stack()
+                    && shown.iter().any(|state| *state != Register::Set)
+                    && undeclared(image, target)
+                    && on_stack.contains(&at);
                 Site {
                     target,
                     at: origin,
                     integers: shown,
                     floats,
                     result_address,
-                    full: full.contains(&at) && unnamed == integers.len(),
+                    full: !floats_apart && unnamed == integers.len() && on_stack.contains(&at),
+                    further,
                     unused: 0,
                     values,
                     counts_vectors,

@@ -1,11 +1,14 @@
 //! The lists a function's `va_start` and `va_copy` set up, and each `va_arg`
 //! on one, as the C it prints names them.
 
+use vlk_arch::arch::pointer_bytes;
 use vlk_ir::ir::memory::split_offset;
 use vlk_ir::ir::va_list::{Arg, open_at_returns, started};
 use vlk_ir::ir::{Call, Expr, FunctionIr, MachineInstruction, Operation, RegRef, Stmt, StmtKind};
+use vlk_types::types::CType;
 
 use super::expr::Ctx;
+use super::int::Printed;
 use super::lines::Body;
 use super::names::Names;
 use super::{Node, Symbols};
@@ -208,6 +211,16 @@ pub(super) fn address(given: &Expr, ctx: &Ctx<'_>) -> String {
     }
 }
 
+/// What a cast makes the pointer from that a call takes for the list.
+pub(super) fn pointer(given: &Expr, ctx: &Ctx<'_>) -> String {
+    let handed = handed(given, ctx);
+    if is_structure(ctx.ir) && !handed.starts_with('&') {
+        format!("(uintptr_t){}", address(given, ctx))
+    } else {
+        handed
+    }
+}
+
 /// The names of the lists `ir` sets up, when it has `va_start`.
 pub(super) fn plan(ir: &FunctionIr, names: &mut Names<'_>) -> Option<Plan> {
     let stmts = || ir.code.blocks.iter().flat_map(|block| &block.stmts);
@@ -237,26 +250,42 @@ pub(super) fn plan(ir: &FunctionIr, names: &mut Names<'_>) -> Option<Plan> {
     })
 }
 
-/// `va_arg` on the list at `list` for the argument `arg` reads: a double,
-/// or a signed integer of its width, as the default argument promotions
-/// leave an integer argument.
-fn value(arg: Arg, list: &Expr, ctx: &Ctx<'_>) -> String {
+/// `va_arg` on the list at `list` for the argument `arg` reads into `dest`: a double, the
+/// pointer `dest` is declared as, or a signed integer of its width, as the default argument
+/// promotions leave an integer argument.
+fn value(arg: Arg, list: &Expr, dest: Option<RegRef>, ctx: &Ctx<'_>) -> Printed {
+    let name = ctx.variadic.map_or("varargs", |plan| plan.name(list));
+    let pointer = dest.and_then(|dest| ctx.known(dest.index).pointer.as_ref());
+    if let Some(ty) = pointer.filter(|_| !arg.float && arg.width == pointer_bytes(ctx.isa)) {
+        // `va_arg` puts a `*` after the type, which that of a function's address has no place for.
+        let written = ty.to_string();
+        let written = written.trim_end();
+        let text = if written.ends_with('*') {
+            format!("va_arg({name}, {written})")
+        } else {
+            format!("({written})va_arg({name}, void *)")
+        };
+        let target = match ty {
+            CType::Pointer(target) => Some(target.as_ref().clone()),
+            _ => None,
+        };
+        return Printed::pointer(text, 13, target);
+    }
     let ty = match (arg.float, arg.width, arg.signed) {
         (true, ..) => "double",
         (false, 8, _) => "long long",
         (false, _, true) => "int",
         (false, _, false) => "unsigned int",
     };
-    let name = ctx.variadic.map_or("varargs", |plan| plan.name(list));
-    format!("va_arg({name}, {ty})")
+    Printed::word(format!("va_arg({name}, {ty})"))
 }
 
 /// The argument read, as `dest` holds it.
 pub(super) fn read(arg: Arg, list: &Expr, dest: RegRef, ctx: &Ctx<'_>) -> String {
-    let value = value(arg, list, ctx);
+    let value = value(arg, list, Some(dest), ctx).text;
     if arg.float && ctx.known(dest.index).float.is_none() {
         let precision = vlk_types::types::Precision::Double;
-        super::expr::float_bits(super::int::Printed::float(value, precision, 13), precision).text
+        super::expr::float_bits(Printed::float(value, precision, 13), precision).text
     } else {
         value
     }
@@ -302,8 +331,18 @@ pub(super) fn in_reader(stmt: &Stmt, next: &Node, depth: usize, ctx: &Ctx<'_>) -
     {
         return None;
     }
-    let value = value(*arg, list, ctx);
-    let captured = super::int::Printed::word(value.clone());
+    // One only copied is read as what holds the copy.
+    let copy = match next {
+        Node::Stmt(Stmt {
+            kind: StmtKind::Assign {
+                dest: copy, value, ..
+            },
+            ..
+        }) if *value == Expr::reg(dest.index, 64) => Some(*copy),
+        _ => None,
+    };
+    let captured = value(*arg, list, copy, ctx);
+    let value = captured.text.clone();
     let rendered = super::calls::read_in(captured, dest.index, ctx, || {
         let mut rendered = Body::default();
         super::render_node(next, depth, &mut rendered, ctx);

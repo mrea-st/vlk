@@ -20,6 +20,7 @@ fn classes() -> Vec<List> {
             base: 0,
             sp: LIST,
             named: 1,
+            named_floats: 0,
         })
         .into()
 }

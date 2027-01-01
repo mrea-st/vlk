@@ -112,6 +112,8 @@ pub struct Application {
     /// The instructions that set the stack pointer from memory to where it is taken to come
     /// back, with how far from its value on entry that is.
     pub own_return: BTreeMap<u64, i64>,
+    /// Whether both sides read the guard of the stack as a value that nothing changes.
+    pub stack_guard: bool,
     /// Whether the passes' own analysis finds the frame private where
     /// [`private_frame`] does not.
     pub frame_disputed: bool,
@@ -237,6 +239,7 @@ impl Application {
             faulting_division,
             addressed_saves,
             own_return,
+            stack_guard,
             frame_disputed,
             landing_pads,
             narrow_stack,
@@ -307,6 +310,9 @@ impl Application {
         }
         if !unreached.is_empty() {
             writeln!(hashing, "unreached {unreached:?}").expect("hashing does not fail");
+        }
+        if *stack_guard {
+            writeln!(hashing, "stack_guard").expect("hashing does not fail");
         }
         if let Some(first) = first {
             writeln!(hashing, "first {:?}", first.key()).expect("hashing does not fail");

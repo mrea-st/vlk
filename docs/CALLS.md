@@ -45,8 +45,9 @@ A variadic declaration comes from debug information or, where the ABI's register
 apart, from the code. The function then prints with `...`, and reads of its argument list print as
 `va_start`, `va_arg` and `va_end`; a list handed to another function prints as a `va_list`. Where
 the reads do not fit the ABI's list, they stay plain memory reads. On targets whose argument list is
-one pointer, such as Windows x64, RISC-V and MIPS, the saves alone do not tell, so without debug
-information the function prints without `...`.
+one pointer, such as Windows x64, RISC-V and MIPS, the saves alone do not tell: without debug
+information the function prints with `...` where it hands the list to a library function such as
+`vprintf`, and may print without it otherwise.
 
 A call to a variadic library function takes its arguments from the format string where that is
 known. For other variadic functions the arguments of a call are an estimate.
@@ -57,6 +58,10 @@ takes the count of the others on x86-64 System V, where a variadic call sets `al
 AArch64, where further arguments go on the stack. Elsewhere the function may be variadic, and the
 call is an estimate. Where a register shows that a call may pass more than it lists, the call is
 printed with `/* unknown call arguments */`.
+
+On Apple's AArch64 a call that stores arguments on the stack before its registers are full shows
+that the function is variadic. It is then declared with its named arguments and `...`, so that the
+output passes the others the same way when it is compiled again.
 
 ## Narrow integers in registers
 

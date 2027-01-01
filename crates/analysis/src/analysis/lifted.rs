@@ -661,14 +661,14 @@ fn recover_signature(
 fn fill_named(program: &Program, addr: u64, signature: &mut signature::Signature) {
     let convention = lift::convention_of(program, addr);
     let named = summary::counted(program, addr);
-    if named == 0 || !matches!(convention, Convention::SysV | Convention::Aapcs64) {
+    let named_floats = summary::named_floats(program, addr);
+    if named + named_floats == 0 || !matches!(convention, Convention::SysV | Convention::Aapcs64) {
         return;
     }
     let (registers, floats) = (convention.arguments(), convention.float_arguments());
     let double = CType::Named("double".into());
     let integers = registers.iter().take(named).map(|one| (one, CType::U64));
-    let floats =
-        (floats.iter().take(summary::named_floats(program, addr))).map(|one| (one, double.clone()));
+    let floats = (floats.iter().take(named_floats)).map(|one| (one, double.clone()));
     for (position, (register, ty)) in integers.chain(floats).enumerate() {
         let known = signature
             .params

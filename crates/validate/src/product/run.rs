@@ -109,6 +109,9 @@ pub(super) fn starting(
 }
 
 fn trust_all(script: &mut Script, application: &Application, facts: &[entry::Fact]) {
+    if application.stack_guard {
+        script.trust(Assumption::StackGuard);
+    }
     for assumption in facts.iter().filter_map(|fact| fact.assumption(application)) {
         script.trust(assumption);
     }

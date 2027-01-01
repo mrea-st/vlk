@@ -92,6 +92,8 @@ pub(super) struct Passed {
     last_set: bool,
     /// The registers written before the call for another use.
     used: Registers,
+    /// How many registers unoptimized code wrote for the call.
+    pub(super) in_registers: Option<usize>,
 }
 
 impl Passed {
@@ -133,6 +135,9 @@ impl PassedAt {
             let count = same.take_while(|(one, other)| one == other).count();
             shared.more |= other.more || count != shared.places.len().max(other.places.len());
             shared.certain &= other.certain;
+            shared.in_registers = shared
+                .in_registers
+                .filter(|_| shared.in_registers == other.in_registers);
             shared.places.truncate(count);
         }
         Some(shared)
@@ -770,6 +775,17 @@ pub(super) fn decide(ir: &mut FunctionIr, program: Option<&Program>) -> PassedAt
             }
         }
         let registers = call.convention.arguments();
+        // The others hold parameters of the function that it has stored since.
+        if shown.may_go_on
+            && passed.certain
+            && !stacked.is_empty()
+            && call.convention.further_on_stack()
+            && let Some(count) = passed.in_registers
+        {
+            shown.registers.retain(
+                |arg| !matches!(arg, Expr::Reg { index, .. } if registers[count..].contains(index)),
+            );
+        }
         let aligns_pair = shown.undeclared
             && !stacked.is_empty()
             && registers.windows(3).skip(1).step_by(2).any(|words| {
@@ -1106,7 +1122,8 @@ fn stored(
                     position,
                 };
                 if let StmtKind::Call(call) = &stmt.kind {
-                    let passed = passed(code, &setup, &state, call, shown.get(&at));
+                    let passed =
+                        passed(code, &setup, &state, call, shown.get(&at), own.unoptimized);
                     found.insert(at, passed);
                     setup = Setup::after(stmt);
                 } else {
@@ -1145,6 +1162,7 @@ fn passed(
     state: &State,
     call: &Call,
     shown: Option<&Shown>,
+    unoptimized: bool,
 ) -> Passed {
     let isa = code.isa;
     let last = call.convention.arguments().last();
@@ -1155,6 +1173,10 @@ fn passed(
         last_unset: last.is_some_and(|last| leftover.contains(*last)),
         last_set: last.is_some_and(|last| set.contains(*last)),
         used: *used,
+        in_registers: (call.convention.arguments().iter())
+            .rposition(|register| set.contains(*register))
+            .filter(|_| unoptimized)
+            .map(|last| last + 1),
     };
     let (least, doubles) = shown.map_or((0, false), |shown| (shown.words, shown.doubles_follow));
     let sp = state

@@ -178,6 +178,17 @@ impl Walk<'_> {
         }
     }
 
+    /// Where `mask` rounds the place `offset` past the stack pointer on entry down to, where
+    /// the alignment on entry tells.
+    fn rounded(&self, offset: i64, mask: u64) -> Option<i64> {
+        let known = self.ir.frame.entry_alignment?;
+        let unused = 64 - self.pointer;
+        let multiple = (mask << unused).wrapping_neg() >> unused;
+        let past = known.residue.wrapping_add_signed(offset) & multiple.wrapping_sub(1);
+        (multiple.is_power_of_two() && multiple <= known.modulus)
+            .then(|| offset.wrapping_sub_unsigned(past))
+    }
+
     fn value(&self, expr: &Expr, state: &State) -> Held {
         match expr {
             Expr::Reg { index, width } => state.register(*index).narrowed(u32::from(*width)),
@@ -233,6 +244,9 @@ impl Walk<'_> {
                 (rhs.as_ref(), self.value(lhs, state))
                 && entry.base == Base::Register(self.sp) =>
             {
+                if let Some(offset) = self.rounded(entry.offset, *mask) {
+                    return Held::Entry(Entry { offset, ..entry });
+                }
                 Held::Entry(Entry {
                     base: Base::Aligned(entry.offset, *mask),
                     offset: 0,

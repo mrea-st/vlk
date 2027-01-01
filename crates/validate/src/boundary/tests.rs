@@ -131,6 +131,27 @@ fn a_stack_pointer_rounded_down_comes_back_through_the_register_that_kept_it() {
 }
 
 #[test]
+fn rounding_an_aligned_stack_pointer_moves_it_by_what_is_known() {
+    let moved = |modulus: u64, by: i64| {
+        let rounded = Expr::unfolded(BinOp::And, plus(4, -16), Expr::number(!15));
+        let mut ir = FunctionIr::single_block(
+            Isa::X86_64,
+            vec![assign(4, 64, rounded), assign(4, 64, plus(4, by)), ret()],
+        );
+        ir.frame.entry_alignment = Some(vlk_types::types::EntryAlignment {
+            residue: 8,
+            modulus,
+        });
+        changed(&ir).left
+    };
+    let elsewhere = BTreeMap::from([(4, Return::Changed)]);
+    assert_eq!(moved(16, 24), BTreeMap::new());
+    assert_eq!(moved(16, 16), elsewhere);
+    // Eight bytes of alignment do not tell.
+    assert_eq!(moved(8, 24), elsewhere);
+}
+
+#[test]
 fn a_register_a_function_returns_in_or_changes_on_one_path_does_not_come_back() {
     // A helper that returns its return address in rbx.
     assert_eq!(

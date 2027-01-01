@@ -17,7 +17,7 @@ pub use vlk_types::types::variadic::{Descriptor, ListLayout as Layout};
 /// itself for System V and `PowerPC`, the tops of the integer and the
 /// floating-point areas for AAPCS64, none for a pointer); the integer
 /// argument registers saved, from the one at position `first` on; the
-/// first `floats` floating-point argument registers, low half then high
+/// last `floats` floating-point argument registers, low half then high
 /// half where the area keeps 16 bytes of each; and, when `guarded`, the
 /// register whose low byte, when zero, leaves the floating-point saves out.
 /// One that starts a list `again`, the same or another, saves no register: the
@@ -99,7 +99,7 @@ impl Start {
             stmts.push(store(addr, value.clone(), width));
         }
         for (part, value) in float_values.iter().enumerate() {
-            let part = part as i64;
+            let part = part as i64 + (8 - i64::from(self.floats)) * layout.float_halves() as i64;
             let addr = match layout {
                 Layout::SysV => offset(&areas[0], 48 + 8 * part),
                 Layout::Aapcs64 => offset(&areas[1], -16 * (8 - part / 2) + 8 * (part % 2)),
@@ -124,7 +124,11 @@ impl Start {
             Layout::SysV => [8 * named, 48 + 16 * named_floats],
             Layout::Aapcs64 => [
                 -8 * (8 - named),
-                -16 * (i64::from(self.floats) - named_floats),
+                if self.floats == 0 {
+                    0
+                } else {
+                    -16 * (8 - named_floats)
+                },
             ],
             Layout::PowerPc => [named, named_floats],
             Layout::Pointer { .. } => [0, 0],

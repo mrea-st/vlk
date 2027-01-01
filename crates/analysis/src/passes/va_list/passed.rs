@@ -12,7 +12,6 @@ use super::{
     save_areas, saved_places, slot, start, unread_without_floats,
 };
 use vlk_ir::ir::{BinOp, Call, Expr, FunctionIr, MachineInstruction, Operation, Stmt, StmtKind};
-use vlk_types::types::Convention;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Place {
@@ -491,10 +490,10 @@ fn in_list(stmts: &[Stmt], list: &List, value: &Expr) -> bool {
     false
 }
 
-/// Whether C passes the address of a list to a callee whatever that declares.
-/// Each ARM ABI but Apple's has a structure for a list.
-pub(super) fn any_callee(convention: Convention, layout: Variadic) -> bool {
-    !matches!(convention, Convention::Aapcs32) && layout.list != ListLayout::Aapcs64
+/// Whether the address of a list tells one to a callee whatever that declares: a structure
+/// of more than the address is passed as another object.
+pub(super) fn any_callee(layout: Variadic) -> bool {
+    layout.list != ListLayout::Aapcs64
 }
 
 /// Names `list` in each call that takes it as the statements before leave
@@ -506,7 +505,7 @@ pub(super) fn hand_on(
     facts: &Facts<'_>,
 ) -> Option<Vec<(i64, u8)>> {
     let descriptor = list.layout.list.descriptor();
-    let any_callee = any_callee(ir.declaration.convention, list.layout);
+    let any_callee = any_callee(list.layout);
     let whole = Expr::Load {
         addr: Box::new(address(list.sp, list.base)),
         width: descriptor.pointer,
@@ -738,7 +737,7 @@ pub(super) fn start_again(setup: &Stmt, list: &List) -> Option<Stmt> {
 /// own, which a callee cannot reach from the address of another local.
 pub(super) fn recover(ir: &FunctionIr, layout: Variadic, facts: &Facts<'_>) -> Option<FunctionIr> {
     let sp = vlk_arch::arch::stack_pointer(ir.isa);
-    let any_callee = any_callee(ir.declaration.convention, layout);
+    let any_callee = any_callee(layout);
     if !ir
         .code
         .blocks
@@ -765,6 +764,7 @@ pub(super) fn recover(ir: &FunctionIr, layout: Variadic, facts: &Facts<'_>) -> O
         base: 0,
         sp,
         named: super::named_registers(ir) as i64,
+        named_floats: super::named_floats(ir) as i64,
     };
     let areas = save_areas(&found, saves.as_ref(), &list)?;
     let incoming = layout.incoming(list.named);

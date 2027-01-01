@@ -125,6 +125,177 @@ fn lists_recompile_across_target_abis() {
     INTEGERS.recompiles("aarch64-unknown-linux-gnu", &["-O2"]);
 }
 
+/// The list starts past the floats a function names, also where it names nothing else.
+#[test]
+fn lists_past_named_floats_recompile() {
+    let source = "double scaled(float by, int count, double from, ...) {
+    __builtin_va_list l; __builtin_va_start(l, from); double all = from;
+    for (int i = 0; i < count; i++) all += by * __builtin_va_arg(l, double) + __builtin_va_arg(l, int);
+    __builtin_va_end(l); return all; }
+double summed(double first, ...) {
+    __builtin_va_list l; __builtin_va_start(l, first); double all = first, next;
+    while ((next = __builtin_va_arg(l, double)) != 0) all = all * 2 + next;
+    __builtin_va_end(l); return all; }
+";
+    for target in ["x86_64-linux-gnu", "aarch64-linux-gnu"] {
+        for level in ["-O0", "-O2"] {
+            for debug in ["-g0", "-g"] {
+                let target = format!("--target={target}");
+                let flags = [target.as_str(), level, debug];
+                let Some(mut binary) = common::compiler::object("named-floats", &flags, source)
+                else {
+                    return;
+                };
+                let mut code = String::new();
+                for name in ["scaled", "summed"] {
+                    code += &common::printed(&mut binary, name);
+                }
+                assert!(
+                    code.matches("...) {").count() == 2 && code.matches("va_start(").count() == 2,
+                    "{flags:?}\n{code}"
+                );
+                // The integer comes first where no debug information gives the order.
+                let scaled = if debug == "-g" {
+                    "2.5f, n, 1.5"
+                } else {
+                    "n, 2.5f, 1.5"
+                };
+                common::compiler::run_c(
+                    "named-floats",
+                    &format!(
+                        "#include <stdint.h>\n#include <stdbool.h>\n#include <math.h>\n{code}
+#define scaled expected_scaled\n#define summed expected_summed\n{source}#undef scaled\n#undef summed
+#define LIST 1.0, 2, 3.0, 4, 5.0, 6, 7.0, 8, 9.0, 10, 11.0, 12, 13.0, 14, 15.0, 16, 17.0, 18
+int main(void) {{
+    for (int n = 0; n < 10; n++)
+        if (scaled({scaled}, LIST) != expected_scaled(2.5f, n, 1.5, LIST)) return 1;
+    return summed(1.0, 2.0, 0.0) != expected_summed(1.0, 2.0, 0.0)
+        || summed(1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0, 0.0)
+            != expected_summed(1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0, 0.0);
+}}
+"
+                    ),
+                );
+            }
+        }
+    }
+}
+
+/// An argument the code uses as an address is read as the pointer it is declared as.
+#[test]
+fn a_pointer_argument_is_read_as_one() {
+    let source = "int set(int count, ...) {
+    __builtin_va_list l; __builtin_va_start(l, count);
+    while (count--) { int *at = __builtin_va_arg(l, int *); at[0] = at[1] + count; }
+    __builtin_va_end(l); return 0; }
+";
+    for target in [
+        "x86_64-linux-gnu",
+        "aarch64-linux-gnu",
+        "armv7-linux-gnueabi",
+    ] {
+        let flags = [&format!("--target={target}"), "-O1", "-g0"];
+        let Some(mut binary) = common::compiler::object("pointer-argument", &flags, source) else {
+            return;
+        };
+        let code = common::printed(&mut binary, "set");
+        assert!(
+            code.contains("va_arg(varargs, struct S_set_s1 *)"),
+            "{target}: {code}"
+        );
+        common::compiler::compiles("pointer-argument", &code);
+    }
+}
+
+/// The count a list starts with tells the named arguments, though the code also reads an
+/// argument in its register and the first one on the stack from its place.
+#[test]
+fn a_list_read_in_several_ways_leaves_no_parameter_past_the_named_ones() {
+    let source = "extern int use(void *, void *, long); extern long hold[];
+int many(void *a, int op, ...) {
+    __builtin_va_list l; int r = 0; if (!a) return -1; __builtin_va_start(l, op);
+    switch (op) {
+    case 0: r = use(a, __builtin_va_arg(l, void *), 0); break;
+    case 1: { void *p = __builtin_va_arg(l, void *); r = use(a, p, __builtin_va_arg(l, long)); break; }
+    case 2: { int i = 0; while ((hold[i] = __builtin_va_arg(l, long))) i++; r = i; break; }
+    case 3: *__builtin_va_arg(l, int *) = hold[3]; break;
+    case 4: r = use(0, 0, 4); break;
+    case 5: { __builtin_va_list m; __builtin_va_copy(m, l); r = use(a, m, 1); break; }
+    default: r = -1; }
+    __builtin_va_end(l); return r; }
+";
+    let flags = ["--target=x86_64-linux-gnu", "-O2", "-mno-sse", "-g0"];
+    let Some(mut binary) = common::compiler::object("several-ways", &flags, source) else {
+        return;
+    };
+    let code = common::printed(&mut binary, "many");
+    assert!(
+        code.contains("many(int64_t a0, int32_t a1, ...) {"),
+        "{code}"
+    );
+}
+
+/// Code that takes its few arguments right after `va_start` knows where each is, and sets the
+/// list up only where it takes one.
+#[test]
+fn arguments_taken_right_away_recompile() {
+    let source = "long long wrapped(long long path, int flags, ...) {
+    int mode = 0;
+    if (flags & 64) {
+        __builtin_va_list l; __builtin_va_start(l, flags);
+        mode = __builtin_va_arg(l, int); __builtin_va_end(l); }
+    return path * 31 + flags * 7 + mode; }
+long long added(int first, ...) {
+    __builtin_va_list l; __builtin_va_start(l, first);
+    long long all = __builtin_va_arg(l, long long) * 3 + __builtin_va_arg(l, int);
+    __builtin_va_end(l); return all + first; }
+double mixed(double by, ...) {
+    __builtin_va_list l; __builtin_va_start(l, by);
+    double one = __builtin_va_arg(l, double); long long two = __builtin_va_arg(l, long long);
+    double three = __builtin_va_arg(l, double); int four = __builtin_va_arg(l, int);
+    __builtin_va_end(l); return (one * by - three) * 5 + two * 3 + four; }
+";
+    let names = ["wrapped", "added", "mixed"];
+    for target in ["x86_64-linux-gnu", "aarch64-linux-gnu"] {
+        for level in ["-O1", "-O2"] {
+            let flags = [&format!("--target={target}"), level, "-g0"];
+            let Some(mut binary) = common::compiler::object("right-away", &flags, source) else {
+                return;
+            };
+            let mut code = String::new();
+            for name in names {
+                code += &common::printed(&mut binary, name);
+            }
+            assert!(
+                code.matches("...) {").count() == 3
+                    && code.matches("va_arg(").count() == 7
+                    && !code.contains("on entry"),
+                "{flags:?}\n{code}"
+            );
+            let renamed = |by: &str| -> String {
+                let define = |name| format!("#define {name} {by}{name}\n");
+                names.map(define).concat()
+            };
+            let undefined = names.map(|name| format!("#undef {name}\n")).concat();
+            common::compiler::run_c(
+                "right-away",
+                &format!(
+                    "#include <stdint.h>\n#include <stdbool.h>\n#include <math.h>\n{}{code}\n{undefined}{}{source}
+{undefined}int main(void) {{
+    return shown_wrapped(5, 64, -9) != expected_wrapped(5, 64, -9)
+        || shown_wrapped(5, 2, 77) != expected_wrapped(5, 2, 77)
+        || shown_added(4, 1LL << 40, -6) != expected_added(4, 1LL << 40, -6)
+        || shown_mixed(1.5, 2.5, 1LL << 33, 4.5, -7) != expected_mixed(1.5, 2.5, 1LL << 33, 4.5, -7);
+}}
+",
+                    renamed("shown_"),
+                    renamed("expected_"),
+                ),
+            );
+        }
+    }
+}
+
 /// A function that takes an argument of the type each character of its format
 /// names reads its list in the cases of a switch.
 #[test]
@@ -1730,6 +1901,39 @@ int some(int x) { return told(\"%d\", x) + 1; }
     }
 }
 
+/// Where every further argument goes on the stack, the registers hold the named ones, whether or
+/// not the callee is declared.
+#[test]
+fn an_undeclared_function_gets_its_further_arguments_from_the_stack() {
+    let source = "int ext(int, ...);
+int one(int a, long b) { return ext(a, b) + 1; }
+int two(int a, long b, long c) { return ext(a, b, c) + 2; }
+int wide(int a, int b, double c) { return ext(a, 7L, c) + 3; }
+int twice(int a) { return ext(a, 2) + ext(a, 3, 4); }
+";
+    for level in ["-O0", "-O2"] {
+        let flags = ["--target=arm64-apple-macos13", level];
+        let Some(mut binary) = common::compiler::object("further-on-stack", &flags, source) else {
+            return;
+        };
+        for (function, calls) in [
+            ("_one", &["ext(a0, a1)"][..]),
+            ("_two", &["ext(a0, a1, a2)"]),
+            ("_wide", &["ext(a0, 7, "]),
+            ("_twice", &["ext(a0, 2)", "ext(a0, 3, 4)"]),
+        ] {
+            let address = binary.find(function).expect("the function").addr;
+            let code = binary.decompile(address, None).expect("pseudo-C");
+            let code = code.replace("(uint32_t)", "");
+            for call in calls {
+                assert!(code.contains(call), "{level}: {code}");
+            }
+            assert!(code.contains("ext(uint64_t, ...);"), "{level}: {code}");
+            assert!(!code.contains("/* unknown"), "{level}: {code}");
+        }
+    }
+}
+
 #[test]
 fn a_list_given_to_an_unknown_function_is_its_only_argument() {
     let source = "int sink(__builtin_va_list *args);
@@ -2986,6 +3190,34 @@ fn a_list_right_below_the_registers_saved_for_it_is_one() {
         let code = binary.decompile(address, None).unwrap();
         assert!(code.contains("told(const char *a0, ...)"), "{mode}\n{code}");
         assert!(code.contains("va_arg("), "{mode}\n{code}");
+    }
+}
+
+/// A function that gives its list to one of the program saves its registers as one that takes a
+/// structure does, which goes on where the caller put it on the stack.
+#[test]
+fn a_call_that_fills_the_registers_alone_tells_a_list_from_a_structure() {
+    let source = "struct large { int words[20]; };
+        int keep(const int *);
+        __attribute__((noinline)) int all(int n, const char *f, __builtin_va_list l) {
+            return keep(__builtin_va_arg(l, const int *)) + n + *f; }
+        __attribute__((noinline)) int listed(int n, const char *f, ...) {
+            __builtin_va_list l; __builtin_va_start(l, f);
+            int result = all(n, f, l); __builtin_va_end(l); return result + 1; }
+        __attribute__((noinline)) int whole(int n, int m, struct large s) {
+            return keep(s.words) + n + m; }
+        int use(int *p, struct large *s) { return listed(1, \"ab\", p, 7) + whole(3, 4, *s); }";
+    for mode in ["-marm", "-mthumb"] {
+        let flags = ["--target=armv7-unknown-linux-gnueabihf", "-O2", mode];
+        let Some(mut binary) = common::compiler::object("list-or-structure", &flags, source) else {
+            return;
+        };
+        for (name, variadic) in [("listed", true), ("whole", false)] {
+            let address = binary.find(name).unwrap().addr;
+            let code = binary.decompile(address, None).unwrap();
+            assert_eq!(code.contains(", ...)"), variadic, "{mode}\n{code}");
+            assert_eq!(code.contains("va_start("), variadic, "{mode}\n{code}");
+        }
     }
 }
 

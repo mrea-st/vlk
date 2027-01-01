@@ -465,14 +465,15 @@ pub(super) fn set_up_arguments(
         // The registers written since the previous call that a load took its address from.
         let mut addressed: FxHashSet<RegisterIndex> = FxHashSet::default();
         for stmt in &mut block.stmts {
-            let (stacked, certain, more) = match (&stmt.kind, stmt.at) {
+            let (stacked, certain, more, in_registers) = match (&stmt.kind, stmt.at) {
                 (StmtKind::Call(call), Some(at)) => {
                     let passed = consumed.stacked.get(start, at);
-                    passed.map_or((Vec::new(), true, false), |passed| {
-                        (passed.loads(isa, call), passed.certain, passed.more)
+                    passed.map_or((Vec::new(), true, false, None), |passed| {
+                        let loads = passed.loads(isa, call);
+                        (loads, passed.certain, passed.more, passed.in_registers)
                     })
                 }
-                _ => (Vec::new(), true, false),
+                _ => (Vec::new(), true, false, None),
             };
             if !matches!(&mut stmt.kind, StmtKind::Call(_)) {
                 entered.follow(stmt, word);
@@ -606,6 +607,10 @@ pub(super) fn set_up_arguments(
                 None if cut => (last(&registers[..known], &|_| true), true),
                 None => (set, false),
             };
+            // Unoptimized code sets every register for the call it is for.
+            let alone = in_registers
+                .filter(|_| certain && !stacked.is_empty() && convention.further_on_stack());
+            let set = alone.or(set);
             let ended =
                 |set: Option<usize>| end.is_some_and(|end| set.max(Some(fixed)) >= Some(end.read));
             // The registers of the named arguments hold those of a library function.

@@ -21,7 +21,7 @@ mod addressed;
 mod contents;
 mod counts;
 mod ends;
-mod kept;
+pub(crate) mod kept;
 mod passed;
 mod region;
 mod registers;
@@ -77,6 +77,7 @@ struct List {
     base: i64,
     sp: RegisterIndex,
     named: i64,
+    named_floats: i64,
 }
 
 impl List {
@@ -102,6 +103,17 @@ impl List {
     fn offset(&self) -> Option<i64> {
         let offset = self.layout.list.descriptor().offsets[usize::from(self.floating)]?;
         self.base.checked_add(offset)
+    }
+
+    /// The register count the list starts from.
+    fn first(&self) -> i64 {
+        let named = [self.named, self.named_floats][usize::from(self.floating)];
+        let start = match self.layout.list {
+            ListLayout::SysV if self.floating => 48,
+            ListLayout::Aapcs64 => -8 * self.step(),
+            _ => 0,
+        };
+        start + named * self.step()
     }
 
     fn step(&self) -> i64 {
@@ -609,17 +621,7 @@ fn recover_unchecked(ir: &mut FunctionIr, facts: &Facts<'_>) -> Option<()> {
     if !described || !ordered {
         return None;
     }
-    if ir
-        .declaration
-        .params
-        .iter()
-        .filter(|param| Some(param.index) != ir.declaration.convention.indirect_result())
-        .enumerate()
-        .any(|(position, param)| {
-            ir.declaration.convention.arguments().get(position) != Some(&param.index)
-                || !in_general_register(&param.ty)
-        })
-    {
+    if !in_leading_registers(ir) {
         return None;
     }
     let mut recovered = passed::recover(ir, layout, facts)
@@ -692,9 +694,10 @@ fn recover_reads(ir: &FunctionIr, layout: Variadic, facts: &Facts<'_>) -> Option
         .iter()
         .map(|split| Some(split.code.blocks.get(1)?.start))
         .collect();
-    let taken = (init_blocks == 1 && layout.list == ListLayout::SysV)
+    let taken = matches!(layout.list, ListLayout::SysV | ListLayout::Aapcs64)
         .then(|| {
-            let list = first_list(&candidates[0], layout, sp, named_registers(ir) as i64)?;
+            let named = (named_registers(ir) as i64, named_floats(ir) as i64);
+            let list = first_list(&candidates[0], layout, sp, named)?;
             unmoved::moved(&candidates[0], &list, &mut used)
         })
         .flatten();
@@ -730,15 +733,21 @@ fn recover_reads(ir: &FunctionIr, layout: Variadic, facts: &Facts<'_>) -> Option
                 base,
                 sp,
                 named: named_registers(ir) as i64,
+                named_floats: named_floats(ir) as i64,
             };
             let Some(areas) = initial_areas(candidate, &initial, &list) else {
                 continue;
             };
             // The area starts with room for the named arguments, which is not saved to.
-            let named = areas
+            let named: Vec<(i64, u8)> = areas
                 .first()
-                .filter(|_| layout.list == ListLayout::SysV && list.named > 0)
-                .and_then(|area| Some((slot(area, sp)?, u8::try_from(8 * list.named).ok()?)));
+                .filter(|_| layout.list == ListLayout::SysV)
+                .and_then(|area| slot(area, sp))
+                .into_iter()
+                .flat_map(|area| [(area, 8 * list.named), (area + 48, 16 * list.named_floats)])
+                .filter(|(_, size)| *size > 0)
+                .filter_map(|(at, size)| Some((at, u8::try_from(size).ok()?)))
+                .collect();
             let Some(start) = start(candidate, &list, saves.as_ref(), areas) else {
                 continue;
             };
@@ -782,27 +791,13 @@ fn recover_reads(ir: &FunctionIr, layout: Variadic, facts: &Facts<'_>) -> Option
     None
 }
 
-/// Whether `ir`, which has `saves`, sets a list up and takes arguments without moving it.
-pub(crate) fn takes_unmoved(ir: &FunctionIr, saves: &RegisterSaves) -> bool {
-    let convention = ir.declaration.convention;
-    let Some(layout) = (convention.variadic()).filter(|layout| layout.list == ListLayout::SysV)
-    else {
-        return false;
-    };
-    let sp = vlk_arch::arch::stack_pointer(ir.isa);
-    let mut ir = ir.clone();
-    for block in &mut ir.code.blocks {
-        block.stmts.retain(|stmt| !is_kept(stmt));
-    }
-    propagate_frame_addresses(&mut ir, layout, sp);
-    let named = convention.arguments().len() - saves.unnamed.len();
-    first_list(&ir, layout, sp, named as i64)
-        .and_then(|list| unmoved::moved(&ir, &list, &mut registers_of(&ir)))
-        .is_some()
-}
-
 /// The first list that is given the arguments on the stack.
-fn first_list(ir: &FunctionIr, layout: Variadic, sp: RegisterIndex, named: i64) -> Option<List> {
+fn first_list(
+    ir: &FunctionIr,
+    layout: Variadic,
+    sp: RegisterIndex,
+    (named, named_floats): (i64, i64),
+) -> Option<List> {
     let descriptor = layout.list.descriptor();
     let mut stmts = ir.code.blocks.iter().flat_map(|block| &block.stmts);
     let at = stmts.find_map(|stmt| {
@@ -822,6 +817,7 @@ fn first_list(ir: &FunctionIr, layout: Variadic, sp: RegisterIndex, named: i64) 
         base: at.checked_sub(descriptor.stack)?,
         sp,
         named,
+        named_floats,
     })
 }
 
@@ -1453,7 +1449,7 @@ fn split_setups(
     read_arguments_once(&mut whole.code.blocks[0].stmts, first, sp, used);
     let takes = |stmt: &Stmt, position: usize| match (facts.takes_list)(stmt) {
         Some(list) => list == position,
-        None => passed::any_callee(ir.declaration.convention, layout),
+        None => passed::any_callee(layout),
     };
     // The setup lasts while only its addresses are stored.
     let from = whole.code.blocks[0]
@@ -1934,19 +1930,20 @@ fn start(
     inputs.extend(kept);
     let mut floats = 0;
     if list.layout.has_register_area() && saves.is_some_and(|saves| saves.floats) {
-        for register in ir.declaration.convention.float_arguments() {
+        let unnamed = &saves?.unnamed_floats;
+        for register in unnamed {
             for half in 0..list.layout.list.float_halves() as RegisterIndex {
                 inputs.push(saved(register + half)?);
             }
         }
-        floats = ir.declaration.convention.float_arguments().len();
+        floats = unnamed.len();
     }
     inputs.extend(guard.clone());
     let start = Stmt::machine(
         MachineInstruction::VaStart(Start {
             layout: list.layout.list,
             named: u8::try_from(list.named).ok()?,
-            named_floats: 0,
+            named_floats: u8::try_from(list.named_floats).ok()?,
             first: u8::try_from(first).ok()?,
             floats: u8::try_from(floats).ok()?,
             guarded: guard.is_some(),
@@ -2087,8 +2084,39 @@ fn place_start(
 /// How many registers of the general arguments the parameters of `ir` take.
 fn named_registers(ir: &FunctionIr) -> usize {
     let outside = ir.declaration.convention.indirect_result();
+    let floats = ir.declaration.convention.float_arguments();
     let params = ir.declaration.params.iter();
-    params.filter(|param| Some(param.index) != outside).count()
+    params
+        .filter(|param| Some(param.index) != outside && !floats.contains(&param.index))
+        .count()
+}
+
+/// How many floating-point registers its parameters take.
+fn named_floats(ir: &FunctionIr) -> usize {
+    let floats = ir.declaration.convention.float_arguments();
+    let params = ir.declaration.params.iter();
+    params.filter(|param| floats.contains(&param.index)).count()
+}
+
+/// Whether the parameters of `ir` take the first registers of each kind, one each.
+fn in_leading_registers(ir: &FunctionIr) -> bool {
+    let convention = ir.declaration.convention;
+    let floats = convention.float_arguments();
+    let apart = convention
+        .variadic()
+        .is_some_and(|layout| matches!(layout.list, ListLayout::SysV | ListLayout::Aapcs64));
+    let (mut integers, mut taken) = (convention.arguments().iter(), floats.iter());
+    ir.declaration
+        .params
+        .iter()
+        .filter(|param| Some(param.index) != convention.indirect_result())
+        .all(|param| {
+            if apart && floats.contains(&param.index) {
+                taken.next() == Some(&param.index) && param.ty.is_sse_float()
+            } else {
+                integers.next() == Some(&param.index) && in_general_register(&param.ty)
+            }
+        })
 }
 
 /// Whether a parameter of type `ty` takes one general register.
@@ -2102,8 +2130,8 @@ fn plain_result(ty: &CType) -> bool {
 }
 
 /// Whether every statement and edge of the function is known, and nothing
-/// but its general registers and the list tell its arguments: no named one is a float, and
-/// its declaration places each structure among them and its result.
+/// but its registers and the list tell its arguments: its declaration places each structure
+/// among them in general registers, and its result.
 fn recoverable(ir: &FunctionIr, sp: RegisterIndex) -> bool {
     let cfg = vlk_ir::ir::cfg::Cfg::of(ir);
     let ends = ir
@@ -2121,7 +2149,9 @@ fn recoverable(ir: &FunctionIr, sp: RegisterIndex) -> bool {
             (result || plain_result(&signature.ret))
                 && signature.params.iter().all(|(_, ty)| {
                     let placed = arguments.next();
-                    in_general_register(ty) || placed.is_some_and(in_general_registers)
+                    in_general_register(ty)
+                        || ty.is_sse_float()
+                        || placed.is_some_and(in_general_registers)
                 })
         })
 }
@@ -2258,6 +2288,7 @@ fn initial_state(
         base: 0,
         sp,
         named: named_registers(ir) as i64,
+        named_floats: named_floats(ir) as i64,
     };
     for block in candidate.code.blocks.iter().take(init_blocks) {
         for stmt in &block.stmts {
@@ -2300,7 +2331,12 @@ fn save_areas(ir: &FunctionIr, saves: Option<&RegisterSaves>, list: &List) -> Op
         return Some(Vec::new());
     }
     let saves = saves?;
-    if saves.unnamed != ir.declaration.convention.arguments()[named_registers(ir)..] {
+    let convention = ir.declaration.convention;
+    let past = |all: &[RegisterIndex], named: i64| all.get(named as usize..).map(<[_]>::to_vec);
+    let floats = past(convention.float_arguments(), list.named_floats);
+    if Some(&saves.unnamed) != past(convention.arguments(), list.named).as_ref()
+        || saves.floats && Some(&saves.unnamed_floats) != floats.as_ref()
+    {
         return None;
     }
     let saved = |register| {
@@ -2315,6 +2351,8 @@ fn save_areas(ir: &FunctionIr, saves: Option<&RegisterSaves>, list: &List) -> Op
             }
         })
     };
+    // Where the first floating-point argument register would be.
+    let floats = || saved(*saves.unnamed_floats.first()?)?.checked_sub(16 * list.named_floats);
     let area = |offset: i64| address(list.sp, offset);
     match list.layout.list {
         // The list starts at the save of the first unnamed register.
@@ -2326,7 +2364,7 @@ fn save_areas(ir: &FunctionIr, saves: Option<&RegisterSaves>, list: &List) -> Op
             if !saves.floats {
                 return Some(vec![area(gp)]);
             }
-            let fp = saved(ir.declaration.convention.float_arguments()[0])?;
+            let fp = floats()?;
             (gp.checked_add(48) == Some(fp)).then(|| vec![area(gp)])
         }
         ListLayout::Aapcs64 => {
@@ -2334,7 +2372,7 @@ fn save_areas(ir: &FunctionIr, saves: Option<&RegisterSaves>, list: &List) -> Op
             if !saves.floats {
                 return Some(vec![area(gp.checked_add((8 - list.named) * 8)?), area(gp)]);
             }
-            let fp = saved(ir.declaration.convention.float_arguments()[0])?;
+            let fp = floats()?;
             Some(vec![
                 area(gp.checked_add((8 - list.named) * 8)?),
                 area(fp.checked_add(128)?),
@@ -2366,11 +2404,11 @@ fn initial_areas(ir: &FunctionIr, initial: &State, list: &List) -> Option<Vec<Ex
         return None;
     }
     let descriptor = list.layout.list.descriptor();
+    let count = |floating| List { floating, ..*list }.first();
     let counts = match list.layout.list {
-        ListLayout::SysV => [list.named * 8, 48],
-        ListLayout::Aapcs64 => [(list.named - 8) * 8, if saves.floats { -128 } else { 0 }],
-        ListLayout::PowerPc => [list.named, 0],
+        ListLayout::Aapcs64 if !saves.floats => [count(false), 0],
         ListLayout::Pointer { .. } => return Some(areas),
+        _ => [count(false), count(true)],
     };
     let unread = unread_without_floats(&list.layout, Some(&saves));
     let counted = descriptor.offsets.iter().zip(counts).all(|(field, count)| {

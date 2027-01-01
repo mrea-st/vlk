@@ -1541,8 +1541,8 @@ fn compute(
     } else {
         Default::default()
     };
-    let further = match further.from {
-        0 => {
+    let further = match further.none() {
+        true => {
             let registers = convention.arguments();
             let used = count(registers);
             // One that saves only some of the others reads those.
@@ -1550,17 +1550,17 @@ fn compute(
                 .filter(|named| used <= usize::from(named.from) || used == registers.len())
                 .unwrap_or(further)
         }
-        _ => further,
+        false => further,
     };
-    let further = match further.from {
-        0 if runtime.is_none() && declared.is_none() => match count(convention.arguments()) {
+    let further = match further.none() {
+        true if runtime.is_none() && declared.is_none() => match count(convention.arguments()) {
             0 => further,
             _ if !super::import_arguments::ignores_further(program, addr) => further,
             named => super::variadic::Further::past(named as u8),
         },
         _ => further,
     };
-    let counted = further.from != 0;
+    let counted = !further.none();
     let unknown = signature.stack_unknown && declared.is_none() && !counted;
     let arguments = {
         let integers = count(convention.arguments());
@@ -1712,7 +1712,7 @@ fn taken(
     let image = program.image();
     let convention = crate::lift::convention_of(program, addr);
     let named = usize::from(further.from);
-    if named != 0 {
+    if !further.none() {
         return Arguments {
             read: places.read,
             further: Some(Further {

@@ -14,15 +14,14 @@ use vlk_types::types::variadic::ListLayout;
 
 use super::import_arguments;
 use crate::passes::register_saves::{
-    RegisterSaves, address_taken, keeps_list, lists_of, own_area, powerpc_list, read_elsewhere,
-    register_saves, saves_made_direct, slot, stored_at,
+    RegisterSaves, address_taken, lists_kept, lists_of, lists_with, own_area, powerpc_list,
+    read_elsewhere, register_saves, saves_made_direct, slot, stored_at,
 };
 
 /// The further arguments a function's code shows it takes.
 #[derive(Default)]
 pub(crate) struct Further {
-    /// How many integer arguments it names before them, or zero where it
-    /// takes none.
+    /// How many integer arguments it names before them. One that names nothing takes none.
     pub from: u8,
     /// How many floats it names, where it saves the registers of the others.
     pub floats: u8,
@@ -33,6 +32,10 @@ pub(crate) struct Further {
 }
 
 impl Further {
+    pub(super) fn none(&self) -> bool {
+        self.from == 0 && self.floats == 0
+    }
+
     pub(super) fn past(from: u8) -> Self {
         Self {
             from,
@@ -608,7 +611,9 @@ pub fn argument_words(
 /// Whether the function at `callee` is one of the program that takes
 /// further arguments.
 pub(crate) fn of_program(program: &super::Program, callee: u64) -> bool {
-    defined(program, callee) && super::summary::counted(program, callee) != 0
+    let named =
+        || super::summary::counted(program, callee) + super::summary::named_floats(program, callee);
+    defined(program, callee) && named() != 0
 }
 
 /// Whether the program itself defines the function at `addr`.
@@ -706,17 +711,49 @@ pub(crate) fn mark_variadic(ir: &mut FunctionIr) {
     }
     if let Some(saves) = saves_made_direct(ir) {
         name_no_further(ir, &saves);
+        if let Some(start) = listed_from(ir, &saves) {
+            ir.declaration
+                .stack_params
+                .retain(|param| param.offset < start);
+        }
     }
 }
 
-/// Marks a function that saves its registers right below the arguments on the stack for a list:
-/// where one of its calls passes nothing in the last, or where it keeps the list and its calls
-/// do not all set them.
+/// Where the list that `ir` sets up over `saves` finds the arguments past the registers.
+fn listed_from(ir: &FunctionIr, saves: &RegisterSaves) -> Option<i64> {
+    let list = (ir.declaration.convention.variadic()?).list.descriptor();
+    let sp = vlk_arch::arch::stack_pointer(ir.isa);
+    let lists = match (saves.float_base, ir.declaration.convention) {
+        (Some(float_base), _) => lists_of(ir, float_base),
+        (None, Convention::SysV) => {
+            let named = ir.declaration.convention.arguments().len() - saves.unnamed.len();
+            let first = save_of(ir, saves, *saves.unnamed.first()?)?;
+            lists_with(ir, 16, first.wrapping_sub(8 * named as u64))
+        }
+        (None, Convention::Aapcs64) => {
+            let first = save_of(ir, saves, *saves.unnamed.first()?)?;
+            lists_with(ir, 8, first.wrapping_add(8 * saves.unnamed.len() as u64))
+        }
+        _ => return None,
+    };
+    (lists.into_iter())
+        .flat_map(|at| stored_at(ir, at.wrapping_add_signed(list.stack)))
+        .find_map(|(value, _)| Some(slot(value, sp)? as i64))
+}
+
+/// Marks a function that saves its registers next to the arguments on the stack for a list:
+/// where it passes the list to a function of the library that takes one. Where the caller makes
+/// no room for the saves, also where one of its calls passes nothing in the last, where it
+/// keeps the list and its calls do not all set them, or where one sets them all and passes
+/// nothing on the stack, next to which an aggregate is only saved that goes on there.
 pub(crate) fn mark_listed(ir: &mut FunctionIr, program: &super::Program) {
     let convention = ir.declaration.convention;
-    if ir.declaration.variadic || own_area(convention).is_none() {
+    let area = convention
+        .variadic()
+        .and_then(|layout| layout.joined_saves());
+    let Some((area, word)) = area.filter(|_| !ir.declaration.variadic) else {
         return;
-    }
+    };
     let named = super::summary::counted(program, ir.addr);
     let further = convention.arguments().get(named..).unwrap_or_default();
     let Some(mut saves) = register_saves(ir).filter(|_| named != 0) else {
@@ -725,11 +762,40 @@ pub(crate) fn mark_listed(ir: &mut FunctionIr, program: &super::Program) {
     // The last named one may be saved with them.
     saves.unnamed.retain(|register| further.contains(register));
     let lost = |last: &RegisterIndex| import_arguments::some_lose(program, ir.addr, *last);
-    if keeps_list(ir, &saves) && import_arguments::some_leave(program, ir.addr, &saves.unnamed)
-        || saves.unnamed.last().is_some_and(lost)
+    let first = convention.arguments().len() - saves.unnamed.len();
+    let start = area + i64::from(word) * first as i64;
+    let lists = lists_kept(ir, start);
+    if passes_list(ir, program.image(), start, &lists)
+        || own_area(convention).is_some()
+            && (!lists.is_empty() && import_arguments::some_leave(program, ir.addr, &saves.unnamed)
+                || saves.unnamed.last().is_some_and(lost)
+                || !saves.unnamed.is_empty()
+                    && import_arguments::some_fill_registers_alone(program, ir.addr))
     {
         name_no_further(ir, &saves);
     }
+}
+
+/// Whether `ir` passes the list that starts at `start` on its stack, and that it keeps in the
+/// slots `lists`, to a function of the library that takes one.
+fn passes_list(
+    ir: &FunctionIr,
+    image: &vlk_loader::loader::Image,
+    start: i64,
+    lists: &[i64],
+) -> bool {
+    let mut found = false;
+    Frame::of(ir).visit(&ir.code.blocks, |state, _, stmt| {
+        let prototype = vlk_prototypes::prototypes::called(image, stmt);
+        let position = prototype.and_then(|prototype| prototype.list());
+        let args = stmt.call().and_then(|call| call.args.as_ref());
+        let list = position.zip(args).and_then(|(at, args)| args.get(at));
+        found |= list.is_some_and(|list| match low_word(list) {
+            Expr::Load { addr, .. } => state.stack(addr).is_some_and(|slot| lists.contains(&slot)),
+            list => state.stack(list) == Some(start),
+        });
+    });
+    found
 }
 
 /// Takes the registers `saves` keeps for a list from the parameters of `ir`, which gets `...`.

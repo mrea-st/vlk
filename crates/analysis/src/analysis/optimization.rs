@@ -43,7 +43,7 @@ pub(super) fn optimize(
         .arguments
         .is_some_and(|arguments| arguments.further.is_some())
     {
-        passes::va_list::keep(&mut ir);
+        passes::va_list::kept::keep(&mut ir);
     }
     passes::x87::read_floats(&mut ir);
     if !vlk_arch::arch::x87_registers(ir.isa).is_empty() {

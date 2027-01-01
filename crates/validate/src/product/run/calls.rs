@@ -21,7 +21,8 @@ type Input = (Expr, Expr, u32);
 /// An error for arguments that do not pair so: a different number named on each side,
 /// or more named than travel in registers one each, unless those are the registers
 /// themselves and what follows is loaded from the stack. A call may also list more than it did
-/// before of what its convention passes on the stack: each is what the callee finds there.
+/// before, where that is what the callee finds next on the stack: once every register is used,
+/// or under a convention that leaves the others unused.
 fn call_inputs(
     old: &Stmt,
     new: &Stmt,
@@ -115,7 +116,27 @@ fn call_inputs(
             inputs.extend(words);
             return Ok((inputs, paired));
         }
+        (Some(listed), Some(all))
+            if let Some(words) =
+                words_past_registers(listed, all, old, (sp, pointer_bits, big_endian)) =>
+        {
+            inputs
+                .extend((listed.iter().zip(all)).map(|(old, new)| (old.clone(), new.clone(), 64)));
+            inputs.extend(words);
+            return Ok((inputs, paired));
+        }
         (Some(_), Some(_)) => return Err("a call names another number of arguments"),
+        (None, Some(named)) if convention.further_on_stack() => {
+            let is_word = |arg: &Expr| matches!(arg, Expr::Load { .. });
+            let in_registers = named.iter().position(is_word).unwrap_or(named.len());
+            match further_words(in_registers, named, old, (sp, pointer_bits, big_endian)) {
+                Some(words) => {
+                    inputs.extend(words);
+                    &named[..in_registers]
+                }
+                None => named,
+            }
+        }
         (Some(named), None) | (None, Some(named)) => named,
     };
     let registers = convention.arguments();
@@ -180,6 +201,29 @@ fn stack_words(
     Some(inputs)
 }
 
+/// What `all` lists past `listed`, where that is every argument register of the convention of
+/// `call`, each after the word of the stack that the callee finds in its place.
+fn words_past_registers(
+    listed: &[Expr],
+    all: &[Expr],
+    call: &Stmt,
+    frame: (RegisterIndex, u32, bool),
+) -> Option<Vec<Input>> {
+    let convention = call.call()?.convention;
+    let registers = convention.arguments();
+    let every = listed.len() == registers.len()
+        && (listed.iter().zip(registers))
+            .all(|(arg, register)| matches!(arg, Expr::Reg { index, .. } if index == register));
+    if !every || all.len() <= listed.len() {
+        return None;
+    }
+    let words = all[listed.len()..].iter().enumerate().map(|(past, arg)| {
+        let (read, bits) = stack_word(arg, past, call, frame)?;
+        Some((read, arg.clone(), bits))
+    });
+    words.collect()
+}
+
 /// The words of the stack that `all` lists past the first `listed` arguments, each after what
 /// the callee of `call` finds in its place. None where one after the registers is no word.
 fn further_words(
@@ -220,10 +264,12 @@ fn stack_word(
     };
     let first = convention.stack_arguments()? - pushed - stack_depth(call);
     let word = u8::try_from(pointer_bits / 8).ok()?;
-    let Expr::Load { width, .. } = arg else {
-        return None;
+    let width = match arg {
+        Expr::Load { width, .. } => *width,
+        Expr::Reg { index, width } if !convention.float_arguments().contains(index) => width / 8,
+        _ => return None,
     };
-    if *width != word && (*width > word || big_endian) {
+    if width != word && (width > word || big_endian) {
         return None;
     }
     let at = first + i64::try_from(past).ok()? * i64::from(word);
@@ -233,10 +279,10 @@ fn stack_word(
             Expr::reg(sp, 64),
             Expr::number(at as u64),
         )),
-        width: *width,
+        width,
         signed: false,
     };
-    Some((read, u32::from(*width) * 8))
+    Some((read, u32::from(width) * 8))
 }
 
 /// How far below the stack pointer a call was made, where the frame is settled.

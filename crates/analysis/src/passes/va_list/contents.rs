@@ -35,6 +35,17 @@ fn number(value: u64) -> Value {
     value.to_le_bytes().map(|byte| Some(Byte::Number(byte)))
 }
 
+/// The first `width` bytes of `value`, where all are known.
+fn constant(value: &Value, width: u8) -> Option<u64> {
+    let bytes = value.iter().take(usize::from(width)).enumerate();
+    bytes
+        .map(|(at, byte)| match byte {
+            Some(Byte::Number(byte)) => Some(u64::from(*byte) << (8 * at)),
+            _ => None,
+        })
+        .sum()
+}
+
 /// Sets each register that loads an address in the frame between the saves of the argument
 /// registers to that address, and tells whether there is one: compilers mix the code that
 /// copies a list with the saves.
@@ -148,6 +159,25 @@ impl Frame {
         }
     }
 
+    /// `expr` as a constant or an address in the frame, where it is known to be one.
+    pub fn known(&self, known: &Contents, expr: &Expr) -> Option<Expr> {
+        let value = self.value(known, expr);
+        if let Some(at) = self.points(&value) {
+            return Some(super::address(self.sp, at));
+        }
+        if let Expr::Load {
+            width,
+            signed: true,
+            ..
+        } = expr
+        {
+            let shift = 64 - 8 * u32::from(*width);
+            let low = constant(&value, *width)? << shift;
+            return Some(Expr::number((low as i64 >> shift) as u64));
+        }
+        constant(&value, 8).map(Expr::number)
+    }
+
     pub fn value(&self, known: &Contents, expr: &Expr) -> Value {
         if let Some(offset) = slot(expr, self.sp) {
             return self.address(offset);
@@ -183,7 +213,7 @@ impl Frame {
                     _ => None,
                 };
                 match (op, constant) {
-                    (BinOp::Add, Some(by)) => self
+                    (BinOp::Add, Some(by)) if self.points(&left).is_some() => self
                         .points(&left)
                         .and_then(|offset| offset.checked_add(by as i64))
                         .map_or([None; 8], |offset| self.address(offset)),
@@ -213,11 +243,23 @@ impl Frame {
                             from(byte).map_or(Some(Byte::Number(0)), |byte| left[byte])
                         })
                     }
-                    _ => [None; 8],
+                    _ => self.computed(known, expr),
                 }
             }
-            _ => [None; 8],
+            _ => self.computed(known, expr),
         }
+    }
+
+    /// The value of an operation on constants alone.
+    fn computed(&self, known: &Contents, expr: &Expr) -> Value {
+        let mut expr = expr.clone();
+        for child in vlk_ir::ir::visit::children_mut(&mut expr) {
+            match self.known(known, child) {
+                Some(value @ Expr::Const(..)) => *child = value,
+                _ => return [None; 8],
+            }
+        }
+        vlk_ir::ir::semantics::evaluate(&expr, &|_| None).map_or([None; 8], number)
     }
 
     /// Forgets what the bytes `written` names hold, and what else is one of them.

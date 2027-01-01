@@ -370,9 +370,10 @@ pub struct ImportArguments {
     pub integers: BTreeMap<u64, usize>,
     /// The calls, by address, that pass values of two words in pairs of integer registers.
     pub paired: BTreeMap<u64, Paired>,
-    /// The imports called with such a pair where a parameter of theirs would take a
-    /// floating-point register: the double is one of their further arguments.
-    pub variadic: BTreeSet<u64>,
+    /// The imports whose calls show that they are variadic, and how many of their arguments are
+    /// named: a call passes a double in such a pair, where a parameter would take a
+    /// floating-point register, or passes on the stack what a parameter would have in one.
+    pub variadic: BTreeMap<u64, usize>,
 }
 
 /// The integer argument registers of a call that take values of two words, one bit for each from

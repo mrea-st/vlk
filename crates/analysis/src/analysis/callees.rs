@@ -101,12 +101,17 @@ pub(super) fn record(ir: &mut FunctionIr, program: &Program) {
                 let address = |arg: &Expr| {
                     matches!(arg, Expr::Const(at, _) if image.section_at(*at).is_some())
                 };
-                let first = if args.iter().flatten().next().is_some_and(address) {
-                    CType::pointer_to(CType::Void)
-                } else {
-                    CType::U32
+                let ty = |position: usize| {
+                    if args.iter().flatten().nth(position).is_some_and(address) {
+                        CType::pointer_to(CType::Void)
+                    } else if vlk_arch::arch::pointer_bytes(image.isa) == 8 {
+                        CType::U64
+                    } else {
+                        CType::U32
+                    }
                 };
-                import_arguments::takes_further(program, target).then(|| vec![first])
+                let named = import_arguments::named_before_further(program, target)?;
+                Some((0..named).map(ty).collect())
             });
             callee.returns = declared_variadic_result(image, target);
             callee.untyped = calls::untyped_parameters(image, target);

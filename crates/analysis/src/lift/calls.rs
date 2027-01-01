@@ -1792,18 +1792,20 @@ fn count_further(
         handed.program.join_doubles(call);
         return;
     }
-    if named == 0 {
+    let named_floats = taken.count_in(convention.float_arguments());
+    if named + named_floats == 0 {
         return;
     }
-    let named_floats = taken.count_in(convention.float_arguments());
-    let last_named = match registers.get(named - 1) {
-        Some(register) => Some(Expr::reg(*register, 64)),
-        None => {
-            let words = (named - 1 - registers.len()) as i64;
-            let word = i64::from(vlk_arch::arch::pointer_bytes(image.isa));
-            stack_argument(*kind, *convention, image.isa, words * word)
-        }
-    };
+    let last_named = named
+        .checked_sub(1)
+        .and_then(|last| match registers.get(last) {
+            Some(register) => Some(Expr::reg(*register, 64)),
+            None => {
+                let words = (last - registers.len()) as i64;
+                let word = i64::from(vlk_arch::arch::pointer_bytes(image.isa));
+                stack_argument(*kind, *convention, image.isa, words * word)
+            }
+        });
     let format = last_named
         .and_then(|last| constant(&last))
         .and_then(|address| format_string(image, address))
@@ -1886,7 +1888,7 @@ fn count_further(
     };
     let count = match set {
         0 => {
-            let last_named = registers.get(named - 1);
+            let last_named = named.checked_sub(1).and_then(|last| registers.get(last));
             let untouched = last_named.is_some_and(|last| held.entered.contains(*last));
             hand_on(further, untouched)
         }

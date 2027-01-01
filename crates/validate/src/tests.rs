@@ -97,6 +97,7 @@ fn application_of_blocks(
         faulting_division: false,
         addressed_saves: false,
         own_return: BTreeMap::new(),
+        stack_guard: false,
         frame_disputed: false,
         landing_pads: Vec::new(),
         separated: None,
@@ -823,11 +824,12 @@ fn a_call_that_lists_more_passes_what_its_callee_finds_on_the_stack() {
         width,
         signed: false,
     };
-    let verdict = |convention: Convention, further: &[Expr]| {
+    let verdict_from = |unnamed: bool, convention: Convention, further: &[Expr]| {
         let named = [Expr::reg(0, 64), Expr::reg(1, 64)];
         let of = |further: &[Expr]| {
+            let listed = !(unnamed && further.is_empty());
             let mut call = Call {
-                args: Some(named.iter().chain(further).cloned().collect()),
+                args: listed.then(|| named.iter().chain(further).cloned().collect()),
                 floats_named: true,
                 ..Call::to(0x1000, convention)
             };
@@ -844,10 +846,19 @@ fn a_call_that_lists_more_passes_what_its_callee_finds_on_the_stack() {
         let application = application_with("test", of(&[]), &of(further), &Default::default());
         product::check(&application, 50_000_000, 1_000_000_000)
     };
+    let verdict = |convention, further: &[Expr]| verdict_from(false, convention, further);
     let apple = Convention::AppleArm64;
     for further in [vec![word(0, 8)], vec![word(0, 4), word(8, 8)]] {
-        assert_eq!(verdict(apple, &further), product::Verdict::Proved);
+        for unnamed in [false, true] {
+            let verdict = verdict_from(unnamed, apple, &further);
+            assert_eq!(verdict, product::Verdict::Proved);
+        }
     }
+    let other = verdict_from(true, apple, &[word(8, 8)]);
+    assert!(
+        matches!(other, product::Verdict::NotProved { .. }),
+        "{other:?}"
+    );
     let other = verdict(apple, &[word(8, 8)]);
     assert!(
         matches!(other, product::Verdict::NotProved { .. }),
@@ -861,6 +872,51 @@ fn a_call_that_lists_more_passes_what_its_callee_finds_on_the_stack() {
             "{verdict:?}"
         );
     }
+}
+
+#[test]
+fn a_call_that_lists_more_than_its_registers_passes_the_words_of_the_stack() {
+    use vlk_ir::ir::Call;
+    use vlk_types::types::Convention;
+    if !vlk_smt::smt::z3_available("product validation") {
+        return;
+    }
+    let word = |at: u64| {
+        Expr::load(
+            Expr::bin(BinOp::Add, Expr::reg(31, 64), Expr::number(at)),
+            8,
+        )
+    };
+    let verdict = |listed: usize, kept: Expr| {
+        let of = |further: Option<Expr>| {
+            let named = (0..listed as RegisterIndex).map(|index| Expr::reg(index, 64));
+            let mut call = Call {
+                args: Some(named.chain(further).collect()),
+                ..Call::to(0x1000, Convention::Aapcs64)
+            };
+            call.set_outputs(Vec::new());
+            let stmts = vec![
+                Stmt::store(word(8), Expr::reg(9, 64), 8),
+                Stmt::assign(RegRef::new(10, 64), kept.clone()),
+                Stmt::from(call).with_origin(Some(0x10)),
+                Stmt::ret(Expr::number(0)),
+            ];
+            FunctionIr::single_block(vlk_base::target::Isa::AArch64, stmts)
+        };
+        let application = whole_application(of(None), &of(Some(Expr::reg(10, 64))));
+        product::check(&application, 50_000_000, 1_000_000_000)
+    };
+    assert_eq!(verdict(8, word(0)), product::Verdict::Proved);
+    let other = verdict(8, word(8));
+    assert!(
+        matches!(other, product::Verdict::NotProved { .. }),
+        "{other:?}"
+    );
+    let registers_left = verdict(7, word(0));
+    assert!(
+        matches!(registers_left, product::Verdict::Unchecked(_)),
+        "{registers_left:?}"
+    );
 }
 
 #[test]

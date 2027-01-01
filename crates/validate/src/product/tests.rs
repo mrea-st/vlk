@@ -71,6 +71,7 @@ fn application(before: Vec<Block>, after: Vec<Block>) -> Application {
         faulting_division: false,
         addressed_saves: false,
         own_return: BTreeMap::new(),
+        stack_guard: false,
         frame_disputed: false,
         landing_pads: Vec::new(),
         separated: None,

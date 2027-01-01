@@ -40,6 +40,7 @@ fn marked(stmts: Vec<Stmt>) -> (Vec<Stmt>, Vec<i64>) {
         base: FIRST,
         sp: SP,
         named: 1,
+        named_floats: 0,
     };
     let mut lists = vec![first];
     let stmts = std::iter::once(start())
@@ -74,6 +75,7 @@ fn a_list_set_to_what_va_start_leaves_starts_again() {
             base: SECOND,
             sp: SP,
             named: 1,
+            named_floats: 0,
         },
     );
     let again = vec![again.expect("a start")];

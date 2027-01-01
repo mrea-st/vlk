@@ -72,6 +72,7 @@ fn recovered(original: &FunctionIr) -> FunctionIr {
             base: 0,
             sp: LIST,
             named: 1,
+            named_floats: 0,
         })
         .into();
     let mut ir = original.clone();

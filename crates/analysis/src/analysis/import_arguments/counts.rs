@@ -104,6 +104,13 @@ fn set(site: &Site) -> usize {
     empty.map_or(set, |(position, _)| position)
 }
 
+/// How many integers every call of the callee of `sites` passes in registers, where some pass
+/// further ones on the stack beside them: at least the first is named.
+pub(super) fn beside_stack(sites: &[Site]) -> Option<usize> {
+    let further = sites.iter().filter(|site| site.further);
+    further.map(|site| set(site).max(1)).max()
+}
+
 /// How many integers the call at `site` passes, where all calls of its callee show `shown`.
 /// `fixed` tells whether they all pass as many unless they count vector registers.
 pub(super) fn count(site: &Site, shown: IntegersShown, fixed: bool) -> Count {

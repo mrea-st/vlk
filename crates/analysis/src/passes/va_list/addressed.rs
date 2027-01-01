@@ -71,6 +71,7 @@ pub(super) fn recover(ir: &FunctionIr, layout: Variadic) -> Option<FunctionIr> {
         base: below_frame(&found, sp)?,
         sp,
         named: super::named_registers(ir) as i64,
+        named_floats: super::named_floats(ir) as i64,
     };
     let areas = save_areas(&found, saves.as_ref(), &list)?;
     let setup = start(&found, &list, saves.as_ref(), areas)?;

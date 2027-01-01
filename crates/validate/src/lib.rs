@@ -22,6 +22,7 @@ pub mod objects;
 mod observer;
 pub use observer::{Seen, seen};
 pub mod product;
+mod stack_guard;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use vlk_ir::ir::semantics::mask;
@@ -1034,6 +1035,7 @@ fn whole(
         compared: compared(original, boundary),
         addressed_saves: boundary.returns.addressed_saves,
         own_return: boundary.returns.own_return.clone(),
+        stack_guard: false,
         faulting_division: ZeroDivisor::of(original.isa) == ZeroDivisor::Faults
             && before
                 .iter()
@@ -1167,6 +1169,19 @@ fn record(
         let joined = join_arguments(&mut before, &callees.joined_arguments);
         other_words = argument_words::differ(&before, ir, &joined);
     }
+    let guard = (changed && site == stack_guard::SITE)
+        .then(|| stack_guard::of(&before, ir))
+        .flatten();
+    let guarded;
+    let ir = if let Some(guard) = &guard {
+        stack_guard::keep(&mut before, guard);
+        let mut after = ir.clone();
+        stack_guard::keep(&mut after, guard);
+        guarded = after;
+        &guarded
+    } else {
+        ir
+    };
     // The checks see what the architecture does where the IR leaves it
     // open.
     let checked;
@@ -1272,6 +1287,7 @@ fn record(
                 }
             }
             whole.other_words = other_words;
+            whole.stack_guard = guard.is_some();
             whole.unreached = unreached;
             whole.variable_arguments = variable_arguments.registers;
             whole.list_fields = variable_arguments.list_fields;

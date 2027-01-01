@@ -14,6 +14,7 @@ fn ways_that_unwind_to_different_places_stay_apart() {
         base: 0,
         sp: LIST,
         named: 1,
+        named_floats: 0,
     };
     let call = || {
         Stmt::from(Call {
@@ -57,6 +58,7 @@ fn ways_cut_into_blocks_at_other_places_are_the_same() {
         base: 0,
         sp: LIST,
         named: 1,
+        named_floats: 0,
     };
     let first = || set(1, 8, read(value(3, 8), 8));
     let second = |by| set(2, 8, plus(value(1, 8), by));

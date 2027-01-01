@@ -396,7 +396,7 @@ impl Argument<'_> {
                 ty: Some(ty @ CType::Pointer(target)),
                 ..
             } => Printed::pointer(
-                format!("({ty}){}", variadic::handed(value, ctx)),
+                format!("({ty}){}", variadic::pointer(value, ctx)),
                 12,
                 Some(target.as_ref().clone()),
             ),

@@ -971,6 +971,36 @@ long some(long a, long b) { report(\"%ld\", b); return a; }
     }
 }
 
+/// Where the caller makes the room that a function saves its registers in, an aggregate that it
+/// takes is saved there as further arguments are. One that hands the place to a function of the
+/// library as a list is variadic.
+#[test]
+fn a_function_that_hands_a_list_to_the_library_is_variadic() {
+    let source = "typedef __builtin_va_list list; int vprintf(const char *, list);
+struct three { long v[3]; }; void take(struct three *);
+int report(const char *format, ...) {
+    list l; __builtin_va_start(l, format); int r = vprintf(format, l); __builtin_va_end(l); return r; }
+void aggregate(long a, struct three s) { take(&s); }
+";
+    for target in [
+        "mips-linux-gnu",
+        "powerpc64le-linux-gnu",
+        "x86_64-pc-windows-msvc",
+        "riscv64-linux-gnu",
+    ] {
+        for level in ["-O0", "-O2"] {
+            let mut binary = functions(target, "listed-variadic", &[level], source);
+            let code = printed(&mut binary, "report");
+            assert!(
+                code.contains("a0, ...) {") && code.contains("a0, varargs)"),
+                "{target} {level}\n{code}"
+            );
+            let code = printed(&mut binary, "aggregate");
+            assert!(!code.contains("..."), "{target} {level}\n{code}");
+        }
+    }
+}
+
 /// A variadic function whose named arguments go on past the argument registers names those on
 /// the stack too, and a call passes them before the further ones, in registers or not.
 #[test]

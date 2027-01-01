@@ -244,6 +244,7 @@ fn layouts_place_fields_saves_and_overflow_arguments() {
             base: 100,
             sp: 0,
             named: 2,
+            named_floats: 0,
         };
         let name = row.name;
         assert_eq!(list.offset(), row.offset, "{name}");
@@ -313,6 +314,7 @@ fn powerpc(floating: bool) -> List {
         base: -20,
         sp: 1,
         named: 1,
+        named_floats: 0,
     }
 }
 
@@ -452,6 +454,7 @@ fn a_loop_that_stores_the_list_back_seeds_its_registers_from_the_list() {
         base: -4,
         sp: 29,
         named: 1,
+        named_floats: 0,
     };
     let read = Expr::load(address(29, -4), 4);
     let entry = Expr::bin(BinOp::Add, read.clone(), Expr::number(4));

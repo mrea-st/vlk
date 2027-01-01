@@ -2556,12 +2556,11 @@ fn infer(program: &Program, address: u64, size: u64, depth: u8) -> Option<Declar
             convention,
             &blocks,
             &[],
-        )
-        .from;
-        if named == 0 {
+        );
+        if named.none() {
             evidence.used |= evidence.computed >> registers << registers;
         } else if image.isa == Isa::I386 {
-            evidence.used &= (1 << named) - 1;
+            evidence.used &= (1 << named.from) - 1;
         }
     }
     let mut words = 64 - evidence.used.leading_zeros();

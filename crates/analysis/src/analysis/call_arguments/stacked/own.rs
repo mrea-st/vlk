@@ -302,7 +302,7 @@ impl Own {
                     block: index,
                     position,
                 };
-                own.collect(at, &state, stmt, program);
+                own.collect(code, at, &state, stmt, program);
                 if index == 0
                     && let StmtKind::Store {
                         addr,
@@ -351,7 +351,14 @@ impl Own {
             || self.loaded.contains(&at)
     }
 
-    fn collect(&mut self, at: Place, state: &State, stmt: &Stmt, program: Option<&Program>) {
+    fn collect(
+        &mut self,
+        code: &Code<'_>,
+        at: Place,
+        state: &State,
+        stmt: &Stmt,
+        program: Option<&Program>,
+    ) {
         match &stmt.kind {
             StmtKind::Assign { value, .. } => {
                 self.read(at, state, value, state.value(value).in_frame().is_none());
@@ -390,7 +397,9 @@ impl Own {
                         variadic::defined(program, *target)
                             && !summary::summary(program, *target).indirect_result
                     })
-                    .and_then(|_| convention.indirect_result());
+                    .is_some()
+                    || only_stores(code, at, state, call);
+                let unread = convention.indirect_result().filter(|_| unread);
                 let read = stmt.unnamed_call_reads();
                 let read = read.filter(|register| Some(*register) != unread);
                 self.addressed
@@ -432,6 +441,27 @@ impl Own {
             self.read(at, state, child, keeps);
         }
     }
+}
+
+/// Whether the register for the address of a result only had the stack pointer for the code to
+/// store what `call` at `at` takes from the stack.
+fn only_stores(code: &Code<'_>, at: Place, state: &State, call: &Call) -> bool {
+    let sp = state.register(vlk_arch::arch::stack_pointer(code.isa));
+    let Some(register) = (call.convention.indirect_result())
+        .filter(|register| state.follows(*register))
+        .filter(|register| sp.in_frame().is_some() && state.register(*register) == sp)
+    else {
+        return false;
+    };
+    let before = code.blocks[at.block].stmts[..at.position].iter().rev();
+    before
+        .take_while(|stmt| {
+            stmt.call().is_none() && !vlk_ir::ir::visit::statement_writes_register(stmt, register)
+        })
+        .any(|stmt| {
+            matches!(&stmt.kind, StmtKind::Store { addr, .. }
+                if vlk_ir::ir::visit::reads_register(addr, register))
+        })
 }
 
 /// The stores among `accesses`, which are in the order of the code, whose value a

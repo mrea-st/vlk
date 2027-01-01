@@ -333,7 +333,7 @@ fn doubles_past_the_registers_are_read_whole() {
             undeclared: false,
             reached: None,
         };
-        let passed = super::passed(&code, &setup, entry, call, Some(&shown));
+        let passed = super::passed(&code, &setup, entry, call, Some(&shown), false);
         let widths = passed.places.iter().map(|(_, width)| *width);
         widths.collect::<Vec<_>>()
     };
@@ -343,7 +343,8 @@ fn doubles_past_the_registers_are_read_whole() {
     assert_eq!(widths(&stored, false), [4, 4, 8]);
 
     // Where the stack pointer is unknown, or some way to the call stores a word, one may follow.
-    let more = |setup: Setup, state: &State| super::passed(&code, &setup, state, call, None).more;
+    let more =
+        |setup: Setup, state: &State| super::passed(&code, &setup, state, call, None, false).more;
     assert!(!more(Setup::default(), entry));
     let on_some_way = [Address::stack(first)].into_iter().collect();
     let some = Setup {
