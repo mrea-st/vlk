@@ -297,6 +297,15 @@ impl Definition {
         }
     }
 
+    /// The function `name`, which an included header means another one by, declared under a
+    /// name of its own that stands for it in the code.
+    fn printed_as_alias(&self, name: &str) -> String {
+        let alias = format!("vlk_{name}");
+        let declared = self.text.replacen(name, &alias, 1);
+        let declared = declared.trim_end_matches(';');
+        format!("{declared} __asm__(\"{name}\");\n#undef {name}\n#define {name} {alias}")
+    }
+
     /// The same, which holds values of `types`.
     pub(in crate::render) fn holding<'a>(
         mut self,
@@ -759,7 +768,13 @@ impl Definitions {
             if previous.is_some_and(|previous| previous != group || group == Group::Project) {
                 output.push('\n');
             }
-            output.push_str(&definition.printed());
+            let another = definition
+                .declares(Declared::Function)
+                .filter(|name| headers::means_another(platform, name, settled.headers()));
+            output.push_str(&match another {
+                Some(name) => definition.printed_as_alias(name),
+                None => definition.printed(),
+            });
             output.push('\n');
             previous = Some(group);
             for &dependent in &dependents[at] {
@@ -944,6 +959,23 @@ mod tests {
         assert_eq!(
             printed([import], Platform::Linux),
             "#if defined(__x86_64__) && !defined(_WIN32)\n_Noreturn void stop();\n#else\n_Noreturn void stop(int);\n#endif\n"
+        );
+    }
+
+    #[test]
+    fn a_function_whose_name_a_header_gives_to_another_is_declared_by_an_alias() {
+        let base = || {
+            let text = "char *(basename)(char *);";
+            Definition::function("basename", text, None, []).typed()
+        };
+        let plain = [Definition::include("string.h"), base()];
+        let plain = printed(plain, Platform::Linux);
+        assert_eq!(plain, "#include <string.h>\n\nchar *(basename)(char *);\n");
+        let given = [Definition::include("libgen.h"), base()];
+        assert_eq!(
+            printed(given, Platform::Linux),
+            "#include <libgen.h>\n\nchar *(vlk_basename)(char *) __asm__(\"basename\");\n\
+             #undef basename\n#define basename vlk_basename\n"
         );
     }
 

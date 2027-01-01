@@ -67,11 +67,34 @@ impl Headers {
 static LINUX: Headers = Headers::of(include_str!("linux-headers.json"));
 static MACOS: Headers = Headers::of(include_str!("macos-headers.json"));
 
+/// The functions of the C library of Linux whose names a header gives, with the default
+/// feature macros, to other functions of the library, with that header. `<string.h>` calls
+/// `__xpg_strerror_r`, which returns an `int`, and `<libgen.h>` `__xpg_basename`, which
+/// changes its argument.
+const GIVEN_AWAY: [(&str, &str); 2] = [("strerror_r", "string.h"), ("basename", "libgen.h")];
+
+/// Whether one of the `included` headers means another function by `name` than the library
+/// has under it.
+#[must_use]
+pub fn means_another<'a>(
+    platform: Platform,
+    name: &str,
+    mut included: impl Iterator<Item = &'a str>,
+) -> bool {
+    let header = GIVEN_AWAY.iter().find(|(given, _)| *given == name);
+    platform == Platform::Linux
+        && header.is_some_and(|(_, header)| included.any(|included| included == *header))
+}
+
 fn declaring(
     platform: Platform,
     kind: Declared,
     name: &str,
 ) -> Option<&'static Declaring<'static>> {
+    let given_away = || GIVEN_AWAY.iter().any(|(given, _)| *given == name);
+    if platform == Platform::Linux && kind == Declared::Function && given_away() {
+        return None;
+    }
     let headers = match platform {
         Platform::Linux => &LINUX,
         Platform::MacOs => &MACOS,
@@ -205,6 +228,17 @@ mod tests {
         );
         assert_eq!(header(Platform::Linux, Declared::Variable, "environ"), None);
         assert_eq!(header(Platform::Linux, Declared::Function, "pipe2"), None);
+    }
+
+    #[test]
+    fn a_header_that_means_another_function_does_not_declare_it() {
+        let declares = |platform| header(platform, Declared::Function, "strerror_r");
+        assert_eq!(declares(Platform::Linux), None);
+        assert_eq!(declares(Platform::MacOs), Some("string.h"));
+        let another = |platform, name| means_another(platform, name, ["string.h"].into_iter());
+        assert!(another(Platform::Linux, "strerror_r"));
+        assert!(!another(Platform::Linux, "basename"));
+        assert!(!another(Platform::MacOs, "strerror_r"));
     }
 
     #[test]
