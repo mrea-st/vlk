@@ -67,16 +67,20 @@ pub(super) fn groups(
             let [
                 Stmt {
                     kind: StmtKind::Assign { dest: low, .. },
-                    ..
+                    at,
                 },
                 Stmt {
                     kind: StmtKind::Assign { dest: high, .. },
-                    ..
+                    at: after,
                 },
             ] = pair
             else {
                 continue;
             };
+            // Two double registers of ARM beside each other may hold values of their own.
+            if ir.isa == vlk_base::target::Isa::Arm32 && at != after {
+                continue;
+            }
             if low.width != 64
                 || high.width != 64
                 || vlk_arch::arch::vector_half(ir.isa, origin(low.index)) != Some(false)

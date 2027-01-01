@@ -1264,11 +1264,9 @@ fn an_import_is_declared_with_the_float_that_c_would_pass_elsewhere() {
         let types = callee.arguments.as_ref();
         types.map(|types| types.iter().map(ToString::to_string).collect::<Vec<_>>())
     };
-    assert_eq!(
-        types(FloatAbi::Single),
-        Some(vec!["uint32_t".to_owned(), "float".to_owned()])
-    );
-    assert_eq!(types(FloatAbi::Double), None);
+    let declared = Some(vec!["uint32_t".to_owned(), "float".to_owned()]);
+    assert_eq!(types(FloatAbi::Single), declared);
+    assert_eq!(types(FloatAbi::Double), declared);
 }
 
 /// `runtime.vgetrandom1` calls the kernel's code with the arguments Go gave it, which on

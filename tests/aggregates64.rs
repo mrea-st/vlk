@@ -401,8 +401,9 @@ long long pointer(long long a) { mixed m = outside(a); return slot(m.n + 1, m.d)
         for (name, callee) in [("direct", "next("), ("pointer", "slot")] {
             let code = common::printed(&mut binary, name);
             let call = code.lines().rfind(|line| line.contains(callee)).unwrap();
+            let passed = call.contains(&format!("{callee}v")) && code.contains("double value;");
             assert!(
-                call.contains("unknown call arguments") || call.contains("double value;"),
+                call.contains("unknown call arguments") || call.contains("double value;") || passed,
                 "{target}: {code}"
             );
         }

@@ -55,10 +55,16 @@ pub(super) fn record(ir: &mut FunctionIr, program: &Program) {
                 {
                     bits.arguments.clear();
                 }
+                if let Some(bits) = &callee.float_bits
+                    && import_arguments::undeclared(image, called)
+                {
+                    callee.arguments = import_arguments::parameter_types(program, called, ir, bits);
+                }
                 if callee.float_bits.is_none()
                     && let Some(floats) = import_arguments::floats(program, called, ir)
                 {
-                    callee.arguments = import_arguments::parameter_types(program, called, &floats);
+                    callee.arguments =
+                        import_arguments::parameter_types(program, called, ir, &floats);
                     callee.float_bits = Some(floats);
                 }
             }

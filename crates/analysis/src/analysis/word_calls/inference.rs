@@ -347,6 +347,8 @@ struct Results {
     passed: u8,
     /// Those the function or a call it made gave a value on some path.
     made: u8,
+    /// Whether they are what a call left that nothing tells the result of.
+    unknown: bool,
 }
 
 impl Results {
@@ -371,7 +373,12 @@ impl Results {
     }
 
     fn meet(self, other: Self) -> Self {
+        // What is not known tells nothing beside what the other path leaves.
+        if self.unknown || other.unknown {
+            return if self.unknown { other } else { self };
+        }
         Self {
+            unknown: false,
             passed: self.passed | other.passed,
             made: self.made | other.made,
             written: self.written & other.written,
@@ -398,7 +405,14 @@ impl Results {
         self.whole = (self.whole & !written) | whole;
         if written & 1 != 0 {
             self.core = false;
+            self.unknown = false;
         }
+    }
+
+    /// After a write of r0.
+    fn write_core(&mut self) {
+        self.core = true;
+        self.unknown = false;
     }
 
     /// After a call that returns `count` floats or doubles in VFP
@@ -427,6 +441,15 @@ impl Results {
             core: false,
             passed: 0,
             made: written,
+            unknown: false,
+        }
+    }
+
+    /// After a call that nothing tells the result of.
+    fn left_unknown() -> Self {
+        Self {
+            unknown: true,
+            ..Self::returned(None, 0)
         }
     }
 }
@@ -1588,7 +1611,7 @@ impl Evidence {
                 }
             }
             state.floats_written = u16::MAX;
-            state.results = Results::returned(None, 0);
+            state.results = Results::left_unknown();
             return Some((true, false));
         };
         let abi = target.map_or(image.float_abi, |target| {
@@ -1809,7 +1832,7 @@ impl Evidence {
                 state.floats_written |= written;
                 state.results.write(written);
                 if dest.index == 0 {
-                    state.results.core = true;
+                    state.results.write_core();
                 }
             }
             StmtKind::Store { addr, value, .. } => {
@@ -1841,7 +1864,9 @@ impl Evidence {
                     let (written, _) = super::vfp::written(output.index, &Expr::number(0));
                     state.floats_written |= written;
                     state.results.write(written);
-                    state.results.core |= output.index == 0;
+                    if output.index == 0 {
+                        state.results.write_core();
+                    }
                 }
             }
             StmtKind::Ret { .. } => floats.returns.push(state.results),
@@ -2833,9 +2858,11 @@ fn word_params(evidence: &Evidence, words: u32, first: u32) -> Vec<CType> {
 /// left unread, as far as some of them are results: a return leaves one with
 /// nothing reading it after it was written, or a caller reads one after the call. Where a
 /// caller reads s0, an unread r0 is no result. A register the caller passed counts where
-/// another path gives it a value. One is a float or double, two to four a homogeneous
+/// another path gives it a value. What a call left at a return whose result nothing tells is
+/// what the other returns show. One is a float or double, two to four a homogeneous
 /// aggregate of them.
 fn float_result(returns: &[Results], callers: (u8, u8)) -> Option<(Precision, u8)> {
+    let returns: Vec<&Results> = returns.iter().filter(|results| !results.unknown).collect();
     let first_read = (callers.0 | callers.1) & 1 != 0;
     if returns.is_empty() || !first_read && returns.iter().any(|results| results.core) {
         return None;

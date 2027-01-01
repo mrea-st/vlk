@@ -171,7 +171,7 @@ fn types_of(
                 }
                 let from = base(value).unwrap_or(RegisterIndex::MAX);
                 uses.of(dest.index).derived.push(from);
-                if let Expr::Apply { op, .. } = value
+                if let Expr::Apply { op, .. } = vlk_ir::ir::visit::low_word(value)
                     && let Some(precision) = op.result_precision()
                 {
                     uses.float(dest.index, precision);
@@ -230,9 +230,17 @@ fn types_of(
                     uses.of(output.index).float = Some(None);
                 }
             }
-            StmtKind::Call(_) => {
+            StmtKind::Call(call) => {
                 for output in stmt.call_outputs() {
                     uses.of(output.dest.index).seen = true;
+                }
+                let callee = (call.target.filter(|_| call.through.is_none()))
+                    .and_then(|target| ir.callee(target)?.float_bits.as_ref());
+                let floats = callee.map_or(&[][..], |floats| &floats.arguments);
+                for (argument, precision) in call.args.iter().flatten().zip(floats) {
+                    if let (Some(source), Some(precision)) = (copied(argument), precision) {
+                        uses.float(source, precision.held(ir.isa, ir.float_abi));
+                    }
                 }
             }
             _ => {}

@@ -12,7 +12,7 @@ use vlk_ir::ir::cfg::Cfg;
 use vlk_ir::ir::semantics::{self, Constant, mask, sign_extend, width};
 use vlk_ir::ir::visit::{children, children_mut};
 use vlk_ir::ir::{
-    BinOp, Cond, Expr, FunctionIr, Operation, Origin, Select, Stmt, StmtKind, VALUE_BASE,
+    BinOp, Cond, Estimated, Expr, FunctionIr, Operation, Origin, Select, Stmt, StmtKind, VALUE_BASE,
 };
 use vlk_types::types::Precision;
 
@@ -615,7 +615,11 @@ fn applied(op: Operation) -> Fact {
         ) => return Fact::range(0, 1).unwrap_or(Fact::TOP),
         Operation::ReverseBits(bits) | Operation::FloatToInt { bits, .. } => u32::from(bits),
         Operation::SignBits(bits) => 64 / u32::from(bits),
-        Operation::Crc32 { .. } => 32,
+        Operation::Crc32 { .. }
+        | Operation::ReciprocalEstimate {
+            of: Estimated::Fraction | Estimated::Single { .. },
+            ..
+        } => 32,
         _ if op.result_precision() == Some(Precision::Single) => 32,
         _ => 64,
     };

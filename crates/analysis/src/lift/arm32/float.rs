@@ -560,6 +560,174 @@ pub(super) fn status_on_entry(blocks: &mut [vlk_ir::ir::Block]) {
     }
 }
 
+/// Where a statement that writes one half of a double register takes it from.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Half {
+    /// The same half of another double register.
+    Of(RegisterIndex),
+    Core(RegisterIndex),
+}
+
+/// Moves a double at once where two instructions move its halves, as code for a unit without
+/// arithmetic on doubles does. Two singles that lie side by side move the same way, so one of
+/// the registers has to be used whole elsewhere: one that calls keep, or the one that takes
+/// two words from the general registers.
+pub(super) fn join_moves(blocks: &mut [vlk_ir::ir::Block]) {
+    let whole = used_whole(blocks);
+    for stmts in blocks.iter_mut().map(|block| &mut block.stmts) {
+        let mut moved = Vec::new();
+        for first in 0..stmts.len() {
+            let Some((to, high, from)) = half_moved(&stmts[first]) else {
+                continue;
+            };
+            let Some(second) = (first + 1..stmts.len()).find(|position| {
+                let stmt = &stmts[*position];
+                let (writes, reads) = vlk_ir::ir::visit::statement_registers(stmt);
+                let source = match from {
+                    Half::Of(register) | Half::Core(register) => register,
+                };
+                writes.contains(&to)
+                    || writes.contains(&source)
+                    || reads.contains(&to)
+                    || stmt.call().is_some()
+            }) else {
+                continue;
+            };
+            let Some((_, _, other)) = half_moved(&stmts[second])
+                .filter(|(other, upper, _)| (*other, *upper) == (to, !high))
+            else {
+                continue;
+            };
+            let value = match (from, other) {
+                (Half::Of(from), Half::Of(other))
+                    if from == other
+                        && [from, to]
+                            .iter()
+                            .any(|register| *register >= D0 + 8 && whole.contains(register)) =>
+                {
+                    Expr::reg(from, 64)
+                }
+                (Half::Core(from), Half::Core(other)) if whole.contains(&to) => {
+                    let (low, high) = if high { (other, from) } else { (from, other) };
+                    let high = Expr::bin(BinOp::Shl, Expr::reg(high, 32), Expr::number(32));
+                    Expr::bin(BinOp::Or, Expr::reg(low, 32), high)
+                }
+                _ => continue,
+            };
+            stmts[second].kind = Stmt::assign(
+                RegRef {
+                    index: to,
+                    width: 64,
+                },
+                value,
+            )
+            .kind;
+            moved.push(first);
+        }
+        for position in moved.into_iter().rev() {
+            stmts.remove(position);
+        }
+    }
+}
+
+/// The half of a double register that `stmt` sets to a word of another register: the register,
+/// whether the upper one, and from where.
+fn half_moved(stmt: &Stmt) -> Option<(RegisterIndex, bool, Half)> {
+    let vlk_ir::ir::StmtKind::Assign { dest, value } = &stmt.kind else {
+        return None;
+    };
+    let (kept, word) = super::partial_write(value, dest.index)?;
+    let (upper, word) = match (kept, word) {
+        (
+            0xffff_ffff,
+            Expr::Bin {
+                op: BinOp::Shl,
+                lhs,
+                rhs,
+                ..
+            },
+        ) if rhs.known_bits() == Some(32) => (true, lhs.as_ref()),
+        (0xffff_ffff_0000_0000, word) => (false, word),
+        _ => return None,
+    };
+    let from = match vlk_ir::ir::visit::low_word(word) {
+        Expr::Reg { index, .. } if *index < 16 => Half::Core(*index),
+        Expr::Reg { index, .. } if !upper => Half::Of(*index),
+        Expr::Bin {
+            op: BinOp::Shr,
+            lhs,
+            rhs,
+            ..
+        } if upper && rhs.known_bits() == Some(32) => match lhs.as_ref() {
+            Expr::Reg { index, width: 64 } => Half::Of(*index),
+            _ => return None,
+        },
+        _ => return None,
+    };
+    let doubles = D0..D0 + 32;
+    let between = match from {
+        Half::Of(from) => doubles.contains(&from) && from != dest.index,
+        Half::Core(_) => true,
+    };
+    (doubles.contains(&dest.index) && between).then_some((dest.index, upper, from))
+}
+
+/// The double registers that an instruction reads or writes whole.
+fn used_whole(blocks: &[vlk_ir::ir::Block]) -> rustc_hash::FxHashSet<RegisterIndex> {
+    fn read(expr: &Expr, whole: &mut rustc_hash::FxHashSet<RegisterIndex>) {
+        match expr {
+            Expr::Reg { index, width: 64 } => {
+                whole.insert(*index);
+            }
+            Expr::Bin {
+                op: BinOp::And | BinOp::Shr,
+                lhs,
+                rhs,
+                ..
+            } if matches!(lhs.as_ref(), Expr::Reg { .. }) && rhs.known_bits().is_some() => {}
+            _ => {
+                for child in vlk_ir::ir::visit::children(expr) {
+                    read(child, whole);
+                }
+            }
+        }
+    }
+    let mut whole = rustc_hash::FxHashSet::default();
+    for stmt in blocks.iter().flat_map(|block| &block.stmts) {
+        for operand in stmt.operands() {
+            read(operand, &mut whole);
+        }
+        if let vlk_ir::ir::StmtKind::Assign { dest, value } = &stmt.kind
+            && super::partial_write(value, dest.index).is_none()
+        {
+            whole.insert(dest.index);
+        }
+    }
+    // An instruction that moves a double to two general registers reads each half.
+    for block in blocks {
+        for pair in block.stmts.windows(2) {
+            let [low, high] = [&pair[0], &pair[1]].map(|stmt| match &stmt.kind {
+                vlk_ir::ir::StmtKind::Assign { dest, value } if dest.index < 16 => Some(value),
+                _ => None,
+            });
+            if let (Some(low), Some(high)) = (low, high)
+                && pair[0].at.is_some()
+                && pair[0].at == pair[1].at
+                && let Expr::Reg { index, .. } = vlk_ir::ir::visit::low_word(low)
+                && let Expr::Bin {
+                    op: BinOp::Shr,
+                    lhs,
+                    ..
+                } = vlk_ir::ir::visit::low_word(high)
+                && matches!(lhs.as_ref(), Expr::Reg { index: of, .. } if of == index)
+            {
+                whole.insert(*index);
+            }
+        }
+    }
+    whole
+}
+
 /// The bytes that `count` registers from `first` up take in memory, and the word that is
 /// `spare`.
 pub(super) fn transferred(first: Register, count: u8, spare: bool) -> i64 {

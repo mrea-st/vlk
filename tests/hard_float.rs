@@ -579,3 +579,115 @@ fn a_pointer_handed_on_before_a_wide_value_is_a_parameter() {
         assert!(!code.contains("on entry"), "{mode}: {code}");
     }
 }
+
+/// Two floats of a loop share the registers of one double, as do a float passed to a function
+/// that nothing declares and what was there before.
+#[test]
+fn floats_beside_each_other_in_registers_stay_apart() {
+    let source = "struct spot { float x, y; };\n\
+        float step(float v, int n);\n\
+        float mix(int n, float a, float b, double c);\n\
+        float walk(struct spot *s, int n) {\n\
+            float a = s->x, b = s->y, c = 0.0f, d = 1.0f;\n\
+            for (int i = 0; i < n; i++) {\n\
+                a = step(a, i); b = step(b + a, i); c += a * b; d -= b;\n\
+            }\n\
+            s->x = a; s->y = b; return c + d * a;\n\
+        }\n\
+        float mixed(float *p, double *q) { return mix(3, p[1] + 1.0f, p[2] * 2.0f, q[1] * 3.0); }\n";
+    for cpu in ["cortex-m4", "cortex-m7"] {
+        let cpu = format!("-mcpu={cpu}");
+        let flags = [
+            "--target=thumbv7em-none-eabihf",
+            &cpu,
+            "-mfloat-abi=hard",
+            "-O2",
+        ];
+        let Some(mut binary) = common::compiler::object("float-pairs", &flags, source) else {
+            continue;
+        };
+        let address = binary.find("walk").unwrap().addr;
+        let code = binary.decompile(address, None).unwrap();
+        assert!(code.contains("*a0, int32_t a1) {"), "{code}");
+        assert!(code.contains("float step(uint32_t, float);"), "{code}");
+        let body = code.split("/* end vlk prelude */").last().unwrap();
+        assert!(!body.contains("uint64_t"), "{code}");
+        let address = binary.find("mixed").unwrap().addr;
+        let code = binary.decompile(address, None).unwrap();
+        // Without hardware for doubles the product is a call.
+        if cpu.ends_with("m7") {
+            assert!(
+                code.contains("mix(uint32_t, float, float, double);"),
+                "{code}"
+            );
+        }
+        assert!(code.contains("mix(3, *(float *)"), "{code}");
+    }
+}
+
+/// C passes a `float` as a `double` to a function declared without parameters.
+#[test]
+fn a_function_whose_name_tells_a_float_is_declared_with_it() {
+    let source = "float _Z6scaledfi(float, int);\n\
+        float twice(float x) { return _Z6scaledfi(x + 1.0f, 3) * 2.0f; }\n";
+    for target in ["x86_64-linux-gnu", "aarch64-linux-gnu"] {
+        let flags = [&format!("--target={target}"), "-O2"];
+        let Some(mut binary) = common::compiler::object("named-float", &flags, source) else {
+            continue;
+        };
+        let address = binary.find("twice").unwrap().addr;
+        let code = binary.decompile(address, None).unwrap();
+        assert!(
+            code.contains("float scaled(uint64_t, float);"),
+            "{target}: {code}"
+        );
+    }
+}
+
+/// Nothing declares these, and how their arguments are made tells which are single.
+#[test]
+fn the_calls_of_an_undeclared_function_tell_a_float_from_a_double() {
+    let source = "double both(double, float, int);\n\
+        void place(void *, float, float, float);\n\
+        struct point { int id; float x, y; };\n\
+        double first(double x, float y) { return both(x * 2.0, y * y, 4); }\n\
+        void second(struct point *p) { place(p, p->x, p->y * 2.0f, 1.0f); }\n\
+        void third(struct point *p) { place(p, 0.0f, 0.0f, 1.0f); }\n";
+    for (target, options, both) in [
+        (
+            "x86_64-linux-gnu",
+            &[][..],
+            "both(uint64_t, double, float);",
+        ),
+        ("aarch64-linux-gnu", &[], "both(uint64_t, double, float);"),
+        ("x86_64-windows-gnu", &[], "both(double, float, uint64_t);"),
+        (
+            "riscv64-linux-gnu",
+            &["-march=rv64gc", "-mabi=lp64d"],
+            "both(uint64_t, double, float);",
+        ),
+        (
+            "armv7-linux-gnueabihf",
+            &[],
+            "both(uint32_t, double, float);",
+        ),
+    ] {
+        let target_option = format!("--target={target}");
+        let flags = [&[target_option.as_str(), "-O2"], options].concat();
+        let Some(mut binary) = common::compiler::object("undeclared-float", &flags, source) else {
+            continue;
+        };
+        let mut printed = |name: &str| {
+            let address = binary.find(name).unwrap().addr;
+            binary.decompile(address, None).unwrap()
+        };
+        let first = printed("first");
+        assert!(first.contains(both), "{target}: {first}");
+        assert!(!first.contains("union"), "{target}: {first}");
+        for name in ["second", "third"] {
+            let code = printed(name);
+            assert!(code.contains("float, float, float"), "{target}: {code}");
+        }
+        assert!(printed("third").contains("0.0f, 0.0f, "), "{target}");
+    }
+}

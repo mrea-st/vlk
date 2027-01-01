@@ -257,6 +257,7 @@ fn split_into_variables(
         |ir| callees(ir, program),
         |ir| crate::ssa::split_variables(ir, &general),
     );
+    passes::register_halves::split(ir);
     crate::observer::checked("analysis::structures::declare_slot_values", ir, |ir| {
         structures::declare_slot_values(ir);
     });

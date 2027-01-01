@@ -25,6 +25,7 @@ use crate::conventions::words::{
 };
 
 pub(crate) use callers::calls;
+pub(crate) use vfp::{float, set_halves, singles_set};
 
 pub(crate) const TEMPORARIES: [RegisterIndex; 4] = vlk_ir::ir::temporaries::PAIR_RESULTS;
 

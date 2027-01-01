@@ -2,7 +2,7 @@
 //! `VALUE_BASE` up, so the expression types, interpreter and simplifier work unchanged.
 //! Implicit reads and writes, such as a call's arguments and clobbers, are kept beside.
 
-mod demand;
+pub(crate) mod demand;
 mod handed;
 pub(crate) mod memory;
 pub(crate) mod multiples;

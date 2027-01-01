@@ -8,7 +8,7 @@ use vlk_arch::arch::RegisterIndex;
 
 use vlk_arch::arch::arm32::D0;
 use vlk_base::target::{FloatAbi, Isa};
-use vlk_ir::ir::{BinOp, Expr};
+use vlk_ir::ir::{BinOp, Expr, Stmt, StmtKind};
 use vlk_types::types::{CType, Precision};
 
 use crate::conventions::words::Location;
@@ -101,6 +101,35 @@ pub(super) fn written(register: RegisterIndex, value: &Expr) -> (u16, &Expr) {
     (halves << (number * 2), rest)
 }
 
+/// Which of s0 to s15 an assignment sets, alone and as halves of a double register.
+pub(crate) fn set_halves(stmts: &[Stmt], position: usize) -> (u16, u16) {
+    let StmtKind::Assign { dest, value } = &stmts[position].kind else {
+        return (0, 0);
+    };
+    let (halves, _) = written(dest.index, value);
+    if halves & (halves >> 1) & 0x5555 == 0 {
+        (halves, 0)
+    } else {
+        (0, halves)
+    }
+}
+
+/// Which of s0 to s15 `calls` set as floats, each given as by [`set_halves`]. A double is
+/// set whole, but for what sets its halves one after the other, so that a call that sets the
+/// lower one alone tells a float.
+pub(crate) fn singles_set(calls: &[(u16, u16)]) -> u16 {
+    let mut singles = 0;
+    for lower in (0..16).step_by(2) {
+        let of = |mask: u16| mask >> lower & 3;
+        let any = calls.iter().fold(0, |any, (alone, _)| any | of(*alone));
+        let whole = calls.iter().any(|(_, whole)| of(*whole) != 0);
+        if any != 0 && (!whole || calls.iter().any(|(alone, _)| of(*alone) == 1)) {
+            singles |= if any & 2 != 0 { 3 } else { 1 } << lower;
+        }
+    }
+    singles
+}
+
 /// The loads of `value`, a value given to a float register, and the
 /// precision each loads.
 pub(super) fn loads(value: &Expr) -> Vec<(&Expr, Precision)> {
@@ -116,7 +145,7 @@ pub(super) fn loads(value: &Expr) -> Vec<(&Expr, Precision)> {
     found
 }
 
-pub(super) fn float(precision: Precision) -> CType {
+pub(crate) fn float(precision: Precision) -> CType {
     CType::Named(precision.name().to_owned())
 }
 

@@ -10,6 +10,7 @@ mod named;
 mod pairs;
 mod pointers;
 mod result_address;
+mod singles;
 mod states;
 mod unread;
 
@@ -1249,6 +1250,14 @@ pub(super) fn floats(
         .map_or_else(Vec::new, |named| named.precisions())
         .into_iter();
     let doubles = program.image().float_abi.in_registers(8);
+    let singles = found(program).singles.get(&addr).copied().unwrap_or(0);
+    let single = |piece: &AbiPiece| {
+        let registers = convention.float_arguments();
+        let number = registers
+            .iter()
+            .position(|register| piece.location == AbiLocation::Register(*register));
+        number.is_some_and(|number| singles >> number & 1 != 0)
+    };
     let count = count_floats(&arguments);
     // Any after those that fill the registers of a kind are on the stack.
     let filled = fills_places(&arguments, 0, convention)
@@ -1259,14 +1268,21 @@ pub(super) fn floats(
         .pieces()
         .map(|piece| {
             (piece.class == Some(RegisterClass::Simd)).then(|| {
-                precisions.next().unwrap_or(if doubles && piece.bytes == 8 {
-                    Precision::Double
-                } else {
-                    Precision::Single
-                })
+                precisions
+                    .next()
+                    .unwrap_or(if doubles && piece.bytes == 8 && !single(piece) {
+                        Precision::Double
+                    } else {
+                        Precision::Single
+                    })
             })
         })
         .collect::<Vec<_>>();
+    if program.image().isa == Isa::Arm32 && doubles {
+        params = (in_doubles(program, addr, &arguments).into_iter())
+            .flatten()
+            .collect();
+    }
     let mut counts: Vec<usize> = Vec::new();
     // Whether each call has its own doubles recorded.
     let recorded = doubles && !convention.float_arguments().is_empty();
@@ -1308,6 +1324,13 @@ pub(super) fn floats(
             {
                 params.resize(params.len().max(count), None);
             }
+            // No declaration serves calls that pass a different number, and without one C does
+            // not pass a `float`.
+            if doubles && counts.len() > 1 {
+                for param in params.iter_mut().flatten() {
+                    *param = Precision::Double;
+                }
+            }
             vlk_ir::ir::FloatBits {
                 arguments: params,
                 result: None,
@@ -1315,20 +1338,41 @@ pub(super) fn floats(
         })
 }
 
-/// The types of the parameters of the import at `addr`, which takes `floats`, where a call
-/// without them would pass a float elsewhere: C makes a `double` of it, for which some
-/// ABIs have no floating-point register. None where some call passes others, or hands on more.
+/// The types of the parameters of the import at `addr`, which takes `floats`, where a call in
+/// `ir` without them would pass a float elsewhere or otherwise: C makes a `double` of it, for
+/// which some ABIs have no floating-point register. None where some call passes others, or hands
+/// on more.
 pub(super) fn parameter_types(
     program: &Program,
     addr: u64,
+    ir: &FunctionIr,
     floats: &vlk_ir::ir::FloatBits,
 ) -> Option<Vec<CType>> {
     let image = program.image();
     // Under o32 a double takes the place of the next argument as well.
     let o32 = crate::lift::language_convention(image, addr) == Convention::O32;
     let single = floats.arguments.contains(&Some(Precision::Single));
-    if image.float_abi.in_registers(8) && !(o32 && single) {
+    let word = CType::int(vlk_arch::arch::pointer_bytes(image.isa), false);
+    let ty = |float: &Option<Precision>| {
+        float.map_or_else(
+            || word.clone(),
+            |precision| CType::Named(precision.name().to_owned()),
+        )
+    };
+    if image.float_abi.in_registers(8) && !single {
         return None;
+    }
+    // Other functions may declare it otherwise.
+    if image.float_abi.in_registers(8) && !o32 {
+        let hidden = usize::from(super::summary::summary(program, addr).indirect_result);
+        let stmts = (ir.code.blocks.iter()).flat_map(|block| &block.stmts);
+        let mut passed = stmts
+            .filter(|stmt| crate::lift::called(image, stmt) == Some(addr))
+            .map(|stmt| stmt.call()?.args.as_ref()?.len().checked_sub(hidden));
+        let count = passed.next()??;
+        let mut types: Vec<CType> = floats.arguments.iter().map(ty).collect();
+        types.resize(count.max(types.len()), word.clone());
+        return passed.all(|other| other == Some(count)).then_some(types);
     }
     let registers = (floats.arguments.len()).min(
         super::summary::summary(program, addr)
@@ -1348,13 +1392,6 @@ pub(super) fn parameter_types(
                         && passed_of(program, stmt.at).is_none()
             })
         })
-    };
-    let word = CType::int(vlk_arch::arch::pointer_bytes(image.isa), false);
-    let ty = |float: &Option<Precision>| {
-        float.map_or_else(
-            || word.clone(),
-            |precision| CType::Named(precision.name().to_owned()),
-        )
     };
     crate::lift::transfers::callers(program, addr)
         .iter()
@@ -1589,6 +1626,9 @@ pub struct CallsShown {
     used_floats: Option<Arc<UsedFloats>>,
     read: Arc<EntryReads>,
     sites: Vec<Site>,
+    /// The registers each call of an import finds set to a `float` and to a `double`, one bit
+    /// each, on ARM s0 to s15.
+    singles: Vec<(u64, (u16, u16))>,
 }
 
 fn import_callers(program: &Program) -> &ImportCallers {
@@ -1678,7 +1718,33 @@ fn calls_shown(program: &Program, caller: u64) -> Option<CallsShown> {
         }
         given.holding(site, true)
     });
-    let sites = sites.collect();
+    let sites: Vec<Site> = sites.collect();
+    let mut singles = Vec::new();
+    let registers = float_registers(image, convention);
+    // PowerPC holds every float as a double, and the places of the next arguments tell them
+    // under o32.
+    let told = !image.isa.powerpc() && convention != Convention::O32;
+    let passes_to_import = || {
+        sites
+            .iter()
+            .any(|site: &Site| imports.contains(&site.target))
+    };
+    if told && !registers.is_empty() && image.float_abi.in_registers(8) && passes_to_import() {
+        let set = singles::set_for_calls(&blocks, |stmts, position| {
+            if image.isa == Isa::Arm32 {
+                super::word_calls::set_halves(stmts, position)
+            } else {
+                singles::set_whole(registers, stmts, position)
+            }
+        });
+        singles.extend(set.into_iter().filter_map(|((block, position), set)| {
+            let stmt = &blocks[block].stmts[position];
+            let target = crate::lift::called(image, stmt)
+                .or_else(|| through.get(&(block, position)).copied())?;
+            imports.contains(&target).then_some((target, set))
+        }));
+        singles.sort_unstable();
+    }
     drop_lift(program, caller);
     Some(CallsShown {
         results,
@@ -1686,6 +1752,7 @@ fn calls_shown(program: &Program, caller: u64) -> Option<CallsShown> {
         used_floats: used,
         read,
         sites,
+        singles,
     })
 }
 
@@ -1700,6 +1767,7 @@ fn all(program: &Program, mut known: FxHashMap<u64, Option<CallsShown>>) -> Impo
     let mut results: FxHashMap<u64, BTreeSet<u8>> = FxHashMap::default();
     let mut returned = Vec::new();
     let mut read: FxHashMap<u64, Arc<EntryReads>> = FxHashMap::default();
+    let mut singles: BTreeMap<u64, Vec<(u16, u16)>> = BTreeMap::new();
     for &caller in callers {
         let shown = known.remove(&caller);
         let Some(shown) = shown.unwrap_or_else(|| calls_shown(program, caller)) else {
@@ -1717,6 +1785,9 @@ fn all(program: &Program, mut known: FxHashMap<u64, Option<CallsShown>>) -> Impo
             program.facts().used_floats.insert(caller, used);
         }
         read.insert(caller, shown.read);
+        for (target, set) in shown.singles {
+            singles.entry(target).or_default().push(set);
+        }
         for site in shown.sites {
             sites.entry(site.target).or_default().push((caller, site));
         }
@@ -1774,7 +1845,21 @@ fn all(program: &Program, mut known: FxHashMap<u64, Option<CallsShown>>) -> Impo
             convention.platform(),
             Convention::Aapcs32 | Convention::Ilp32
         );
-    let mut found = ImportArguments::default();
+    let mut found = ImportArguments {
+        singles: (singles.into_iter())
+            .map(|(target, calls)| {
+                let singles = if image.isa == Isa::Arm32 {
+                    super::word_calls::singles_set(&calls)
+                } else {
+                    let all =
+                        (calls.iter()).fold((0, 0), |all, set| (all.0 | set.0, all.1 | set.1));
+                    all.0 & !all.1
+                };
+                (target, singles)
+            })
+            .collect(),
+        ..ImportArguments::default()
+    };
     for (target, sites) in sites {
         if !imports.contains(&target) {
             continue;
@@ -2644,6 +2729,33 @@ pub(super) fn pass_shown(program: &Program, blocks: &mut [Block]) {
     }
 }
 
+/// Has the calls in `blocks` of imports nothing declares pass the low half alone of a register
+/// that holds a `float`: the instructions of x86 leave what was above it.
+pub(super) fn pass_low_halves(program: &Program, blocks: &mut [Block]) {
+    let image = program.image();
+    if image.isa != Isa::X86_64 {
+        return;
+    }
+    for stmt in blocks.iter_mut().flat_map(|block| &mut block.stmts) {
+        let target = crate::lift::called(image, stmt).filter(|target| undeclared(image, *target));
+        let Some(singles) = target.and_then(|target| found(program).singles.get(&target)) else {
+            continue;
+        };
+        let Some(call) = stmt.call_mut() else {
+            continue;
+        };
+        let floats = call.convention.float_arguments();
+        for arg in call.args.iter_mut().flatten() {
+            if let Expr::Reg { index, .. } = arg
+                && let Some(at) = floats.iter().position(|float| float == index)
+                && singles >> at & 1 != 0
+            {
+                *arg = arg.clone().low(32);
+            }
+        }
+    }
+}
+
 /// The positions of the doubles that the `calls` in `blocks` and those of imports nothing
 /// declares list, by the address of each.
 pub(super) fn listed_doubles(
@@ -3404,20 +3516,41 @@ pub(crate) fn declared_by_call(
 ) -> Option<(Vec<CType>, Option<CType>)> {
     let target = crate::lift::called(program.image(), stmt)?;
     let (_, ret) = declared_by_calls(program, target)?;
-    Some((words_and_doubles(passed_of(program, stmt.at)?), ret))
+    Some((
+        declared_types(program, target, passed_of(program, stmt.at)?),
+        ret,
+    ))
 }
 
-/// The types of `arguments` on ARM: a word in each core register, a double in each
-/// floating-point one.
-fn words_and_doubles(arguments: &Arguments) -> Vec<CType> {
-    let ty = |piece| {
-        if is_float(piece) {
-            CType::Named("double".to_owned())
-        } else {
-            CType::U32
+/// The types of `arguments` on ARM, which calls of the import at `addr` pass: a word in each
+/// core register, and in each double register what [`in_doubles`] tells.
+fn declared_types(program: &Program, addr: u64, arguments: &Arguments) -> Vec<CType> {
+    (in_doubles(program, addr, arguments).into_iter().flatten())
+        .map(|float| float.map_or(CType::U32, super::word_calls::float))
+        .collect()
+}
+
+/// For each of `arguments` the floats it holds: one or two where it is a double register whose
+/// singles the calls of the import at `addr` set as floats, and else a double. Floats take the
+/// singles in order, so that two are before another one.
+fn in_doubles(program: &Program, addr: u64, arguments: &Arguments) -> Vec<Vec<Option<Precision>>> {
+    let singles = found(program).singles.get(&addr).copied().unwrap_or(0);
+    let count = count_floats(arguments).min(8);
+    let of = |number: usize| singles >> (2 * number) & 3;
+    let last = (0..count).rev().find(|number| of(*number) != 0);
+    let mut number = 0;
+    let held = |piece| {
+        if !is_float(piece) {
+            return vec![None];
+        }
+        number += 1;
+        match if number > count { 0 } else { of(number - 1) } {
+            0 => vec![Some(Precision::Double)],
+            1 if last == Some(number - 1) => vec![Some(Precision::Single)],
+            _ => vec![Some(Precision::Single); 2],
         }
     };
-    arguments.pieces().map(ty).collect()
+    arguments.pieces().map(held).collect()
 }
 
 /// What the calls of the import at `addr` show of its parameters and its result, where
@@ -3440,7 +3573,8 @@ pub(crate) fn declared_by_calls(
     };
     let taken = shown.arguments.as_deref();
     let floats = taken.map_or(0, count_floats);
-    (floats != 0 || ret.is_some()).then(|| (taken.map_or_else(Vec::new, words_and_doubles), ret))
+    let types = |taken| declared_types(program, addr, taken);
+    (floats != 0 || ret.is_some()).then(|| (taken.map_or_else(Vec::new, types), ret))
 }
 
 /// The register a call returns a float in.

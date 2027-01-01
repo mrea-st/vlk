@@ -529,13 +529,16 @@ fn float_reads(
                     found = (found.0 | singles, found.1 | doubles);
                 }
             }
-            // An instruction that moves a double to two core registers reads each half.
-            if let Some(next) = stmts.get(position + 1)
-                && stmt.at.is_some()
-                && next.at == stmt.at
-                && let StmtKind::Assign { value, .. } = &next.kind
-            {
-                found.0 &= !super::vfp::reads(value).1;
+            // Both halves moved to core registers, by one instruction or two, are a double.
+            let before = position.checked_sub(1).map(|before| &stmts[before]);
+            for other in stmts.get(position + 1).into_iter().chain(before) {
+                let other = core_moved(other);
+                let halves = core_moved(stmt) | other;
+                let both = halves & (halves >> 1) & 0x5555;
+                if other != 0 && both != 0 {
+                    let both = both | both << 1;
+                    found = (found.0 & !both, found.1 | both);
+                }
             }
             reads.singles |= found.0 as u8 & left;
             reads.doubles |= found.1 as u8 & left;
@@ -573,6 +576,29 @@ fn float_reads(
                 pending.push((next, 0, fresh));
             }
         }
+    }
+}
+
+/// The halves of double registers that `stmt` moves to a core register, one bit each.
+fn core_moved(stmt: &Stmt) -> u16 {
+    match &stmt.kind {
+        StmtKind::Assign { dest, value } if dest.index < 16 => match value {
+            Expr::Bin {
+                op: BinOp::Shr,
+                lhs,
+                rhs,
+                ..
+            } if rhs.known_bits() == Some(32) => super::vfp::reads(lhs).1 & 0xaaaa,
+            _ if matches!(
+                vlk_ir::ir::visit::low_word(value),
+                Expr::Reg { .. } | Expr::Bin { op: BinOp::Shr, .. }
+            ) =>
+            {
+                super::vfp::reads(value).0
+            }
+            _ => 0,
+        },
+        _ => 0,
     }
 }
 

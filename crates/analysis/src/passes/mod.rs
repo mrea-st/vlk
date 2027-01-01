@@ -20,6 +20,7 @@ pub mod parameters;
 pub mod printed_variables;
 pub mod printing;
 pub mod read_once;
+pub mod register_halves;
 pub mod register_saves;
 mod remembered;
 pub mod signature;

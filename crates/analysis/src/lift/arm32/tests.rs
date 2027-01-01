@@ -1781,3 +1781,27 @@ fn a_vector_load_reads_each_place_once() {
         }
     }
 }
+
+/// Two singles side by side move as the halves of a double do: what else the registers are
+/// used for tells them apart.
+#[test]
+fn a_double_moved_by_its_halves_is_moved_at_once() {
+    // vmov.f32 s16, s0; vmov.f32 s17, s1; then one of the last; bx lr
+    let moves = |last| lifted(words(&[0xeeb0_8a40, 0xeef0_8a60, last, 0xe12f_ff1e]), false);
+    // vmov r0, r1, d8
+    let double = moves(0xec51_0b18);
+    assert!(double.render().contains("d8 = d0\n"), "{}", double.render());
+    // vadd.f32 s0, s16, s17
+    let singles = moves(0xee38_0a28);
+    assert!(
+        !singles.render().contains("d8 = d0\n"),
+        "{}",
+        singles.render()
+    );
+    // vmov s0, r4; vmov s1, r3; then vmov r0, r1, d0 or vadd.f32 s0, s0, s1
+    let words_moved = |last| lifted(words(&[0xee00_4a10, 0xee00_3a90, last, 0xe12f_ff1e]), false);
+    let joined = |ir: &FunctionIr| ir.render().contains("d0 = (r4 | (r3 << #0x20))\n");
+    let (double, singles) = (words_moved(0xec51_0b10), words_moved(0xee30_0a20));
+    assert!(joined(&double), "{}", double.render());
+    assert!(!joined(&singles), "{}", singles.render());
+}

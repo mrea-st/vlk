@@ -2767,7 +2767,8 @@ fn floating_entry_is_captured_once_before_a_full_width_overwrite() {
     ));
     let code = rendered(&ir);
     assert!(code.contains("(const float input)"), "{code}");
-    assert_eq!(code.matches(".value = input").count(), 1, "{code}");
+    assert!(code.contains("float v1 = input;"), "{code}");
+    assert_eq!(code.matches("input").count(), 2, "{code}");
     assert!(code.contains("int64_t v2 = 0x123456783fc00000;"), "{code}");
 }
 

@@ -291,6 +291,7 @@ impl Machine for Lifter<'_> {
         for block in &mut *blocks {
             refuse_writing_jump(block);
         }
+        float::join_moves(blocks);
         float::status_on_entry(blocks);
         system::flags_on_entry(blocks);
         system::refuse_replaced(blocks);

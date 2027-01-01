@@ -360,12 +360,12 @@ fn printed_masked_float_expressions_keep_their_assignment_conversion() {
         vec![vec![REGION, 0xbf80_0000], vec![REGION, 0x4000_0000]],
     );
     assert!(
-        common::unnumbered(&candidate.code).contains("uint32_t v ="),
+        common::unnumbered(&candidate.code).contains("float v ="),
         "{}",
         candidate.code
     );
     assert!(
-        common::unnumbered(&candidate.code).contains("return v;"),
+        common::unnumbered(&candidate.code).contains(".value = v }).bits;"),
         "{}",
         candidate.code
     );

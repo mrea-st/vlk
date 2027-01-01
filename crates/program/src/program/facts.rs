@@ -451,6 +451,9 @@ pub struct ImportArguments {
     /// named: a call passes a double in such a pair, where a parameter would take a
     /// floating-point register, or passes on the stack what a parameter would have in one.
     pub variadic: BTreeMap<u64, usize>,
+    /// The floating-point argument registers in which the calls of an import pass a `float`, one
+    /// bit each, on ARM s0 to s15.
+    pub singles: BTreeMap<u64, u16>,
 }
 
 /// The integer argument registers of a call that take values of two words, one bit for each from

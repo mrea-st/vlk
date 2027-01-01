@@ -55,6 +55,17 @@ fn a_float_read_after_it_was_written_needs_a_caller_reading_it() {
         float_result(&[after(&[1], 0), Results::returned(None, 0)], (1, 0)),
         None
     );
+    // One after a call that nothing tells the result of may have left one.
+    let unknown = Results::left_unknown();
+    assert_eq!(
+        float_result(&[after(&[1], 0), unknown], (0, 0)),
+        Some((Precision::Single, 1))
+    );
+    assert_eq!(unknown.meet(after(&[1], 0)), after(&[1], 0));
+    let mut integer = unknown;
+    integer.write_core();
+    assert_eq!(float_result(&[after(&[1], 0), integer], (1, 0)), None);
+    assert_eq!(float_result(&[unknown], (1, 0)), None);
     // A caller reading a half of d0 alone reads a float.
     assert_eq!(
         float_result(&[after(&[3], 3)], (1, 0)),
@@ -807,14 +818,15 @@ fn constants_no_path_reaches_leave_the_declaration_known() {
 
 #[test]
 fn a_double_a_caller_moves_to_two_core_registers_is_no_pair_of_floats() {
-    let returned = |after_call: u32| {
+    let returned = |after_call: [u32; 2]| {
         let words = [
             // f: vadd.f64 d0, d0, d0; bx lr; g: push {r4, lr}; bl f; after_call; pop {r4, pc}
             0xee30_0b00,
             0xe12f_ff1e,
             0xe92d_4010,
             0xebff_fffb,
-            after_call,
+            after_call[0],
+            after_call[1],
             0xe8bd_8010,
         ];
         let names = [(0, "f"), (8, "g")];
@@ -822,9 +834,12 @@ fn a_double_a_caller_moves_to_two_core_registers_is_no_pair_of_floats() {
         declaration(&program, 0, 2).and_then(|declaration| declaration.ret)
     };
     let double = Some(super::super::vfp::float(Precision::Double));
-    // vmov r0, r1, d0, and vmov r0, s0
-    assert_eq!(returned(0xec51_0b10), double);
-    assert_ne!(returned(0xee10_0a10), double);
+    // vmov r0, r1, d0; vmov r1, s1 and vmov r0, s0; and vmov r0, s0 alone, each before nop
+    // where it is one instruction
+    let nop = 0xe320_f000;
+    assert_eq!(returned([0xec51_0b10, nop]), double);
+    assert_eq!(returned([0xee10_1a90, 0xee10_0a10]), double);
+    assert_ne!(returned([0xee10_0a10, nop]), double);
 }
 
 /// `uint64_t f(uint64_t a) { return g(g(a)); }`, where nothing declares the import `g` and
