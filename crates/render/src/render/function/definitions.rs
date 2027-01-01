@@ -118,14 +118,15 @@ pub fn element_size(
 
 /// The accesses a structure's cell at `start` shares: each field's offset
 /// into the cell, width and sign.
-pub(super) fn union_views(start: u64, fields: &[(u64, CType)]) -> Vec<(i64, u8, bool)> {
+pub(super) fn union_views(start: u64, fields: &[(u64, CType)]) -> Vec<(i64, CType)> {
     fields
         .iter()
         .filter_map(|(offset, ty)| {
-            let (bits, signed) = ty.integer()?;
-            let width = u8::try_from(bits / 8).ok()?;
-            let offset = i64::try_from(offset.checked_sub(start)?).ok()?;
-            Some((offset, width, signed))
+            let ty = match ty.integer() {
+                Some((bits, signed)) => CType::int(u8::try_from(bits / 8).ok()?, signed),
+                None => ty.precision().map(|_| ty.clone())?,
+            };
+            Some((i64::try_from(offset.checked_sub(start)?).ok()?, ty))
         })
         .collect()
 }

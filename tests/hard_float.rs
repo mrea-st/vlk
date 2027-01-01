@@ -621,7 +621,7 @@ fn floats_beside_each_other_in_registers_stay_apart() {
                 "{code}"
             );
         }
-        assert!(code.contains("mix(3, *(float *)"), "{code}");
+        assert!(code.contains("mix(3, a0->f_4 + 1.0f, "), "{code}");
     }
 }
 

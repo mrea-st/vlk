@@ -7,13 +7,15 @@ use vlk_arch::arch::RegisterIndex;
 use vlk_types::types::unions::{Cells, cell};
 use vlk_types::types::{CType, Structure};
 
+use super::Shown;
+
 /// An access through the structure's pointer at `constant` plus an index scaled by
 /// `stride`, or by an unknown multiple when `stride` is 0.
 pub(in crate::analysis) struct Indexed {
     pub(in crate::analysis) constant: u64,
     pub(in crate::analysis) width: u8,
     pub(in crate::analysis) stride: u64,
-    pub(in crate::analysis) signed: bool,
+    pub(in crate::analysis) shown: Shown,
 }
 
 /// An array inside a structure: where it starts, the size of its elements, the fields
@@ -97,8 +99,8 @@ impl Layout {
         let mut inner = Vec::new();
         for array in &self.arrays {
             let element = match array.fields.as_slice() {
-                [(0, CType::Int { bytes, signed })] if u64::from(*bytes) == array.stride => {
-                    CType::int(*bytes, *signed)
+                [(0, number)] if number_bytes(number).map(u64::from) == Some(array.stride) => {
+                    number.clone()
                 }
                 _ => {
                     let element = element_name(name, array.offset);
@@ -136,8 +138,8 @@ impl Layout {
                 continue;
             };
             let (stride, fields) = match element.as_ref() {
-                CType::Int { bytes, .. } => {
-                    (u64::from(*bytes), vec![(0, element.as_ref().clone())])
+                number if let Some(bytes) = number_bytes(number) => {
+                    (u64::from(bytes), vec![(0, number.clone())])
                 }
                 CType::Named(name) => {
                     let name = name.strip_prefix("struct ")?;
@@ -206,7 +208,7 @@ pub fn element_name(name: &str, offset: u64) -> String {
 /// is left out.
 pub(in crate::analysis) fn place(
     indexed: &[Indexed],
-    fields: &mut BTreeMap<(u64, u8), bool>,
+    fields: &mut BTreeMap<(u64, u8), Shown>,
 ) -> Vec<ArrayMember> {
     // A byte read at an index scaled elsewhere is an element of a byte array.
     let mut strides: BTreeMap<u64, Vec<&Indexed>> = BTreeMap::new();
@@ -231,18 +233,19 @@ pub(in crate::analysis) fn place(
         .collect();
     groups.sort_by_key(|(start, stride, _)| (*start, *stride));
     for (start, stride, accesses) in groups {
-        let mut element: BTreeMap<(u64, u8), bool> = BTreeMap::new();
+        let mut element: BTreeMap<(u64, u8), Shown> = BTreeMap::new();
         for access in &accesses {
             let phase = (access.constant - start) % stride;
-            *element.entry((phase, access.width)).or_default() |= access.signed;
+            let known = element.entry((phase, access.width)).or_default();
+            *known = access.shown.max(*known);
         }
         let first: Vec<(u64, u8)> = fields
             .range((start, 0)..(start.saturating_add(stride), 0))
             .map(|(key, _)| *key)
             .collect();
         for (offset, width) in &first {
-            let signed = fields[&(*offset, *width)];
-            *element.entry((offset - start, *width)).or_default() |= signed;
+            let known = element.entry((offset - start, *width)).or_default();
+            *known = fields[&(*offset, *width)].max(*known);
         }
         let reach = accesses
             .iter()
@@ -278,9 +281,9 @@ pub(in crate::analysis) fn place(
 }
 
 /// Adds a field to the evidence of the others: a field read at the same width is
-/// signed when one of them extends its sign, and one read as a pointer elsewhere is
-/// that pointer when it is as wide as `pointer`, the target's pointer, while a
-/// different width there conflicts.
+/// signed when one of them extends its sign and a float when one computes with it, and
+/// one read as a pointer elsewhere is that pointer when it is as wide as `pointer`, the
+/// target's pointer, while a different width there conflicts.
 fn view(fields: &mut Vec<(u64, CType)>, offset: u64, ty: &CType, pointer: u8) -> bool {
     match fields.binary_search_by_key(&offset, |(known, _)| *known) {
         Ok(at) => view_as(&mut fields[at].1, ty, pointer),
@@ -308,6 +311,12 @@ fn view_as(known: &mut CType, ty: &CType, pointer: u8) -> bool {
             *known = ty.clone();
             true
         }
+        (known, ty) if number_bytes(known).is_some() && number_bytes(known) == number_bytes(ty) => {
+            if ty.precision().is_some() {
+                *known = ty.clone();
+            }
+            true
+        }
         (known, ty) => known == ty,
     }
 }
@@ -323,6 +332,9 @@ fn viewed(known: &CType, ty: &CType, pointer: u8) -> bool {
             CType::Int { bytes, signed },
         ) if known == bytes => *known_signed || !signed,
         (CType::Pointer(_), word) if word_wide(word, pointer) => true,
+        (known, CType::Int { bytes, .. }) if known.precision().is_some() => {
+            number_bytes(known) == Some(*bytes)
+        }
         (known, ty) => known == ty,
     }
 }
@@ -338,14 +350,24 @@ fn is_around((start, ty): &(u64, CType), offset: u64) -> bool {
 }
 
 fn word_wide(ty: &CType, pointer: u8) -> bool {
-    matches!(ty, CType::Int { bytes, .. } if *bytes == pointer)
+    number_bytes(ty) == Some(pointer)
+}
+
+/// The size of an integer or a float.
+fn number_bytes(ty: &CType) -> Option<u8> {
+    match ty {
+        CType::Int { bytes, .. } => Some(*bytes),
+        _ => ty.precision().map(|precision| precision.bits() / 8),
+    }
 }
 
 fn width(ty: &CType, pointer: u8) -> Option<u64> {
     match ty {
         CType::Pointer(_) => Some(u64::from(pointer)),
         CType::Int { bytes, .. } => Some(u64::from(*bytes)),
-        other => other.integer().map(|(bits, _)| u64::from(bits / 8)),
+        other => number_bytes(other)
+            .map(u64::from)
+            .or_else(|| other.integer().map(|(bits, _)| u64::from(bits / 8))),
     }
 }
 

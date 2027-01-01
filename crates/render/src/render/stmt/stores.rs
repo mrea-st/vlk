@@ -4,6 +4,7 @@ use crate::render::lines::Code;
 use crate::render::naming::pointer_target;
 use crate::render::{Ctx, expr, type_of};
 use vlk_ir::ir::Expr;
+use vlk_ir::ir::visit::low_word;
 use vlk_types::types::CType;
 
 /// The address, the value and the bytes of a store.
@@ -34,7 +35,11 @@ pub(super) fn assignment(
     ctx: &Ctx<'_>,
 ) -> Option<Assignment> {
     let bits = u32::from(width) * 8;
-    let precision = value_precision(value, ctx);
+    let value = if width == 4 { low_word(value) } else { value };
+    let precision = value_precision(value, ctx).or_else(|| match value {
+        Expr::Reg { index, .. } => Some(ctx.known(*index).constant.as_ref()?.1),
+        _ => None,
+    });
     let integer = CType::int(width, false);
     let wanted = match precision {
         Some(precision) if precision.bits() / 8 == width => CType::Named(precision.name().into()),
@@ -45,8 +50,19 @@ pub(super) fn assignment(
         place = place.seen_as(&wanted, addr, ctx);
     }
     if let Some(held) = place.ty.precision() {
-        // A variable takes the float an integer holds the bits of.
-        if precision == Some(held) || precision.is_none() && place.variable {
+        // A variable takes the float an integer holds the bits of, and a constant is one.
+        // What is copied from a float in memory is one too.
+        let taken = match value {
+            Expr::Const(..) => true,
+            Expr::Load {
+                addr, width: read, ..
+            } if *read == width => {
+                let from = expr::lvalue(addr, &CType::Named(held.name().into()), ctx);
+                place.variable || from.is_some_and(|from| from.ty.precision() == Some(held))
+            }
+            _ => place.variable,
+        };
+        if precision == Some(held) || precision.is_none() && taken {
             let value = expr::float_assignment(value, held, ctx);
             return Some(Assignment::plain(place.text, value));
         }

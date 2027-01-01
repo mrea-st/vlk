@@ -167,11 +167,9 @@ pub(super) fn structure_members(ir: &FunctionIr) -> StructureMembers {
         .map(|member| ((member.structure.clone(), member.offset), member))
         .collect();
     let mut array_members: FxHashMap<String, Vec<(i64, String, CType)>> = FxHashMap::default();
+    let pointer = vlk_arch::arch::pointer_bytes(ir.isa);
     for structure in &ir.types.structures {
-        for (start, size, fields) in vlk_types::types::unions::cells(
-            &structure.fields,
-            vlk_arch::arch::pointer_bytes(ir.isa),
-        ) {
+        for (start, size, fields) in vlk_types::types::unions::cells(&structure.fields, pointer) {
             let name = structure.member(start).into_owned();
             let Ok(start) = i64::try_from(start) else {
                 continue;
@@ -200,20 +198,13 @@ pub(super) fn structure_members(ir: &FunctionIr) -> StructureMembers {
                 continue;
             };
             let views = union_views(start_u64, &fields);
-            for (offset, width, signed) in &views {
-                let indexed = views
-                    .iter()
-                    .any(|(other, size, _)| size == width && *other != 0);
-                let member = vlk_types::types::unions::member(
-                    *width,
-                    *signed,
-                    *offset,
-                    if indexed {
-                        MemberIndex::Array
-                    } else {
-                        MemberIndex::Scalar
-                    },
-                );
+            for (offset, ty) in &views {
+                let index = if vlk_types::types::unions::is_indexed(&views, ty) {
+                    MemberIndex::Array
+                } else {
+                    MemberIndex::Scalar
+                };
+                let member = vlk_types::types::unions::member(ty, *offset, index);
                 let at = start.saturating_add(*offset);
                 member_views
                     .entry((structure.name.clone(), at))
@@ -222,13 +213,12 @@ pub(super) fn structure_members(ir: &FunctionIr) -> StructureMembers {
                         structure: structure.name.clone(),
                         offset: at,
                         name: format!("{name}.{member}"),
-                        ty: CType::int(*width, *signed),
-                        width: u64::from(*width),
+                        ty: ty.clone(),
+                        width: ty.size(pointer).map_or(0, u64::from),
                     });
             }
         }
     }
-    let pointer = vlk_arch::arch::pointer_bytes(ir.isa);
     for member in members.values_mut() {
         if !super::layouts::called_by_name(ir.types.members.iter(), &member.structure) {
             member.ty = super::layouts::held(&member.ty, pointer);

@@ -8,12 +8,14 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use vlk_arch::arch::{pointer_bits, pointer_bytes};
 use vlk_ir::ir::visit::address_terms;
 use vlk_ir::ir::{BinOp, Cond, Expr, FunctionIr, MachineAccess, Stmt, StmtKind, visit};
-use vlk_types::types::CType;
+use vlk_types::types::{CType, Precision};
 
 use super::bits::{Use, Uses, for_each_operand};
 use super::members::{self, Layout};
-use super::{field_type, index_constants, pointers, settle};
+use super::{Shown, field_type, index_constants, pointers, settle};
 use crate::types::declared_pointers::{FrameSlots, holds_pointer};
+use crate::types::variables::{MixedAccess, variable_types};
+use crate::types::widths::registers_read_narrow;
 
 /// Where a statement is: its block and its place there.
 type Position = (usize, usize);
@@ -22,7 +24,8 @@ struct MemoryAccess {
     addr: Expr,
     at: Position,
     width: u8,
-    signed: Option<bool>,
+    /// None where it tells nothing.
+    shown: Option<Shown>,
     /// Whether it loads a byte of which the code only tests bits.
     tested: bool,
 }
@@ -768,7 +771,8 @@ impl Accesses {
             .map_or(&[], Vec::as_slice)
     }
 
-    /// The width of the first access a number past `register`, which holds a pointer then.
+    /// The number that the first access a number past `register` reaches, which holds a
+    /// pointer then.
     /// None where a copy of it is used as a number, or an access adds it to a place in the
     /// image, which it is an index into: `mapped` tells whether something lies at an
     /// address.
@@ -777,7 +781,7 @@ impl Accesses {
         ir: &FunctionIr,
         register: RegisterIndex,
         mapped: &dyn Fn(u64) -> bool,
-    ) -> Option<u8> {
+    ) -> Option<CType> {
         let copies = self.copies.among(register);
         if !copies.iter().all(|copy| super::only_offset(ir, *copy)) {
             return None;
@@ -796,7 +800,9 @@ impl Accesses {
         }
         through.into_iter().find_map(|access| {
             let place = holders.place(&access.addr, &self.constants, |_| None)?;
-            (place.fixed() && matches!(access.width, 1 | 2 | 4 | 8)).then_some(access.width)
+            let float = access.shown.filter(|shown| *shown == Shown::Float);
+            (place.fixed() && matches!(access.width, 1 | 2 | 4 | 8))
+                .then(|| field_type(access.width, float.unwrap_or_default()))
         })
     }
 
@@ -926,7 +932,7 @@ impl Accesses {
                     })
                     .filter(Place::steps_by_elements)?;
                 scale = place.scale(scale);
-                Some((place.split(), access.width, access.signed))
+                Some((place.split(), access.width, access.shown))
             })
             .collect::<Option<Vec<_>>>()?;
         let definitions = sources.definitions.iter().map(|(register, places)| {
@@ -961,13 +967,13 @@ impl Accesses {
         offsets: &FxHashMap<RegisterIndex, i64>,
         minimum: usize,
     ) -> Option<Layout> {
-        let mut fields: BTreeMap<(u64, u8), bool> = BTreeMap::new();
+        let mut fields: BTreeMap<(u64, u8), Shown> = BTreeMap::new();
         let mut indexed: Vec<members::Indexed> = Vec::new();
         for access in self.through(holders) {
             if !matches!(access.width, 1 | 2 | 4 | 8) {
                 return None;
             }
-            let signed = access.signed.unwrap_or(false);
+            let shown = access.shown.unwrap_or_default();
             let place = holders.place(&access.addr, &self.constants, |_| None)?;
             let from = match place.base {
                 Base::Register(register) => offsets.get(&register).copied().unwrap_or(0),
@@ -983,7 +989,7 @@ impl Accesses {
                     } else {
                         place.scales.iter().copied().fold(0, gcd)
                     },
-                    signed,
+                    shown,
                 });
                 continue;
             }
@@ -993,7 +999,8 @@ impl Accesses {
             // An access C could not place as a member, such as one wide access to
             // two adjacent fields, leaves the members it overlaps.
             if constant.is_multiple_of(u64::from(access.width)) {
-                *fields.entry((constant, access.width)).or_default() |= signed;
+                let known = fields.entry((constant, access.width)).or_default();
+                *known = shown.max(*known);
             }
         }
         // Indexed accesses of one width, which every fixed one shares, may be
@@ -1254,19 +1261,75 @@ impl Accesses {
     }
 }
 
+/// The variables of a function that hold floats.
+struct Floats {
+    registers: FxHashMap<RegisterIndex, Precision>,
+    returned: Option<Precision>,
+}
+
+impl Floats {
+    fn of(ir: &FunctionIr) -> Self {
+        let params = ir.declaration.params.iter();
+        let mut registers: FxHashMap<RegisterIndex, Precision> = params
+            .filter_map(|param| Some((param.index, param.ty.precision()?)))
+            .collect();
+        let returned = ir.held_result();
+        fn computes(expr: &Expr) -> bool {
+            matches!(expr, Expr::Apply { op, .. }
+                if op.result_precision().or(op.argument_precision()).is_some())
+                || visit::children(expr).into_iter().any(computes)
+        }
+        let mut stmts = ir.code.blocks.iter().flat_map(|block| &block.stmts);
+        if !registers.is_empty()
+            || returned.is_some()
+            || stmts.any(|stmt| stmt.operands().into_iter().any(computes))
+        {
+            let narrow = registers_read_narrow(ir);
+            let types = variable_types(ir, &narrow, returned, MixedAccess::Untyped);
+            let types = types.into_iter();
+            registers.extend(types.filter_map(|(register, ty)| Some((register, ty.precision()?))));
+        }
+        Self {
+            registers,
+            returned,
+        }
+    }
+
+    /// Whether `value` is a float of so many `bytes`.
+    fn holds(&self, value: &Expr, bytes: u8) -> bool {
+        let precision = match visit::low_word(value) {
+            Expr::Reg { index, .. } => self.registers.get(index).copied(),
+            Expr::Apply { op, .. } => op.result_precision(),
+            _ => None,
+        };
+        precision.is_some_and(|precision| precision.bits() == bytes * 8)
+    }
+
+    /// Whether what `stmt` loads whole is a float of so many `bytes`.
+    fn takes(&self, stmt: &Stmt, bytes: u8) -> bool {
+        let precision = match &stmt.kind {
+            StmtKind::Assign { dest, .. } => self.registers.get(&dest.index).copied(),
+            StmtKind::Ret { .. } => self.returned,
+            _ => None,
+        };
+        precision.is_some_and(|precision| precision.bits() == bytes * 8)
+    }
+}
+
 fn memory_accesses(ir: &FunctionIr) -> Vec<MemoryAccess> {
     let mut accesses = Vec::new();
     // A load into a variable only ever used as a signed number, or compared as one
     // itself, reads a signed field.
     let signs = crate::types::signs::SignEvidence::of(ir);
     let uses = Uses::of(ir);
+    let floats = Floats::of(ir);
     for (at, stmt) in positions(ir) {
-        if let StmtKind::Store { addr, width, .. } = &stmt.kind {
+        if let StmtKind::Store { addr, value, width } = &stmt.kind {
             accesses.push(MemoryAccess {
                 addr: addr.clone(),
                 at,
                 width: *width,
-                signed: None,
+                shown: floats.holds(value, *width).then_some(Shown::Float),
                 tested: false,
             });
         }
@@ -1286,7 +1349,7 @@ fn memory_accesses(ir: &FunctionIr) -> Vec<MemoryAccess> {
                     },
                     at,
                     width,
-                    signed: None,
+                    shown: None,
                     tested: false,
                 });
             }
@@ -1314,16 +1377,78 @@ fn memory_accesses(ir: &FunctionIr) -> Vec<MemoryAccess> {
                         addr: addr.as_ref().clone(),
                         at,
                         width: *width,
-                        signed: Some(true),
+                        shown: Some(Shown::Signed),
                         tested: false,
                     });
                     loads(addr, Use::Other, at, &mut accesses);
+                }
+                Expr::Load { width, .. } if floats.takes(stmt, *width) => {
+                    loads(operand, Use::Float(*width), at, &mut accesses);
                 }
                 _ => loads(operand, uses.of_operand(stmt, position), at, &mut accesses),
             }
         }
     }
+    join_copies(ir, &mut accesses);
     accesses
+}
+
+/// Has what the code copies from one place to another be a float in both where it is in one.
+fn join_copies(ir: &FunctionIr, accesses: &mut [MemoryAccess]) {
+    let is_float = |access: &&MemoryAccess| access.shown == Some(Shown::Float);
+    let mut pending: Vec<(Expr, u8)> = (accesses.iter().filter(is_float))
+        .map(|access| (access.addr.clone(), access.width))
+        .collect();
+    if pending.is_empty() {
+        return;
+    }
+    let stmts = || ir.code.blocks.iter().flat_map(|block| &block.stmts);
+    let load = |value: &Expr| match value {
+        Expr::Load { addr, width, .. } => Some((addr.as_ref().clone(), *width)),
+        _ => None,
+    };
+    let mut loaded: FxHashMap<RegisterIndex, Option<(Expr, u8)>> = FxHashMap::default();
+    for stmt in stmts() {
+        visit::for_each_write(stmt, |register| {
+            let from = match &stmt.kind {
+                StmtKind::Assign { value, .. } if !loaded.contains_key(&register) => load(value),
+                _ => None,
+            };
+            loaded.insert(register, from);
+        });
+    }
+    let mut copies: FxHashMap<(Expr, u8), Vec<Expr>> = FxHashMap::default();
+    for stmt in stmts() {
+        let StmtKind::Store { addr, value, width } = &stmt.kind else {
+            continue;
+        };
+        let from = match value {
+            Expr::Reg { index, .. } => loaded.get(index).cloned().flatten(),
+            value => load(value),
+        };
+        if let Some((from, _)) = from.filter(|(_, read)| read == width) {
+            let places = copies.entry((from.clone(), *width)).or_default();
+            places.push(addr.clone());
+            let places = copies.entry((addr.clone(), *width)).or_default();
+            places.push(from);
+        }
+    }
+    let mut floats: FxHashSet<(Expr, u8)> = FxHashSet::default();
+    while let Some(place) = pending.pop() {
+        if floats.contains(&place) {
+            continue;
+        }
+        let others = copies.get(&place).into_iter().flatten();
+        pending.extend(others.map(|other| (other.clone(), place.1)));
+        floats.insert(place);
+    }
+    for access in accesses {
+        // Only what is copied is new.
+        let place = (access.addr.clone(), access.width);
+        if copies.contains_key(&place) && floats.contains(&place) {
+            access.shown = Some(Shown::Float);
+        }
+    }
 }
 
 /// Adds the loads of `expr`, whose value is `used` so.
@@ -1344,7 +1469,13 @@ fn loads(expr: &Expr, used: Use, at: Position, out: &mut Vec<MemoryAccess>) {
             addr: addr.as_ref().clone(),
             at,
             width: *width,
-            signed: Some(*signed || extended),
+            shown: Some(if used == Use::Float(*width) {
+                Shown::Float
+            } else if *signed || extended {
+                Shown::Signed
+            } else {
+                Shown::Unsigned
+            }),
             tested: *width == 1 && used == Use::Tested && !extended,
         });
     }
@@ -1370,7 +1501,7 @@ pub(crate) struct Strides {
     direct: bool,
     /// By register, ascending.
     definitions: Box<[(RegisterIndex, Box<[Split]>)]>,
-    touched: Box<[(Split, u8, Option<bool>)]>,
+    touched: Box<[(Split, u8, Option<Shown>)]>,
     /// The greatest number that divides what every index in them is scaled by.
     scale: u64,
     pointer: u8,
@@ -1494,27 +1625,26 @@ impl Strides {
             }
         }
 
-        let mut fields: BTreeMap<u64, (u8, Option<bool>)> = BTreeMap::new();
-        for (split, width, signed) in &self.touched {
+        let mut fields: BTreeMap<u64, (u8, Option<Shown>)> = BTreeMap::new();
+        for (split, width, shown) in &self.touched {
             if !matches!(*width, 1 | 2 | 4 | 8) {
                 return None;
             }
             let offset = within(phases[&split.base], split.constant);
-            let field = fields.entry(offset).or_insert((*width, *signed));
+            let field = fields.entry(offset).or_insert((*width, *shown));
             if field.0 != *width {
                 return None;
             }
-            match (field.1, *signed) {
-                (Some(known), Some(signed)) if known != signed && *width < 4 => return None,
-                (None, signed) => field.1 = signed,
-                _ => {}
+            match (field.1, *shown) {
+                (Some(known), Some(shown)) if known != shown && *width < 4 => return None,
+                (known, shown) => field.1 = known.max(shown),
             }
         }
         let layout = Layout::scalars(
             fields
                 .into_iter()
-                .map(|(offset, (width, signed))| {
-                    (offset, field_type(width, signed.unwrap_or(false)))
+                .map(|(offset, (width, shown))| {
+                    (offset, field_type(width, shown.unwrap_or_default()))
                 })
                 .collect(),
         );
@@ -1548,7 +1678,7 @@ impl Strides {
 /// Whether the accesses are those of an array of scalars that starts at the pointer and is
 /// also read several elements at a time, as vector code reads a text: its elements begin
 /// where a wider access does, and what is at fixed offsets has one width.
-fn reads_several(fields: &BTreeMap<(u64, u8), bool>, indexed: &[members::Indexed]) -> bool {
+fn reads_several(fields: &BTreeMap<(u64, u8), Shown>, indexed: &[members::Indexed]) -> bool {
     let first = || indexed.iter().filter(|access| access.constant == 0);
     let elements = first().filter(|access| match access.stride {
         0 => access.width == 1,

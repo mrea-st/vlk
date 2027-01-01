@@ -13,8 +13,8 @@
 /* vlk prelude */
 #include <stdint.h>
 
-struct S_abi_hfa2_adjust_s1 { uint64_t f_0; uint64_t f_8; };
-struct S_abi_hfa3_adjust_s1 { uint64_t f_0; uint64_t f_8; uint64_t f_10; };
+struct S_abi_hfa2_adjust_s1 { uint64_t f_0; double f_8; };
+struct S_abi_hfa3_adjust_s1 { uint64_t f_0; uint64_t f_8; double f_10; };
 struct S_abi_hfa4_adjust_s1 { uint64_t f_0; uint64_t f_8; uint64_t f_10; uint64_t f_18; };
 struct S_abi_indirect_make_s1 {
     uint32_t f_0;
@@ -24,7 +24,7 @@ struct S_abi_indirect_make_s1 {
     uint32_t f_10;
     uint32_t f_14;
 };
-struct S_abi_mixed_adjust_s1 { uint64_t f_0; uint32_t f_8; uint32_t f_c; };
+struct S_abi_mixed_adjust_s1 { double f_0; uint32_t f_8; uint32_t f_c; };
 struct S_abi_pair_adjust_s1 { uint32_t f_0; uint32_t f_4; uint32_t f_8; uint32_t f_c; };
 /* end vlk prelude */
 
@@ -53,7 +53,7 @@ int32_t abi_mixed_adjust(struct S_abi_mixed_adjust_s1 *a0, double a1, uint32_t a
     struct S_abi_mixed_adjust_s1 *v1 = a0;
     int32_t v2 = a4 ^ a2;
     int32_t v3 = a5 ^ a3;
-    v1->f_0 = ((union { double value; uint64_t bits; }){ .value = a1 + a6 }).bits;
+    v1->f_0 = a1 + a6;
     v1->f_c = v3;
     v1->f_8 = v2;
     return (uintptr_t)v1;
@@ -79,7 +79,7 @@ int32_t abi_hfa2_adjust(struct S_abi_hfa2_adjust_s1 *a0, uint32_t a1, uint32_t a
     struct S_abi_hfa2_adjust_s1 *v1 = a0;
     double v2 = a3 + a4;
     v1->f_0 = *(uint64_t *)__builtin_memcpy((uint64_t[1]){0}, incoming_bytes + 0x4, 8);
-    v1->f_8 = ((union { double value; uint64_t bits; }){ .value = v2 }).bits;
+    v1->f_8 = v2;
     return (uintptr_t)v1;
 }
 
@@ -96,7 +96,7 @@ int32_t abi_hfa3_adjust(struct S_abi_hfa3_adjust_s1 *a0, uint32_t a1, uint32_t a
     struct S_abi_hfa3_adjust_s1 *v1 = a0;
     double v2 = a6 + a5;
     a5 = v2;
-    v1->f_10 = ((union { double value; uint64_t bits; }){ .value = v2 }).bits;
+    v1->f_10 = v2;
     __builtin_memmove(v1, incoming_bytes + 0x4, 16);
     return (uintptr_t)v1;
 }

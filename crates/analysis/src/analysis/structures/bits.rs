@@ -13,6 +13,8 @@ pub(super) enum Use {
     /// It is compared with zero whole.
     Compared,
     Other,
+    /// It is a float of so many bytes.
+    Float(u8),
 }
 
 /// Calls `see` with each operand of `expr`, whose value is `used` so, and its use.
@@ -44,6 +46,11 @@ pub(super) fn for_each_operand<'e>(expr: &'e Expr, used: Use, mut see: impl FnMu
             see(&select.rhs, Use::Other);
             see(&select.then, Use::Other);
             see(&select.els, Use::Other);
+        }
+        Expr::Apply { op, args } => {
+            let used = (op.argument_precision())
+                .map_or(Use::Other, |precision| Use::Float(precision.bits() / 8));
+            args.iter().for_each(|arg| see(arg, used));
         }
         _ => visit::for_each_child(expr, |child| see(child, Use::Other)),
     }

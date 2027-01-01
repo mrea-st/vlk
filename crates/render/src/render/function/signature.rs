@@ -50,7 +50,7 @@ pub(super) fn unread<'a>(ir: &'a FunctionIr, interface: &Interface) -> Option<&'
 /// One member per width from the widest, `union { int64_t as_i64; uint32_t as_u32[2]; }
 /// f_8`, and one packed structure per layer of accesses that do not overlap.
 pub(super) fn union_declaration(field: &super::super::locals::Local, name: &str) -> String {
-    let mut views: Vec<(i64, u8, bool)> = Vec::new();
+    let mut views: Vec<(i64, CType)> = Vec::new();
     let mut layers: std::collections::BTreeMap<&str, Vec<&super::super::locals::Local>> =
         std::collections::BTreeMap::new();
     for view in &field.views {
@@ -67,8 +67,7 @@ pub(super) fn union_declaration(field: &super::super::locals::Local, name: &str)
         }
         views.push((
             view.slot.saturating_sub(field.slot),
-            view.width,
-            view.signed,
+            CType::int(view.width, view.signed),
         ));
     }
     let mut members = vlk_types::types::unions::members(field.width, &views);

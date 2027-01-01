@@ -363,11 +363,9 @@ double doubled_value(int64_t a0) {
 /* ref: 0x100004090 __got */
 /* ref: 0x1000081e0 -> 0x10000127b "scaled:" */
 float scaled_twice(void *a0, double a1) {
-    uint64_t v5 = ((union { double value; uint64_t bits; }){ .value = a1 }).bits;
-
-    int64_t v1 = v5;
+    double v1 = a1;
     void *v3 = objc_retain(a0);
-    int64_t v4 = ((union { double value; uint64_t bits; }){ .value = ((double (*)(void *, uint64_t, double))objc_msgSend)(v3, g_1000081e0 /* @selector(scaled:) */, ((union { uint64_t bits; double value; }){ .bits = v1 }).value) }).bits;
+    int64_t v4 = ((union { double value; uint64_t bits; }){ .value = ((double (*)(void *, uint64_t, double))objc_msgSend)(v3, g_1000081e0 /* @selector(scaled:) */, v1) }).bits;
     float v8 = ((float (*)(void *, uint64_t, double))objc_msgSend)(a0, g_1000081e0 /* @selector(scaled:) */, ((union { uint64_t bits; double value; }){ .bits = v4 }).value);
     objc_release(a0);
     return v8 + 1.0f;

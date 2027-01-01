@@ -30,7 +30,7 @@ struct S_abi_hfa3_adjust_a1 {
     uint32_t f_4;
     uint32_t f_8;
     uint32_t f_c;
-    union { uint64_t as_u64; uint32_t as_u32[2]; } f_10;
+    union { double as_f64; uint32_t as_u32[2]; } f_10;
 };
 struct S_abi_hfa4_adjust_a0 {
     uint32_t f_0;
@@ -49,7 +49,7 @@ struct S_abi_hfa4_adjust_a1 {
     uint32_t f_c;
     uint32_t f_10;
     uint32_t f_14;
-    union { uint64_t as_u64; uint32_t as_u32[2]; } f_18;
+    union { double as_f64; uint32_t as_u32[2]; } f_18;
 };
 struct S_abi_indirect_make_a0 {
     uint32_t f_0;
@@ -60,8 +60,8 @@ struct S_abi_indirect_make_a0 {
     uint32_t f_14;
 };
 struct S_abi_indirect_make_a1 { uint32_t f_0; uint32_t f_4; uint32_t f_8; uint32_t f_c; };
-struct S_abi_mixed_adjust_a0 { uint64_t f_0; uint32_t f_8; uint32_t f_c; };
-struct S_abi_mixed_adjust_a1 { uint64_t f_0; uint32_t f_8; uint32_t f_c; };
+struct S_abi_mixed_adjust_a0 { double f_0; uint32_t f_8; uint32_t f_c; };
+struct S_abi_mixed_adjust_a1 { double f_0; uint32_t f_8; uint32_t f_c; };
 struct S_abi_pair_adjust_a0 { uint32_t f_0; uint32_t f_4; uint32_t f_8; uint32_t f_c; };
 struct S_abi_pair_adjust_a1 { uint32_t f_0; uint32_t f_4; uint32_t f_8; uint32_t f_c; };
 /* end vlk prelude */
@@ -88,7 +88,7 @@ struct S_abi_pair_adjust_a0 *abi_pair_adjust(struct S_abi_pair_adjust_a0 *a0, st
 struct S_abi_mixed_adjust_a0 *abi_mixed_adjust(struct S_abi_mixed_adjust_a0 *a0, struct S_abi_mixed_adjust_a1 *a1, int32_t a2, int32_t a3, double a4) {
     int32_t v2 = a1->f_8;
     int32_t v3 = a1->f_c;
-    a0->f_0 = ((union { double value; uint64_t bits; }){ .value = a4 + *(double *)a1 }).bits;
+    a0->f_0 = a4 + a1->f_0;
     a0->f_8 = a2 ^ v2;
     a0->f_c = v3 ^ a3;
     return a0;
@@ -112,7 +112,7 @@ int32_t abi_hfa2_adjust(int32_t a0, float a1, double a2, double a3) {
 -- decompile
 /* vlk pseudo-C: abi_hfa3_adjust @ 0x11234 */
 struct S_abi_hfa3_adjust_a0 *abi_hfa3_adjust(struct S_abi_hfa3_adjust_a0 *a0, struct S_abi_hfa3_adjust_a1 *a1, double a2) {
-    a1->f_10.as_u64 = ((union { double value; uint64_t bits; }){ .value = a2 + *(double *)((uint8_t *)a1 + 0x10) }).bits;
+    a1->f_10.as_f64 = a2 + a1->f_10.as_f64;
     int32_t v2 = a1->f_4;
     int32_t v3 = a1->f_8;
     int32_t v4 = a1->f_c;
@@ -136,7 +136,7 @@ struct S_abi_hfa4_adjust_a0 *abi_hfa4_adjust(struct S_abi_hfa4_adjust_a0 *a0, st
     int32_t v4 = a1->f_c;
     int32_t v5 = a1->f_10;
     int32_t v6 = a1->f_14;
-    a1->f_18.as_u64 = ((union { double value; uint64_t bits; }){ .value = a2 + *(double *)((uint8_t *)a1 + 0x18) }).bits;
+    a1->f_18.as_f64 = a2 + a1->f_18.as_f64;
     int32_t v7 = a1->f_18.as_u32[0];
     int32_t v8 = a1->f_18.as_u32[1];
     a0->f_0 = a1->f_0;

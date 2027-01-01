@@ -13,9 +13,9 @@
 /* vlk prelude */
 #include <stdint.h>
 
-struct S_2013a0_a0 { uint64_t f_0; uint64_t f_8; uint64_t f_10; };
+struct S_2013a0_a0 { uint64_t f_0; uint64_t f_8; double f_10; };
 struct S_2013a0_a2 { int64_t f_0; int64_t f_8; int64_t f_10; };
-struct S_2013e0_a0 { uint64_t f_0; uint64_t f_8; uint64_t f_10; uint64_t f_18; };
+struct S_2013e0_a0 { uint64_t f_0; uint64_t f_8; uint64_t f_10; double f_18; };
 struct S_2013e0_a2 { int64_t f_0; int64_t f_8; int64_t f_10; int64_t f_18; };
 struct S_201500_a0 { uint64_t f_0; uint64_t f_8; uint64_t f_10; };
 struct vlk_results2 { int64_t r0; int64_t r1; };
@@ -58,7 +58,7 @@ struct S_2013a0_a0 *sub_2013a0(struct S_2013a0_a0 *result, double a1, struct S_2
     a2.f_10 = ((union { double value; uint64_t bits; }){ .value = a1 + *(double *)&a2.f_10 }).bits;
     result->f_0 = a2.f_0;
     result->f_8 = a2.f_8;
-    result->f_10 = a2.f_10;
+    *(uint64_t *)((uint8_t *)result + 0x10) = a2.f_10;
     return result;
 }
 
@@ -70,7 +70,7 @@ struct S_2013e0_a0 *sub_2013e0(struct S_2013e0_a0 *result, double a1, struct S_2
     result->f_0 = a2.f_0;
     result->f_8 = a2.f_8;
     result->f_10 = a2.f_10;
-    result->f_18 = a2.f_18;
+    *(uint64_t *)((uint8_t *)result + 0x18) = a2.f_18;
     return result;
 }
 

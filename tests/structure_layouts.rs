@@ -229,3 +229,65 @@ fn printed_structures_of_the_32_bit_fixtures_have_the_layout_of_the_target() {
     assert!(wrong.is_empty(), "{wrong}");
     assert!(printed > 0);
 }
+
+/// What the code computes with and stores tells which members are floats.
+#[test]
+fn recovered_structures_declare_their_floats() {
+    let source = "struct point { float x; int count; double weight; };
+void set(struct point *p, float x, double weight) { p->x = x; p->weight = weight; p->count = 3; }
+double scale(struct point *p) { p->weight *= p->x; p->count += 2; return p->weight; }
+float first(struct point *p) { return p->x; }
+void move(struct point *to, struct point *from) {
+    to->weight = from->weight; to->x = from->x;
+    from->weight *= 0.5; from->x += 1.0f;
+}
+double all(struct point *p, float x) {
+    set(p, x, 2.5); move(p + 1, p); return scale(p) + first(p) + scale(p + 1);
+}
+";
+    let driver = "
+#include <stdio.h>
+int main(void) {
+    double memory[4] = {0};
+    double result = all((void *)memory, 1.5f);
+    printf(\"%g %g %g %d\\n\", result, memory[1], memory[3], ((int *)memory)[1]);
+}
+";
+    let expected = common::compiler::run_c("float-members-source", &format!("{source}{driver}"));
+    for (target, options) in [
+        ("x86_64-linux-gnu", &[][..]),
+        ("aarch64-linux-gnu", &[]),
+        ("riscv64-linux-gnu", &["-march=rv64gc", "-mabi=lp64d"]),
+        ("powerpc64le-linux-gnu", &[]),
+        ("armv7-linux-gnueabihf", &[]),
+    ] {
+        let target_option = format!("--target={target}");
+        let flags = [
+            &[
+                target_option.as_str(),
+                "-O2",
+                "-ffreestanding",
+                "-fno-inline",
+            ],
+            options,
+        ]
+        .concat();
+        let Some(mut binary) = common::compiler::object("float-members", &flags, source) else {
+            continue;
+        };
+        let addresses: Vec<u64> = binary.image().functions.keys().copied().collect();
+        let units = binary.decompile_many(&addresses, None).unwrap();
+        let units: Vec<_> = units.into_iter().flatten().collect();
+        let code = vlk::render::join(&units);
+        for line in ["float f_0;", "double f_8;", "->f_8 = "] {
+            assert!(code.contains(line), "{target}: no `{line}`: {code}");
+        }
+        assert!(!code.contains("union"), "{target}: {code}");
+        assert!(!code.contains("*(uint"), "{target}: {code}");
+        if !target.starts_with("arm") {
+            let printed =
+                common::compiler::run_c("float-members-printed", &format!("{code}{driver}"));
+            assert_eq!(printed, expected, "{target}: {code}");
+        }
+    }
+}

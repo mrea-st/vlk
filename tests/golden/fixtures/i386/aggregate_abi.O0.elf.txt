@@ -23,7 +23,7 @@ struct S_abi_indirect_make_s1 {
     uint32_t f_10;
     uint32_t f_14;
 };
-struct S_abi_mixed_adjust_s1 { uint64_t f_0; uint32_t f_8; uint32_t f_c; };
+struct S_abi_mixed_adjust_s1 { double f_0; uint32_t f_8; uint32_t f_c; };
 struct S_abi_pair_adjust_s1 { uint32_t f_0; uint32_t f_4; uint32_t f_8; uint32_t f_c; };
 
 uint32_t sub_0();
@@ -67,7 +67,7 @@ int32_t abi_mixed_adjust(struct S_abi_mixed_adjust_s1 *a0, uint32_t a1, uint32_t
     int32_t v4 = *(uint32_t *)__builtin_memcpy((uint32_t[1]){0}, incoming_bytes + 0xc, 4);
     int32_t v5 = *(uint32_t *)__builtin_memcpy((uint32_t[1]){0}, incoming_bytes + 0x18, 4);
     int32_t v6 = *(uint32_t *)__builtin_memcpy((uint32_t[1]){0}, incoming_bytes + 0x14, 4);
-    v1->f_0 = ((union { double value; uint64_t bits; }){ .value = ((union { uint64_t bits; double value; }){ .bits = *(uint64_t *)__builtin_memcpy((uint64_t[1]){0}, incoming_bytes + 0x4, 8) }).value + ((union { uint64_t bits; double value; }){ .bits = *(uint64_t *)__builtin_memcpy((uint64_t[1]){0}, incoming_bytes + 0x1c, 8) }).value }).bits;
+    v1->f_0 = ((union { uint64_t bits; double value; }){ .bits = *(uint64_t *)__builtin_memcpy((uint64_t[1]){0}, incoming_bytes + 0x4, 8) }).value + ((union { uint64_t bits; double value; }){ .bits = *(uint64_t *)__builtin_memcpy((uint64_t[1]){0}, incoming_bytes + 0x1c, 8) }).value;
     v1->f_c = v3 ^ v5;
     v1->f_8 = v4 ^ v6;
     return (uintptr_t)v1;

@@ -15,9 +15,9 @@
 
 struct S_180001000_a0 { uint64_t f_0; uint64_t f_8; };
 struct S_180001000_a1 { uint64_t f_0; uint64_t f_8; };
-struct S_180001020_a0 { uint64_t f_0; uint64_t f_8; };
-struct S_180001020_a1 { uint64_t f_0; uint64_t f_8; };
-struct S_180001050_a0 { uint64_t f_0; uint64_t f_8; };
+struct S_180001020_a0 { double f_0; uint64_t f_8; };
+struct S_180001020_a1 { double f_0; uint64_t f_8; };
+struct S_180001050_a0 { uint64_t f_0; double f_8; };
 struct S_180001090_a0 { uint64_t f_0; uint64_t f_8; uint64_t f_10; uint64_t f_18; };
 struct S_1800010b0_s1 { uint64_t f_0; uint64_t f_8; };
 struct S_180001110_s1 { uint64_t f_0; uint64_t f_8; };
@@ -40,7 +40,7 @@ struct S_180001000_a0 *sub_180001000(struct S_180001000_a0 *a0, struct S_1800010
 -- decompile
 /* vlk pseudo-C: sub_180001020 @ 0x180001020 */
 struct S_180001020_a0 *sub_180001020(struct S_180001020_a0 *result, struct S_180001020_a1 *a1, int64_t a2, double a3) {
-    result->f_0 = ((union { double value; uint64_t bits; }){ .value = a3 + *(double *)a1 }).bits;
+    result->f_0 = a3 + a1->f_0;
     result->f_8 = a2 ^ a1->f_8;
     return result;
 }

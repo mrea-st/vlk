@@ -13,7 +13,7 @@ use std::rc::Rc;
 use vlk_types::types::CType;
 
 use super::super::data_accesses::{Access, DataAccesses, Form};
-use super::super::structures::{Indexed, Layout, place_members, settle};
+use super::super::structures::{Indexed, Layout, Shown, place_members, settle};
 use super::{Class, Evidence, Flow, Node, Summary, facts};
 
 #[cfg(test)]
@@ -340,21 +340,26 @@ fn pointed(
 /// The members that `accesses`, each at its distance from the start of an element of `size`
 /// bytes, show of it.
 fn members(accesses: &[(u64, &Access)], size: u64) -> Option<Layout> {
-    let mut fields: BTreeMap<(u64, u8), bool> = BTreeMap::new();
+    let mut fields: BTreeMap<(u64, u8), Shown> = BTreeMap::new();
     let mut indexed = Vec::new();
     for (offset, access) in accesses {
         let Ok(width @ 1..=8) = u8::try_from(access.bytes()) else {
             continue;
+        };
+        let shown = match access.form {
+            Form::Float(precision) if precision.bits() == width * 8 => Shown::Float,
+            _ => Shown::Unsigned,
         };
         if access.array.is_some() && access.step != size {
             indexed.push(Indexed {
                 constant: *offset,
                 width,
                 stride: access.step,
-                signed: false,
+                shown,
             });
         } else {
-            fields.insert((*offset, width), false);
+            let known = fields.entry((*offset, width)).or_default();
+            *known = shown.max(*known);
         }
     }
     let arrays = place_members(&indexed, &mut fields);

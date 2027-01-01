@@ -4,7 +4,7 @@ use vlk_arch::arch::RegisterIndex;
 use rustc_hash::{FxHashMap, FxHashSet};
 use vlk_arch::arch::{pointer_bits, pointer_bytes};
 use vlk_ir::ir::{BinOp, Expr, FunctionIr, Stmt, StmtKind};
-use vlk_types::types::{CType, Origin, Structure, vacant};
+use vlk_types::types::{CType, Origin, Precision, Structure, vacant};
 
 use crate::types::declared_pointers::{
     declared_pointer_slots, declared_slots, declared_variables, parameter_loads,
@@ -134,8 +134,8 @@ fn parameter_structures(
             (false, false) => Held::Throughout,
         };
         let Some(pointed) = accesses.pointed(ir, index, held) else {
-            if let Some(width) = plain {
-                ir.declaration.params[at].ty = CType::pointer_to(CType::int(width, false));
+            if let Some(pointee) = plain {
+                ir.declaration.params[at].ty = CType::pointer_to(pointee);
             }
             continue;
         };
@@ -461,10 +461,10 @@ pub(crate) fn declare_slot_values(ir: &mut FunctionIr) {
 
 /// One field per access no other overlaps; overlaps within an aligned 2-, 4- or 8-byte
 /// cell become a union, and other overlaps or misaligned fields give `None`.
-pub(super) fn settle(fields: &BTreeMap<(u64, u8), bool>) -> Option<Vec<(u64, CType)>> {
+pub(super) fn settle(fields: &BTreeMap<(u64, u8), Shown>) -> Option<Vec<(u64, CType)>> {
     let mut settled = Vec::new();
-    let entries: Vec<((u64, u8), bool)> =
-        fields.iter().map(|(key, signed)| (*key, *signed)).collect();
+    let entries: Vec<((u64, u8), Shown)> =
+        fields.iter().map(|(key, shown)| (*key, *shown)).collect();
     let mut first = 0;
     while first < entries.len() {
         let ((start, width), _) = entries[first];
@@ -488,23 +488,49 @@ pub(super) fn settle(fields: &BTreeMap<(u64, u8), bool>) -> Option<Vec<(u64, CTy
         if group.len() > 1 && vlk_types::types::unions::cell(&relative).is_none() {
             return None;
         }
-        for ((offset, width), _) in group {
+        for ((offset, width), own) in group {
             if !matches!(width, 1 | 2 | 4 | 8) || !offset.is_multiple_of(u64::from(*width)) {
                 return None;
             }
-            let signed = group
-                .iter()
-                .any(|((_, other), signed)| other == width && *signed);
-            settled.push((*offset, field_type(*width, signed)));
+            let shown = (group.iter())
+                .filter(|((_, other), shown)| other == width && *shown != Shown::Float)
+                .map(|(_, shown)| *shown)
+                .fold(*own, Shown::max);
+            settled.push((*offset, field_type(*width, shown)));
         }
     }
     Some(settled)
 }
 
-fn field_type(width: u8, signed: bool) -> CType {
-    CType::Int {
-        bytes: width,
-        signed,
+/// What the code shows of a number in memory, the less telling first.
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    Default,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Hash,
+    serde::Serialize,
+    serde::Deserialize,
+)]
+pub(super) enum Shown {
+    #[default]
+    Unsigned,
+    Signed,
+    Float,
+}
+
+fn field_type(width: u8, shown: Shown) -> CType {
+    match (shown, width) {
+        (Shown::Float, 4) => CType::Named(Precision::Single.name().to_owned()),
+        (Shown::Float, 8) => CType::Named(Precision::Double.name().to_owned()),
+        _ => CType::Int {
+            bytes: width,
+            signed: shown == Shown::Signed,
+        },
     }
 }
 

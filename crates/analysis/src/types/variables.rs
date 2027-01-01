@@ -68,6 +68,11 @@ fn types_of(
         indexes: whole_word,
         ..Uses::default()
     };
+    for param in &ir.declaration.params {
+        if let Some(precision) = param.ty.precision() {
+            uses.float(param.index, precision);
+        }
+    }
     let mut pointer_copies = Vec::new();
     let mut integer_copies = FxHashSet::default();
     let literal_offsets = literal_offsets(ir);

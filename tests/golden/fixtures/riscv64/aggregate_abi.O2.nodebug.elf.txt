@@ -13,10 +13,10 @@
 /* vlk prelude */
 #include <stdint.h>
 
-struct S_abi_hfa3_adjust_a0 { uint64_t f_0; uint64_t f_8; uint64_t f_10; };
-struct S_abi_hfa3_adjust_a1 { uint64_t f_0; uint64_t f_8; uint64_t f_10; };
-struct S_abi_hfa4_adjust_a0 { uint64_t f_0; uint64_t f_8; uint64_t f_10; uint64_t f_18; };
-struct S_abi_hfa4_adjust_a1 { uint64_t f_0; uint64_t f_8; uint64_t f_10; uint64_t f_18; };
+struct S_abi_hfa3_adjust_a0 { uint64_t f_0; uint64_t f_8; double f_10; };
+struct S_abi_hfa3_adjust_a1 { uint64_t f_0; uint64_t f_8; double f_10; };
+struct S_abi_hfa4_adjust_a0 { uint64_t f_0; uint64_t f_8; uint64_t f_10; double f_18; };
+struct S_abi_hfa4_adjust_a1 { uint64_t f_0; uint64_t f_8; uint64_t f_10; double f_18; };
 struct S_abi_indirect_make_a0 { uint64_t f_0; uint64_t f_8; uint64_t f_10; };
 struct vlk_results2 { int64_t r0; int64_t r1; };
 struct vlk_results_int64_double { int64_t r0; double r1; };
@@ -54,12 +54,12 @@ int64_t abi_hfa2_adjust(int64_t a0, float a1, double a2, double a3) {
 -- decompile
 /* vlk pseudo-C: abi_hfa3_adjust @ 0x11266 */
 struct S_abi_hfa3_adjust_a0 *abi_hfa3_adjust(struct S_abi_hfa3_adjust_a0 *a0, struct S_abi_hfa3_adjust_a1 *a1, double a2) {
-    double v1 = a2 + *(double *)((uint8_t *)a1 + 0x10);
+    double v1 = a2 + a1->f_10;
     int64_t v2 = a1->f_8;
-    a1->f_10 = ((union { double value; uint64_t bits; }){ .value = v1 }).bits;
+    a1->f_10 = v1;
     a0->f_0 = a1->f_0;
     a0->f_8 = v2;
-    a0->f_10 = ((union { double value; uint64_t bits; }){ .value = v1 }).bits;
+    a0->f_10 = v1;
     return a0;
 }
 
@@ -67,14 +67,14 @@ struct S_abi_hfa3_adjust_a0 *abi_hfa3_adjust(struct S_abi_hfa3_adjust_a0 *a0, st
 -- decompile
 /* vlk pseudo-C: abi_hfa4_adjust @ 0x1127a */
 struct S_abi_hfa4_adjust_a0 *abi_hfa4_adjust(struct S_abi_hfa4_adjust_a0 *a0, struct S_abi_hfa4_adjust_a1 *a1, double a2) {
-    double v1 = a2 + *(double *)((uint8_t *)a1 + 0x18);
+    double v1 = a2 + a1->f_18;
     int64_t v2 = a1->f_8;
     int64_t v3 = a1->f_10;
-    a1->f_18 = ((union { double value; uint64_t bits; }){ .value = v1 }).bits;
+    a1->f_18 = v1;
     a0->f_0 = a1->f_0;
     a0->f_8 = v2;
     a0->f_10 = v3;
-    a0->f_18 = ((union { double value; uint64_t bits; }){ .value = v1 }).bits;
+    a0->f_18 = v1;
     return a0;
 }
 

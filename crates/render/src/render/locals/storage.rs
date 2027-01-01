@@ -213,8 +213,7 @@ pub(super) fn region_field(
                 .iter()
                 .any(|(other, size)| size == width && *other != start);
             let name = vlk_types::types::unions::member(
-                *width,
-                signed,
+                &CType::int(*width, signed),
                 slot - start,
                 if indexed {
                     MemberIndex::Array
