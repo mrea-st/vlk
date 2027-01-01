@@ -2,7 +2,8 @@
 //! On the other ways such a register keeps what it held before, which nothing reads.
 
 use rustc_hash::{FxHashMap, FxHashSet};
-use vlk_arch::arch::RegisterIndex;
+use vlk_arch::arch::{RegisterIndex, arm32};
+use vlk_base::target::FloatAbi;
 use vlk_ir::ir::cfg::{Cfg, Lists};
 use vlk_ir::ir::visit::{
     children, collect_reads, for_each_write, low_word, partial_write, reads_memory, reads_register,
@@ -19,8 +20,9 @@ const LOOKS: usize = 256;
 
 /// Leaves nothing in a register where a conditional instruction that would write it does not
 /// run, when no way that the code can take from there reads it: each read is of an instruction
-/// that runs under the same condition, and what that compares has not changed.
-pub(super) fn forget_unchosen(convention: Convention, blocks: &mut [Block]) {
+/// that runs under the same condition, and what that compares has not changed. Floats
+/// are passed and returned as `float_abi` tells.
+pub(super) fn forget_unchosen(convention: Convention, float_abi: FloatAbi, blocks: &mut [Block]) {
     let choices = choices(blocks);
     if choices.is_empty() {
         return;
@@ -30,8 +32,10 @@ pub(super) fn forget_unchosen(convention: Convention, blocks: &mut [Block]) {
         return;
     }
     let successors = Cfg::normal(blocks).successors;
+    let floats = passed_floats(float_abi, blocks);
     let mut follow = Follow {
         convention,
+        floats: &floats,
         blocks,
         successors: &successors,
         conditions: &conditions,
@@ -55,9 +59,9 @@ pub(super) fn forget_unchosen(convention: Convention, blocks: &mut [Block]) {
             continue;
         };
         for (dest, part) in written {
-            let whole = follow.unread(next, dest.index, u64::MAX, known.clone());
-            if whole || part != u64::MAX && follow.unread(next, dest.index, part, known.clone()) {
-                unset.push((at, dest, if whole { u64::MAX } else { part }));
+            // The instruction itself may read the other bits, which it keeps.
+            if follow.unread(next, dest.index, part, known.clone()) {
+                unset.push((at, dest, part));
             }
         }
     }
@@ -77,6 +81,26 @@ pub(super) fn forget_unchosen(convention: Convention, blocks: &mut [Block]) {
             stmts.insert(position, Stmt::assign(dest, value));
         }
     }
+}
+
+/// The float registers of 32-bit ARM that may hold an argument: d0 to d3, which a function may
+/// hand on untouched, and those after them as far as its code names each.
+fn passed_floats(float_abi: FloatAbi, blocks: &[Block]) -> Vec<RegisterIndex> {
+    if float_abi == FloatAbi::Soft {
+        return Vec::new();
+    }
+    let mut named = FxHashSet::from_iter(arm32::D0..arm32::D0 + 4);
+    for stmt in blocks.iter().flat_map(|block| &block.stmts) {
+        for operand in stmt.operands() {
+            collect_reads(operand, &mut named);
+        }
+        if let StmtKind::Assign { dest, .. } = &stmt.kind {
+            named.insert(dest.index);
+        }
+    }
+    (arm32::D0..arm32::D0 + 8)
+        .take_while(|register| named.contains(register))
+        .collect()
 }
 
 /// An instruction that writes registers only where a condition holds.
@@ -503,6 +527,9 @@ enum After {
 
 struct Follow<'a> {
     convention: Convention,
+    /// The registers among d0 to d7 that a call may take a float in, of which the function's
+    /// caller may take one in the first four.
+    floats: &'a [RegisterIndex],
     blocks: &'a [Block],
     successors: &'a Lists<usize>,
     conditions: &'a Conditions,
@@ -584,7 +611,11 @@ impl Follow<'_> {
                 let unlisted = call.args.is_none()
                     && (call.convention.arguments().contains(&register)
                         || call.convention.float_arguments().contains(&register));
-                if unlisted || statement_reads(stmt, register, *part) {
+                // What is listed of a call are the words it takes.
+                if unlisted
+                    || self.floats.contains(&register)
+                    || statement_reads(stmt, register, *part)
+                {
                     return After::Read;
                 }
                 if call
@@ -603,6 +634,7 @@ impl Follow<'_> {
                     && !self.convention.results().contains(&register)
                     && !self.convention.integer_results().contains(&register)
                     && !self.convention.float_results().contains(&register)
+                    && !self.floats.iter().take(4).any(|float| *float == register)
                     && !statement_reads_register(stmt, register);
                 return if gone { After::Gone } else { After::Read };
             }
@@ -790,6 +822,86 @@ mod tests {
             ],
         ] {
             assert!(forgotten(code).is_empty(), "{code:#x?}");
+        }
+    }
+
+    /// A random instruction that may run only under a condition, on r0 to r3 and s0 to s7.
+    fn conditional(random: &mut impl FnMut(u32) -> u32) -> u32 {
+        let single =
+            |number: u32, field: u32, bit: u32| (number >> 1) << field | (number & 1) << bit;
+        let condition = [0x0, 0x1, 0xa, 0xb, 0xe][random(5) as usize] << 28;
+        let [a, b, c] = [(); 3].map(|()| random(4));
+        let [d, n, m] = [(); 3].map(|()| random(8));
+        let word = match random(10) {
+            // cmp a, #imm; mov a, #imm; add a, b, c
+            0 => return 0xe350_0000 | a << 16 | random(3),
+            1 => 0x03a0_0000 | a << 12 | random(256),
+            2 => 0x0080_0000 | b << 16 | a << 12 | c,
+            // vmov.f32 d, m; vmov.f32 d, #1.0; vadd.f32 d, n, m; vmov.f64
+            3 => 0x0eb0_0a40 | single(d, 12, 22) | single(m, 0, 5),
+            4 => 0x0eb7_0a00 | single(d, 12, 22),
+            5 => 0x0e30_0a00 | single(d, 12, 22) | single(n, 16, 7) | single(m, 0, 5),
+            6 => 0x0eb0_0b40 | (d / 2) << 12 | (m / 2),
+            // vldr d, [sp, #n * 4]; vstr; str a, [sp, #n * 4]
+            7 => 0x0d9d_0a00 | single(d, 12, 22) | n,
+            8 => 0x0d8d_0a00 | single(d, 12, 22) | n,
+            _ => 0x058d_0000 | a << 12 | (n * 4),
+        };
+        condition | word
+    }
+
+    /// What a function leaves for its caller is the same whether the code was lifted for a run,
+    /// which rewrites nothing, or to be read.
+    #[test]
+    fn code_that_runs_under_conditions_returns_the_same() {
+        use vlk_eval::eval::{Outcome, Setup, run};
+        use vlk_ir::ir::{FunctionIr, Stmt};
+        let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut random = |below: u32| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            ((state >> 32) % u64::from(below)) as u32
+        };
+        for _ in 0..4000 {
+            let mut code: Vec<u32> = (0..3 + random(6))
+                .map(|_| conditional(&mut random))
+                .collect();
+            code.push(0xe12f_ff1e);
+            let bytes: Vec<u8> = code.iter().flat_map(|word| word.to_le_bytes()).collect();
+            let size = bytes.len() as u64;
+            let program = Program::new(Image::from_code(Isa::Arm32, 0, bytes));
+            let run_as_is =
+                crate::lift::lift_for_execution(&program, 0, size, &Default::default()).unwrap();
+            let read = lifted(&code);
+            let mut registers = vec![(13, 0x8000)];
+            registers.extend((0..4).map(|register| (register, u64::from(random(3)))));
+            for register in 64..68 {
+                let [low, high] = [(); 2].map(|()| (1.0 + random(64) as f32).to_bits());
+                registers.push((register, u64::from(high) << 32 | u64::from(low)));
+            }
+            let setup = Setup {
+                registers: &registers,
+                ..Setup::default()
+            };
+            for result in [0, 64, 65, 66, 67] {
+                let outcome = |blocks: &[Block]| {
+                    let mut blocks = blocks.to_vec();
+                    let stmts = blocks.iter_mut().flat_map(|block| &mut block.stmts);
+                    for stmt in stmts.filter(|stmt| matches!(stmt.kind, StmtKind::Ret { .. })) {
+                        let bits = if result == 0 { 32 } else { 64 };
+                        *stmt = Stmt::ret(Expr::reg(result, bits));
+                    }
+                    let convention = vlk_types::types::Convention::Aapcs32;
+                    run(&FunctionIr::new(Isa::Arm32, convention, blocks), &setup)
+                };
+                let (expected, found) = (outcome(&run_as_is), outcome(&read));
+                assert!(
+                    matches!(expected, Outcome::Return { .. }),
+                    "{expected:?} {code:#010x?}"
+                );
+                assert_eq!(expected, found, "register {result} of {code:#010x?}");
+            }
         }
     }
 }

@@ -691,3 +691,61 @@ fn the_calls_of_an_undeclared_function_tell_a_float_from_a_double() {
         assert!(printed("third").contains("0.0f, 0.0f, "), "{target}");
     }
 }
+
+/// A float register that an instruction writes only under a condition holds on the other way
+/// what it held, which a call or the function's caller takes.
+#[test]
+fn a_float_kept_where_a_condition_fails_is_passed_and_returned() {
+    let source = "
+float take(float x, int n) { return x * n; }
+float pass(float *p, int n) { float s = 1.0f; if (p) s = *p * 2; return take(s, n) + 1; }
+float guarded(float *p) { if (!p) return 1.0f; return *p * 2; }
+double wide(double *p) { if (!p) return 1.0; return *p * 2; }
+float clamp(float x) { return x > 1.0f ? 1.0f : x < 0 ? 0 : x; }
+double less(double x, double y) { return x - y; }
+double handed(double x, double y, int n) { if (n < 0) y = 1.0; return less(x, y) * 2; }
+";
+    let driver = "
+#include <stdio.h>
+int main(void) {
+    float one = 3.5f; double two = 4.5;
+    printf(\"%g %g\\n\", pass((void *)&one, 3), pass(0, 3));
+    printf(\"%g %g %g %g\\n\", guarded((void *)&one), guarded(0), wide((void *)&two), wide(0));
+    printf(\"%g %g %g\\n\", clamp(-2), clamp(0.5f), clamp(7));
+    printf(\"%g %g\\n\", handed(5, 3, -1), handed(5, 3, 1));
+}
+";
+    let run = |code: &str| {
+        common::compiler::run_c_with(
+            "float-kept",
+            &["-fno-strict-aliasing"],
+            &format!("{code}{driver}"),
+        )
+    };
+    let expected = run(source);
+    let program = common::Program::default();
+    for mode in ["-marm", "-mthumb"] {
+        let flags = [
+            "--target=armv7-linux-gnueabihf",
+            "-mfloat-abi=hard",
+            "-O2",
+            "-fno-inline",
+            mode,
+        ];
+        let Some(mut binary) = common::compiler::object("float-kept", &flags, source) else {
+            return;
+        };
+        let mut code = String::new();
+        for function in ["take", "pass", "guarded", "wide", "clamp", "less", "handed"] {
+            let address = binary.find(function).unwrap().addr;
+            code.push_str(&program.decompile(&mut binary, address, None).unwrap());
+        }
+        assert!(!code.contains("undefined"), "{mode}: {code}");
+        // The parameters come in the order of their registers, the core ones first.
+        let code = program.joined(&code);
+        let code = format!(
+            "{code}\n#define take(x, n) take(n, x)\n#define handed(x, y, n) handed(n, x, y)\n"
+        );
+        assert_eq!(run(&code), expected, "{mode}: {code}");
+    }
+}

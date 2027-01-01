@@ -630,11 +630,10 @@ fn build<M: Machine>(
         );
         machine.place_arguments(summaries, start, &mut blocks);
         if image.isa == Isa::Arm32 {
-            super::choices::forget_unchosen(super::convention_of(program, start), &mut blocks);
+            let convention = super::convention_of(program, start);
+            super::choices::forget_unchosen(convention, image.float_abi, &mut blocks);
+            super::arm32::complete_choices(&mut blocks);
         }
-    }
-    if image.isa == Isa::Arm32 {
-        super::arm32::complete_choices(&mut blocks);
     }
     drop_unread_compare_operands(&mut blocks);
     Ok(Built {

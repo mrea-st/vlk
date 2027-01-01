@@ -17,51 +17,7 @@ use vlk_types::types::CType;
 #[test]
 fn passes_preserve_behavior() {
     let root = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."));
-    let mut fixtures = Vec::new();
-    collect(&root.join("tests/fixtures"), Path::new(""), &mut fixtures);
-    fixtures.sort();
-    let images: Vec<vlk_program::program::Program> = fixtures
-        .iter()
-        .map(|fixture| open(&root.join("tests/fixtures").join(fixture)))
-        .collect();
-    let work: Vec<(usize, &Function)> = images
-        .iter()
-        .enumerate()
-        .flat_map(|(index, image)| {
-            image
-                .image()
-                .functions
-                .values()
-                .map(move |function| (index, function))
-        })
-        .collect();
-
-    let next = AtomicUsize::new(0);
-    let workers = std::thread::available_parallelism().map_or(4, |count| count.get());
-    let checks: Vec<Check> = std::thread::scope(|scope| {
-        let handles: Vec<_> = (0..workers)
-            .map(|_| {
-                scope.spawn(|| {
-                    let mut done = Vec::new();
-                    while let Some((index, function)) =
-                        work.get(next.fetch_add(1, Ordering::Relaxed))
-                    {
-                        done.push(check(&fixtures[*index], &images[*index], function));
-                    }
-                    done
-                })
-            })
-            .collect();
-        handles
-            .into_iter()
-            .flat_map(|handle| {
-                handle
-                    .join()
-                    .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
-            })
-            .collect()
-    });
-
+    let checks = of_every_function(check);
     let (mut checked, mut runs) = (0, 0);
     let mut unknown: BTreeMap<String, usize> = BTreeMap::new();
     let mut mismatches: Vec<String> = Vec::new();
@@ -777,4 +733,216 @@ fn describe(old: &Outcome, new: &Outcome, ret: &CType) -> String {
         }
         _ => "one run returns and the other traps".to_owned(),
     }
+}
+
+/// What `run` gives for every function of the fixtures.
+fn of_every_function<T: Send>(
+    run: impl Fn(&Path, &vlk_program::program::Program, &Function) -> T + Sync,
+) -> Vec<T> {
+    let root = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."));
+    let mut fixtures = Vec::new();
+    collect(&root.join("tests/fixtures"), Path::new(""), &mut fixtures);
+    fixtures.sort();
+    let images: Vec<vlk_program::program::Program> = fixtures
+        .iter()
+        .map(|fixture| open(&root.join("tests/fixtures").join(fixture)))
+        .collect();
+    let work: Vec<(usize, &Function)> = images
+        .iter()
+        .enumerate()
+        .flat_map(|(index, image)| {
+            image
+                .image()
+                .functions
+                .values()
+                .map(move |function| (index, function))
+        })
+        .collect();
+
+    let next = AtomicUsize::new(0);
+    let workers = std::thread::available_parallelism().map_or(4, |count| count.get());
+    std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..workers)
+            .map(|_| {
+                scope.spawn(|| {
+                    let mut done = Vec::new();
+                    while let Some((index, function)) =
+                        work.get(next.fetch_add(1, Ordering::Relaxed))
+                    {
+                        done.push(run(&fixtures[*index], &images[*index], function));
+                    }
+                    done
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .flat_map(|handle| {
+                handle
+                    .join()
+                    .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+            })
+            .collect()
+    })
+}
+
+/// The code as it is lifted to be read, before any pass, does what the code does that is lifted
+/// for a run, where no rewrite joins or leaves out instructions.
+#[test]
+fn lifting_preserves_behavior() {
+    let results = of_every_function(compare_lifts);
+    let runs: usize = results.iter().map(|(runs, _)| runs).sum();
+    let wrong: Vec<&str> = (results.iter())
+        .filter_map(|(_, difference)| difference.as_deref())
+        .collect();
+    assert!(runs > 100_000, "{runs} runs compared");
+    assert!(
+        wrong.is_empty(),
+        "{} of {runs} runs:\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
+}
+
+/// How many runs of `function` agree, and the first that does not.
+fn compare_lifts(
+    fixture: &Path,
+    program: &vlk_program::program::Program,
+    function: &Function,
+) -> (usize, Option<String>) {
+    use vlk_ir::ir::{Block, MachineInstruction, Stmt, StmtKind};
+    let Ok(lifted) = lift_function(program, function) else {
+        return (0, None);
+    };
+    let read = lifted.ir;
+    let size = super::size_of(program.image(), function);
+    let targets = read.code.blocks.iter().map(|block| block.start).collect();
+    let Ok(mut blocks) = crate::lift::lift_for_execution(program, function.addr, size, &targets)
+    else {
+        return (0, None);
+    };
+    // A run finds these out from the state of the machine.
+    let open = |stmt: &Stmt| {
+        matches!(
+            stmt.kind,
+            StmtKind::BrifFlags { .. } | StmtKind::BrIndirect { .. }
+        )
+    };
+    // The interpreter gives these another place than the code does: memory taken from the
+    // stack, and what a call returns on the stack or in two registers.
+    let placed = |stmt: &Stmt| match &stmt.kind {
+        StmtKind::Machine { instruction, .. } => *instruction == MachineInstruction::Allocate,
+        StmtKind::Call(call) => {
+            call.convention.go_assembly()
+                || (call.outputs.iter()).any(|output| output.dest.index != output.register)
+        }
+        _ => false,
+    };
+    let any = |blocks: &[Block], found: &dyn Fn(&Stmt) -> bool| {
+        blocks.iter().flat_map(|block| &block.stmts).any(found)
+    };
+    if any(&blocks, &open) || any(&read.code.blocks, &placed) {
+        return (0, None);
+    }
+    crate::lift::drop_stack_probes(&mut blocks, program);
+    let mut raw = read.clone();
+    raw.code.blocks = blocks.into();
+    let named = take_what_is_known(&mut raw, &read);
+    let mut memory = initial_memory(program.image());
+    memory.extend(constant_reads(program, &read));
+    memory.extend(constant_reads(program, &without_addresses(&raw)));
+    // Two registers hold it otherwise, which only the code to be read joins.
+    let ret = if named {
+        &read.declaration.ret_type
+    } else {
+        &CType::Void
+    };
+    let mut runs = 0;
+    for trial in 0..TRIALS {
+        let mut registers = registers(program.image(), trial);
+        registers.push((vlk_ir::ir::temporaries::DIRECTION, 0));
+        let setup = setup(program.image(), trial, &registers, &memory);
+        let (old, new) = (eval::run(&raw, &setup), eval::run(&read, &setup));
+        if matches!(old, Outcome::Unknown(_)) || matches!(new, Outcome::Unknown(_)) {
+            continue;
+        }
+        if !same(&old, &new, ret) {
+            if std::env::var("VLK_SHOW")
+                .is_ok_and(|shown| shown == format!("{}@{:x}", fixture.display(), function.addr))
+            {
+                println!("== run\n{}\n== read\n{}", raw.render(), read.render());
+                println!("registers {registers:x?}\nrun {old:x?}\nread {new:x?}");
+            }
+            let difference = format!(
+                "{} {} {}: trial {trial}: {}",
+                fixture.display(),
+                vlk_base::addr::format(function.addr),
+                function.name.as_deref().unwrap_or("-"),
+                describe(&old, &new, ret)
+            );
+            return (runs, Some(difference));
+        }
+        runs += 1;
+    }
+    (runs, None)
+}
+
+/// Gives the code for a run what the declarations and the code of callees tell, which the
+/// instructions do not: what each call passes, which do not return, and where the result is.
+/// Whether that is in registers of the machine.
+fn take_what_is_known(raw: &mut vlk_ir::ir::FunctionIr, read: &vlk_ir::ir::FunctionIr) -> bool {
+    use vlk_ir::ir::{Stmt, StmtKind, is_temp, visit};
+    let named = |stmt: &Stmt| {
+        let mut registers = rustc_hash::FxHashSet::default();
+        visit::collect_statement_reads(stmt, &mut registers);
+        !registers.into_iter().any(is_temp)
+    };
+    let stmts = || read.code.blocks.iter().flat_map(|block| &block.stmts);
+    let calls: BTreeMap<u64, &Stmt> = stmts()
+        .filter(|stmt| stmt.call().is_some() && named(stmt))
+        .filter_map(|stmt| Some((stmt.at?, stmt)))
+        .collect();
+    let ends: BTreeSet<u64> = (read.code.blocks.iter())
+        .flat_map(|block| block.stmts.windows(2))
+        .filter(|pair| matches!(pair[1].kind, StmtKind::Trap(_)) && pair[0].call().is_some())
+        .filter_map(|pair| pair[0].at)
+        .collect();
+    let returned = stmts().find(|stmt| matches!(stmt.kind, StmtKind::Ret { .. }));
+    let returned = returned.filter(|stmt| named(stmt));
+    for block in &mut raw.code.blocks {
+        for stmt in &mut block.stmts {
+            if let Some(known) = stmt.at.and_then(|at| calls.get(&at))
+                && stmt.call().is_some()
+            {
+                *stmt = (*known).clone();
+            }
+        }
+        let end = (block.stmts.iter())
+            .position(|stmt| stmt.call().is_some() && stmt.at.is_some_and(|at| ends.contains(&at)));
+        if let Some(end) = end {
+            block.stmts.truncate(end + 1);
+            block
+                .stmts
+                .push(Stmt::from(StmtKind::Trap(vlk_ir::ir::Trap::Other)));
+        }
+        if let Some(last) = block.stmts.last_mut()
+            && matches!(last.kind, StmtKind::Ret { .. })
+            && let Some(returned) = returned
+        {
+            *last = returned.clone();
+        }
+    }
+    returned.is_some()
+}
+
+/// `ir` without the steps that keep the address of each instruction in a register.
+fn without_addresses(ir: &vlk_ir::ir::FunctionIr) -> vlk_ir::ir::FunctionIr {
+    use vlk_ir::ir::{StmtKind, VALUE_BASE};
+    let mut steps = ir.clone();
+    for block in &mut steps.code.blocks {
+        block.stmts.retain(
+            |stmt| !matches!(&stmt.kind, StmtKind::Assign { dest, .. } if dest.index >= VALUE_BASE),
+        );
+    }
+    steps
 }
