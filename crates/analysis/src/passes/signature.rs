@@ -276,11 +276,11 @@ fn single_argument(parameters: &[CType], position: usize) -> bool {
 }
 
 /// Passes only the low half of a register to a callee that takes a
-/// single-precision float in it, also where the float was written there and
-/// the rest is left of a parameter, as `cvtsi2ss xmm0, eax` leaves it.
+/// single-precision float in it, also where it is a copy of a parameter, or where the float
+/// was written there and the rest is left of one, as `cvtsi2ss xmm0, eax` leaves it.
 fn narrow_single_arguments(ir: &mut FunctionIr, singles: &BTreeMap<u64, Vec<usize>>) {
     let isa = ir.isa;
-    let floats: FxHashSet<RegisterIndex> = ir
+    let mut floats: FxHashSet<RegisterIndex> = ir
         .declaration
         .params
         .iter()
@@ -289,6 +289,16 @@ fn narrow_single_arguments(ir: &mut FunctionIr, singles: &BTreeMap<u64, Vec<usiz
         .filter(|index| vlk_arch::arch::vector_half(isa, *index).is_some())
         .collect();
     for stmt in ir.code.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
+        if let StmtKind::Assign {
+            dest,
+            value: Expr::Reg { index, width: 64 },
+            ..
+        } = &stmt.kind
+            && dest.width == 64
+            && floats.contains(index)
+        {
+            floats.insert(dest.index);
+        }
         let Some(Call {
             target: Some(target),
             through: None,

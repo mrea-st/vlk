@@ -374,6 +374,19 @@ impl Stmt {
         }
         .into()
     }
+
+    /// A call into software of a higher privilege, as `text` says it, of which the registers
+    /// it uses are not known. It comes back on the stack it was made from.
+    pub fn privileged(text: impl Into<String>, isa: vlk_base::target::Isa) -> Self {
+        let sp = vlk_arch::arch::stack_pointer(isa);
+        let registers = vlk_arch::arch::machine_registers();
+        StmtKind::Unsupported {
+            text: text.into(),
+            writes: Some(registers.filter(|register| *register != sp).collect()),
+            reads: None,
+        }
+        .into()
+    }
 }
 
 impl Call {

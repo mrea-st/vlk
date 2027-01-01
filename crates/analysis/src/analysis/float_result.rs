@@ -679,6 +679,9 @@ fn returned_precision(
     stmt: &Stmt,
     callee_float: &dyn Fn(u64) -> u8,
 ) -> Option<Precision> {
+    if let Some(message) = stmt.call()?.message {
+        return super::messages::result_type(image, message)?.precision();
+    }
     match prototypes::called(image, stmt) {
         Some(prototype) => prototype.ret.precision(),
         None => match callee_float(crate::lift::called(image, stmt)?) {

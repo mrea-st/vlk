@@ -1637,3 +1637,24 @@ fn parameters_of_o32_beside_stored_floats_keep_their_places() {
         "last(1, 2, 3) == 4 && third(1, 5, 9) == 7 && call(6) == 11",
     );
 }
+
+/// The second word of a parameter that the function only hands on is no padding before the
+/// next one of two words.
+#[test]
+fn a_word_handed_on_before_a_pair_is_a_parameter() {
+    let source = "extern int put(int, int, int, int, int);\n\
+        __attribute__((noinline)) int deep(unsigned long long s, unsigned long long p, int t) {\n\
+            return put(s, (s >> 32) + 1, p, p >> 32, t) + 1; }\n\
+        int shallow(unsigned long long s, unsigned long long n, int t) {\n\
+            return deep(s & ~0xfffull, (n + (s & 0xfff) + 0xfff) >> 12, t); }\n";
+    let flags = ["--target=armv7-linux-gnueabi", "-O2"];
+    let Some(mut binary) = common::compiler::object("handed-word", &flags, source) else {
+        return;
+    };
+    let code = common::printed(&mut binary, "shallow");
+    assert!(
+        code.contains("shallow(int32_t a0, int32_t a1, uint64_t a2, uint32_t a3) {"),
+        "{code}"
+    );
+    assert!(!code.contains("on entry"), "{code}");
+}

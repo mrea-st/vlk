@@ -89,8 +89,6 @@ pub(super) fn record(ir: &mut FunctionIr, program: &Program) {
                 });
         }
         if seen.insert(target) {
-            callee.lists_arguments = image.go_code(ir.addr)
-                && vlk_loader::loader::go::argument_registers(image, target).is_some();
             callee.word = summary.narrow_return
                 && convention.result_extension(&CType::I32).is_none()
                 && image

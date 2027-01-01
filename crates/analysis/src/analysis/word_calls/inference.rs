@@ -580,6 +580,9 @@ struct Observed {
     /// Whether the function keeps the address of the argument registers it saved, up to the
     /// last one, which is how a list of further arguments starts.
     list: bool,
+    /// The argument words still in their registers at the calls of functions whose parameters
+    /// are not known, one bit for each.
+    kept: Vec<(u64, u64)>,
 }
 
 /// The ids of values that two paths meet as, apart from those of sums and
@@ -1554,6 +1557,16 @@ impl Evidence {
             list,
         }) = declared
         else {
+            if let Some(target) = target {
+                let words = 0..crate::conventions::words::register_words(self.convention);
+                let kept = words.filter(|word| {
+                    let register =
+                        crate::conventions::words::argument_register(self.convention, *word);
+                    (state.registers.get(&register)).is_some_and(|held| held.word == Some(*word))
+                });
+                let kept = kept.fold(0, |kept, word| kept | 1 << word);
+                observed.kept.push((target, kept));
+            }
             state.invalidate_call_registers(*convention);
             // Either result register may hold what the callee returned.
             if target.is_none_or(|target| super::undeclared(image, target)) {
@@ -2318,6 +2331,7 @@ fn infer(program: &Program, address: u64, size: u64, depth: u8) -> Option<Declar
         written,
         handed,
         list,
+        kept,
     } = observed;
     let nothing = evidence.floats.is_some()
         && evidence.used & 1 == 0
@@ -2371,6 +2385,16 @@ fn infer(program: &Program, address: u64, size: u64, depth: u8) -> Option<Declar
             found,
             crate::conventions::runtime::float_abi_at(image, address),
         );
+    }
+    // A word before a pair is no padding where a function that reads it gets it.
+    let padding = (evidence.pairs | passed_pairs) >> 1 & !(evidence.reads | evidence.passed);
+    for (target, kept) in kept {
+        for word in (0..registers).filter(|word| (padding & kept) >> word & 1 != 0) {
+            let register = crate::conventions::words::argument_register(convention, word);
+            if crate::analysis::import_arguments::reads_parameter(program, target, register) {
+                evidence.passed |= 1 << word;
+            }
+        }
     }
     // A parameter of two words still in the result registers is returned whole where
     // another return shows a value of two words.

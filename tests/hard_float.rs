@@ -502,6 +502,21 @@ fn a_function_that_returns_two_floats_takes_the_pointer_it_reads_through() {
     common::compiler::compiles("float-pair-pointer", &code);
 }
 
+/// The type the body shows of a parameter on the stack is that of its declaration.
+#[test]
+fn a_function_that_returns_four_floats_takes_a_pointer_from_the_stack() {
+    let source = "struct s { int x, y; float f; }; struct four { float a, b, c, d; };\n\
+        struct four all(struct s *a, struct s *b, struct s *c, struct s *d, struct s *e) {\n\
+            struct four q = { e->f * a->f, b->f, c->f + e->x, d->f }; e->y = 3; return q; }\n";
+    let flags = ["--target=thumbv7em-none-eabihf", "-mcpu=cortex-m4", "-O2"];
+    let Some(mut binary) = common::compiler::object("four-floats-pointer", &flags, source) else {
+        return;
+    };
+    let code = common::printed(&mut binary, "all");
+    assert!(code.contains(" *a4) {"), "{code}");
+    common::compiler::compiles("four-floats-pointer", &code);
+}
+
 /// Nothing is put in r0 for the calls, and nothing reads it after them.
 #[test]
 fn a_register_only_left_alone_is_no_parameter_beside_floats() {

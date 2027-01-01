@@ -5,7 +5,7 @@ use std::sync::Arc;
 use vlk_arch::arch::RegisterIndex;
 use vlk_ir::ir::cfg::Cfg;
 use vlk_ir::ir::visit::{for_each_expr_read, statement_writes_register};
-use vlk_ir::ir::{Call, Expr, FunctionIr, Stmt, StmtKind};
+use vlk_ir::ir::{Call, Expr, FunctionIr, Message, Stmt, StmtKind};
 use vlk_loader::loader::Image;
 use vlk_types::types::{
     AbiLocation, AbiPiece, CType, Convention, DeclaredSignature, Passing, RegisterClass,
@@ -28,6 +28,13 @@ pub(super) fn declared(ir: &FunctionIr, image: &Image) -> Vec<DeclaredCall> {
         }
     }
     found
+}
+
+/// What the methods of the program with the selector of `message` return.
+pub(super) fn result_type(image: &Image, message: Message) -> Option<CType> {
+    let selector = image.objc_selectors.get(&message.selector?)?;
+    let (types, _) = image.selector_types(selector)?;
+    crate::conventions::declared::result_type(&types)
 }
 
 fn declared_at(

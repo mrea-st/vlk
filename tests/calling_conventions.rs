@@ -2498,3 +2498,32 @@ fn a_function_that_returns_nothing_keeps_what_two_registers_are_left_with() {
         assert!(code.contains("\nvoid left("), "{target}: {code}");
     }
 }
+
+/// Code for Apple's processors keeps a float across a call by copying its whole register.
+#[test]
+fn a_float_kept_in_another_register_is_a_float() {
+    let source = "float ext(float);
+float kept(float x, float y) { return ext(x) * y; }
+float looped(float x, float y, int n) {
+    float sum = 0;
+    while (n--) sum += ext(sum) * y;
+    return sum + x;
+}
+double wide(float x, double y) { return ext(x) * y; }
+double returned(float x, double y) { ext(x); return y; }
+";
+    let flags = ["--target=arm64-apple-macos13", "-O2"];
+    let Some(mut binary) = common::compiler::object("kept-float", &flags, source) else {
+        return;
+    };
+    for (function, declared) in [
+        ("_kept", "(double a0, float a1)"),
+        ("_looped", "float a1, float a2)"),
+        ("_wide", "(double a0, double a1)"),
+        ("_returned", "(double a0, double a1)"),
+    ] {
+        let address = binary.find(function).expect("the function").addr;
+        let code = binary.decompile(address, None).expect("pseudo-C");
+        assert!(code.contains(declared), "{function}: {code}");
+    }
+}

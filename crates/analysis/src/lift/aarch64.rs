@@ -689,7 +689,9 @@ fn lift_instruction(lifter: &mut Lifter, instruction: &Instruction, pc: u64) -> 
                 _ => PrivilegedCall::Monitor,
             };
             let number = immediate(operands[0])? as u32;
-            lifter.out.privileged_call(call, number, pc);
+            lifter
+                .out
+                .privileged_call(vlk_base::target::Isa::AArch64, call, number, pc);
         }
         _ => system::lift(lifter, instruction)?,
     }

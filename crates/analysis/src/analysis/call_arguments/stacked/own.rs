@@ -361,7 +361,10 @@ impl Own {
     ) {
         match &stmt.kind {
             StmtKind::Assign { value, .. } => {
-                self.read(at, state, value, state.value(value).in_frame().is_none());
+                let keeps = state.value(value).in_frame().is_none();
+                let stmts = &code.blocks[at.block].stmts;
+                let lowers = keeps && lowers_stack(code.isa, stmts, at.position);
+                self.read(at, state, value, keeps && !lowers);
             }
             StmtKind::Store {
                 addr, value, width, ..
@@ -441,6 +444,26 @@ impl Own {
             self.read(at, state, child, keeps);
         }
     }
+}
+
+/// Whether the statement at `position` takes memory of a computed size from the stack: what
+/// it takes that from is the stack pointer from then on, and no address of what lies above.
+fn lowers_stack(isa: Isa, stmts: &[Stmt], position: usize) -> bool {
+    use vlk_ir::ir::visit::{statement_writes_register, unmasked};
+    let sp = vlk_arch::arch::stack_pointer(isa);
+    let bits = u32::from(vlk_arch::arch::pointer_bits(isa));
+    let StmtKind::Assign { dest: taken, value } = &stmts[position].kind else {
+        return false;
+    };
+    let becomes = |stmt: &&Stmt| {
+        matches!(&stmt.kind, StmtKind::Assign { dest, value } if dest.index == sp
+            && matches!(unmasked(value, bits), Expr::Reg { index, .. } if *index == taken.index))
+    };
+    let mut after = stmts[position + 1..].iter();
+    crate::analysis::allocations::subtracts(value)
+        && (taken.index == sp
+            || (after.find(|stmt| becomes(stmt) || statement_writes_register(stmt, taken.index)))
+                .is_some_and(|stmt| becomes(&stmt)))
 }
 
 /// Whether the register for the address of a result only had the stack pointer for the code to

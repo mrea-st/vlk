@@ -79,21 +79,26 @@ fn physical(ir: &FunctionIr, register: RegisterIndex) -> Param {
 }
 
 /// Names the logical parameters of `plan` as the source does where C and the names in
-/// `taken` allow it.
+/// `taken` allow it. One of its own register or slot that the body shows to be a pointer is
+/// declared as one.
 pub(super) fn name_parameters(plan: &mut abi_plan::Plan, ir: &FunctionIr, taken: &mut Names<'_>) {
     for &abi_plan::Fixed { position, register } in &plan.fixed {
-        plan.params[position].0 = match register {
-            Some(register) => physical(ir, register).name,
-            None => ir
-                .declaration
-                .stack_params
-                .iter()
+        let (name, ty) = match register {
+            Some(register) => {
+                let param = physical(ir, register);
+                (param.name, param.ty)
+            }
+            None => (ir.declaration.stack_params.iter())
                 .find(|param| param.position == position)
-                .expect("a stack parameter the plan keeps")
-                .name
-                .clone(),
+                .map(|param| (param.name.clone(), param.ty.clone()))
+                .expect("a stack parameter the plan keeps"),
         };
-        taken.insert(plan.params[position].0.clone());
+        taken.insert(name.clone());
+        let declared = &mut plan.params[position];
+        declared.0 = name;
+        if ty.is_pointer() && declared.1.integer().is_some() {
+            declared.1 = ty;
+        }
     }
     if plan.words {
         taken.extend(

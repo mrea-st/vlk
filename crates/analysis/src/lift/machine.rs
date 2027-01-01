@@ -350,16 +350,17 @@ impl Emitter {
 
     /// Adds a call into software of a higher privilege. The call is certain; which registers
     /// it uses is for that software to say.
-    pub(super) fn privileged_call(&mut self, call: PrivilegedCall, number: u32, pc: u64) {
+    pub(super) fn privileged_call(&mut self, isa: Isa, call: PrivilegedCall, number: u32, pc: u64) {
         self.push_writing(Stmt::machine(
             MachineInstruction::ArmPrivilegedCall { call, number },
             Vec::new(),
             Vec::new(),
         ));
-        self.stmts.push(Stmt::unsupported(format!(
+        let text = format!(
             "registers that {} {number:#x} takes and gives back at {pc:#x}",
             call.mnemonic()
-        )));
+        );
+        self.stmts.push(Stmt::privileged(text, isa));
     }
 
     pub(super) fn store(&mut self, addr: Expr, value: Expr, width: u8) {

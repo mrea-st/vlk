@@ -304,11 +304,15 @@ pub(super) fn lift(lifter: &mut Lifter, ins: &Instruction) -> Option<()> {
             lifter
                 .out
                 .push_writing(Stmt::machine(instruction, Vec::new(), Vec::new()));
-            lifter.out.stmts.push(Stmt::unsupported(format!(
+            let text = format!(
                 "registers that {} takes and gives back at {:#x}",
                 call.text(),
                 ins.ip()
-            )));
+            );
+            lifter
+                .out
+                .stmts
+                .push(Stmt::privileged(text, lifter.image.isa));
             Some(())
         }
         // A store past the caches is a store.

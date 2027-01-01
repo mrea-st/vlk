@@ -34,9 +34,6 @@ pub struct Callee {
     pub result_address: bool,
     /// The type of the float it returns in the float return register.
     pub float_return: Option<CType>,
-    /// The function data of a Go function lists the registers of its arguments: a call
-    /// passes no more.
-    pub lists_arguments: bool,
     /// The positions of the arguments a Go function takes in floating-point registers.
     pub floats: Vec<usize>,
     pub float_bits: Option<FloatBits>,

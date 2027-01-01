@@ -182,22 +182,9 @@ fn shifted(value: &Expr, index: RegisterIndex) -> bool {
     second || parts.any(|part| shifted(part, index))
 }
 
-/// Whether the arguments `call` lists are those its callee takes, and their number is no
-/// estimate.
-fn lists_arguments(ir: &FunctionIr, call: &Call) -> bool {
-    if call.undecided {
-        return false;
-    }
-    call.message
-        .is_some_and(|message| message.selector.is_some())
-        || call.formatted
-        || call.through.is_none()
-            && (call.target.and_then(|target| ir.callee(target)))
-                .is_some_and(|callee| callee.lists_arguments || callee.signature.is_some())
-}
-
 /// The registers read after each call through a pointer. A later call reads those of its
-/// arguments only where it [`lists_arguments`].
+/// arguments only where the code tells which it passes, or moved them there: what a call left
+/// in an argument register may be no argument of the next.
 fn read_after(ir: &FunctionIr) -> Vec<(&Stmt, FxHashSet<RegisterIndex>)> {
     let through_pointer = |stmt: &Stmt| {
         matches!(stmt.call(), Some(Call { target, through, convention, .. })
@@ -214,6 +201,20 @@ fn read_after(ir: &FunctionIr) -> Vec<(&Stmt, FxHashSet<RegisterIndex>)> {
     {
         return found;
     }
+    let stmts = ir.code.blocks.iter().flat_map(|block| &block.stmts);
+    let outputs = stmts.flat_map(|stmt| stmt.call_outputs());
+    let left_in: FxHashMap<RegisterIndex, RegisterIndex> = outputs
+        .map(|output| (output.dest.index, output.register))
+        .collect();
+    let in_place = |call: &Call, position: usize, value: &Expr| {
+        let mut reads = FxHashSet::default();
+        vlk_ir::ir::visit::collect_reads(value, &mut reads);
+        let own = call.convention.arguments().get(position);
+        reads
+            .iter()
+            .filter_map(|read| left_in.get(read))
+            .any(|left| own == Some(left) || call.convention.float_arguments().contains(left))
+    };
     let step = |stmt: &Stmt, live: &mut FxHashSet<RegisterIndex>| {
         let (writes, mut reads) = vlk_ir::ir::visit::statement_registers(stmt);
         if let Some(call) = stmt.call() {
@@ -221,8 +222,8 @@ fn read_after(ir: &FunctionIr) -> Vec<(&Stmt, FxHashSet<RegisterIndex>)> {
             if let Some(through) = &call.through {
                 vlk_ir::ir::visit::collect_reads(through, &mut reads);
             }
-            if lists_arguments(ir, call) {
-                for value in call.args.iter().flatten() {
+            for (position, value) in call.args.iter().flatten().enumerate() {
+                if !(call.undecided && in_place(call, position, value)) {
                     vlk_ir::ir::visit::collect_reads(value, &mut reads);
                 }
             }
@@ -347,6 +348,30 @@ mod tests {
             [32, 34, 36].map(|register| float(register, "double"))
         );
         assert!(results_read(&[0], 8).is_empty());
+    }
+
+    #[test]
+    fn a_later_call_reads_what_is_moved_into_its_arguments() {
+        // x0 and x1, then d0.
+        let passed = |args: &[RegisterIndex], undecided: bool| {
+            let convention = Convention::Aapcs64;
+            let first = Stmt::from(Call {
+                outputs: vlk_ir::ir::fallback_call_outputs(convention, Isa::AArch64, None),
+                ..Call::through(Expr::reg(8, 64), convention)
+            });
+            let args = args.iter().map(|register| Expr::reg(*register, 64));
+            let second = Stmt::from(Call {
+                undecided,
+                ..Call::to(0x1000, convention).with_args(args.collect())
+            });
+            let stmts = vec![first.clone(), second, Stmt::ret(Expr::number(0))];
+            let found = read(&FunctionIr::single_block(Isa::AArch64, stmts));
+            of(&found, &first).map_or(0, <[_]>::len)
+        };
+        assert_eq!(passed(&[0, 1], false), 2);
+        assert_eq!(passed(&[0, 1], true), 0);
+        assert_eq!(passed(&[1], true), 2);
+        assert_eq!(passed(&[0, 32], true), 0);
     }
 
     #[test]

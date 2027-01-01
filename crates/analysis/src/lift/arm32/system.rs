@@ -79,16 +79,28 @@ impl Lifter<'_> {
                 self.assign(d, value);
             }
             Op::SupervisorCall(number) => {
-                self.out
-                    .privileged_call(PrivilegedCall::Supervisor, number, place.pc);
+                self.out.privileged_call(
+                    vlk_base::target::Isa::Arm32,
+                    PrivilegedCall::Supervisor,
+                    number,
+                    place.pc,
+                );
             }
             Op::HypervisorCall(number) => {
-                self.out
-                    .privileged_call(PrivilegedCall::Hypervisor, number.into(), place.pc);
+                self.out.privileged_call(
+                    vlk_base::target::Isa::Arm32,
+                    PrivilegedCall::Hypervisor,
+                    number.into(),
+                    place.pc,
+                );
             }
             Op::MonitorCall(number) => {
-                self.out
-                    .privileged_call(PrivilegedCall::Monitor, number.into(), place.pc);
+                self.out.privileged_call(
+                    vlk_base::target::Isa::Arm32,
+                    PrivilegedCall::Monitor,
+                    number.into(),
+                    place.pc,
+                );
             }
             // Those of the coprocessors 10 and 11 are floating-point instructions.
             Op::Coprocessor {

@@ -976,6 +976,19 @@ fn add_register_parameters(
         return;
     }
     drop_stored(&mut recovered, &ir.code.blocks, stored);
+    // A function that never returns saves the registers it has to keep and never restores them.
+    let sp = vlk_arch::arch::stack_pointer(isa);
+    let saved = |register: RegisterIndex| {
+        let stores = stored_at(&ir.code.blocks, &recovered.read_at[&register], register);
+        !convention.clobbered().contains(register)
+            && stores.is_some_and(|stores| {
+                stores.iter().all(|(block, position)| {
+                    matches!(&ir.code.blocks[*block].stmts[*position].kind,
+                        StmtKind::Store { addr, .. }
+                            if crate::passes::register_saves::slot(addr, sp).is_some())
+                })
+            })
+    };
     // A result register returned as it came, and read nowhere else, tells
     // of no argument: the function may as well return nothing.
     let passed_through = |register: RegisterIndex| {
@@ -989,6 +1002,7 @@ fn add_register_parameters(
     for &register in registers {
         if !recovered.inputs.contains(&register)
             || passed_through(register)
+            || saved(register)
             || signature.params.iter().any(|param| param.index == register)
         {
             continue;
@@ -1721,6 +1735,7 @@ fn register_inputs(
     let mut read_at: FxHashMap<RegisterIndex, Vec<(usize, usize)>> = FxHashMap::default();
     let mut incoming = vlk_types::types::Registers::default();
     let mut wide_inputs: FxHashSet<RegisterIndex> = FxHashSet::default();
+    let mut copies: Vec<(RegisterIndex, (usize, usize))> = Vec::new();
     let known_inputs =
         vlk_ir::ir::cfg::closed(blocks, landing_pads, vlk_ir::ir::cfg::Closure::Branches);
     let cfg = if known_inputs {
@@ -1928,11 +1943,23 @@ fn register_inputs(
                             .is_some_and(|read| read >> 32 != 0)
                             && !(handed(value) && takes_single(stmt, register))
                     }) {
-                        wide_inputs.insert(register);
+                        if whole_copy(stmt).is_some() && float_arguments.contains(&register) {
+                            copies.push((register, (index, position)));
+                        } else {
+                            wide_inputs.insert(register);
+                        }
                     }
                 }
             }
             written = written.union(writes[index][position]);
+        }
+    }
+    for (register, copy) in copies {
+        if !wide_inputs.contains(&register)
+            && !(known_inputs
+                && read_as_words(blocks, &cfg, &writes, convention, takes_single, copy))
+        {
+            wide_inputs.insert(register);
         }
     }
 
@@ -1943,6 +1970,101 @@ fn register_inputs(
         wide_inputs,
         known_inputs,
     }
+}
+
+/// The registers `stmt` copies from and to where it copies a whole one.
+fn whole_copy(stmt: &Stmt) -> Option<(RegisterIndex, RegisterIndex)> {
+    match &stmt.kind {
+        StmtKind::Assign {
+            dest: vlk_ir::ir::RegRef { index, width: 64 },
+            value:
+                Expr::Reg {
+                    index: source,
+                    width: 64,
+                },
+            ..
+        } => Some((*source, *index)),
+        _ => None,
+    }
+}
+
+/// Whether nothing reads more than the low 32 bits of what the copy at `start` sets, as of a
+/// float that is kept in another register. `writes` are the registers each statement writes.
+fn read_as_words(
+    blocks: &[Block],
+    cfg: &Cfg,
+    writes: &[Vec<Registers>],
+    convention: Convention,
+    takes_single: &dyn Fn(&Stmt, RegisterIndex) -> bool,
+    start: (usize, usize),
+) -> bool {
+    let mut entered = vec![Registers::default(); blocks.len()];
+    let Some((_, copy)) =
+        whole_copy(&blocks[start.0].stmts[start.1]).filter(|(_, copy)| *copy < Registers::LIMIT)
+    else {
+        return false;
+    };
+    let mut pending = vec![(start.0, start.1 + 1, Registers::from_iter([copy]))];
+    while let Some((index, from, mut held)) = pending.pop() {
+        let mut unwound = held;
+        for (stmt, written) in blocks[index].stmts.iter().zip(&writes[index]).skip(from) {
+            let mut copied = None;
+            for register in held.iter() {
+                match whole_copy(stmt) {
+                    Some((source, dest)) if source == register => copied = Some(dest),
+                    _ if reads_past_word(stmt, register, convention, takes_single) => return false,
+                    _ => {}
+                }
+            }
+            held = held.difference(*written);
+            if let Some(copy) = copied {
+                if copy >= Registers::LIMIT {
+                    return false;
+                }
+                held.insert(copy);
+            }
+            unwound = unwound.union(held);
+        }
+        let branches = cfg.branches(index).iter().map(|next| (next, held));
+        let pads = cfg.landing_pads(index).iter().map(|pad| (pad, unwound));
+        for (next, held) in branches.chain(pads) {
+            let known = entered[*next];
+            entered[*next] = known.union(held);
+            if entered[*next] != known {
+                pending.push((*next, 0, entered[*next]));
+            }
+        }
+    }
+    true
+}
+
+/// Whether `stmt` may read more than the low 32 bits of `register`.
+fn reads_past_word(
+    stmt: &Stmt,
+    register: RegisterIndex,
+    convention: Convention,
+    takes_single: &dyn Fn(&Stmt, RegisterIndex) -> bool,
+) -> bool {
+    match &stmt.kind {
+        StmtKind::Unsupported { .. } => return true,
+        StmtKind::Ret { .. } if convention.results().contains(&register) => return true,
+        StmtKind::Call(call)
+            if call.args.is_none() && call.convention.float_arguments().contains(&register) =>
+        {
+            return true;
+        }
+        _ => {}
+    }
+    let kept = |(output, source): (usize, RegisterIndex)| {
+        let dest = stmt.call_outputs()[output].dest;
+        source == register && dest.index != source && dest.width > 32
+    };
+    stmt.preserved_output_sources().into_iter().any(kept)
+        || crate::ssa::needed_by(stmt, register) >> 32 != 0
+            && !(stmt.operands().into_iter().all(|operand| {
+                matches!(operand, Expr::Reg { .. })
+                    || !vlk_ir::ir::visit::reads_register(operand, register)
+            }) && takes_single(stmt, register))
 }
 
 /// Whether the convention is one of 64-bit Arm or RISC-V, whose results come back in the

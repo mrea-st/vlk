@@ -1741,6 +1741,45 @@ fn a_store_stored_over_before_any_read_reads_no_argument() {
 }
 
 #[test]
+fn a_register_pushed_for_alignment_is_no_argument_beside_memory_of_a_computed_size() {
+    let code = [
+        // push {r3, r4, r7, lr}; add r7, sp, #0; bic r1, r1, #7; sub sp, sp, r1; mov r0, sp;
+        // bl 0x100; mov sp, r7; pop {r3, r4, r7, pc}
+        0xe92d_4098_u32,
+        0xe28d_7000,
+        0xe3c1_1007,
+        0xe04d_d001,
+        0xe1a0_000d,
+        0xeb00_0039,
+        0xe1a0_d007,
+        0xe8bd_8098,
+    ];
+    let bytes: Vec<u8> = code.iter().flat_map(|word| word.to_le_bytes()).collect();
+    let size = bytes.len() as u64;
+    let image = vlk_loader::loader::Image::from_code(Isa::Arm32, 0, bytes);
+    let program = vlk_program::program::Program::new(image);
+    let summaries = |_| vlk_program::program::Summary::default();
+    let blocks = crate::lift::lift_unpaired(&program, 0, size, &Default::default(), &summaries);
+    let signature = super::recover(&blocks.unwrap(), Isa::Arm32, Convention::Aapcs32, false);
+    let params: Vec<_> = signature.params.iter().map(|param| param.index).collect();
+    assert_eq!(params, [0, 1]);
+}
+
+#[test]
+fn a_register_pushed_for_alignment_is_no_argument_beside_a_supervisor_call() {
+    // push {r3, r4, r5, lr}; svc 0; mov r0, #0; pop {r3, r4, r5, pc}
+    let code = [0xe92d_4038_u32, 0xef00_0000, 0xe3a0_0000, 0xe8bd_8038];
+    let bytes: Vec<u8> = code.iter().flat_map(|word| word.to_le_bytes()).collect();
+    let size = bytes.len() as u64;
+    let image = vlk_loader::loader::Image::from_code(Isa::Arm32, 0, bytes);
+    let program = vlk_program::program::Program::new(image);
+    let summaries = |_| vlk_program::program::Summary::default();
+    let blocks = crate::lift::lift_unpaired(&program, 0, size, &Default::default(), &summaries);
+    let signature = super::recover(&blocks.unwrap(), Isa::Arm32, Convention::Aapcs32, false);
+    assert!(signature.params.is_empty());
+}
+
+#[test]
 fn a_variadic_call_without_a_format_reads_its_fixed_arguments() {
     let program = vlk_program::program::Program::new(vlk_loader::loader::Image::from_code(
         Isa::AArch64,
@@ -1858,6 +1897,31 @@ fn a_result_register_only_returned_is_no_register_parameter() {
         );
         let takes_rax = signature.params.iter().any(|param| param.index == 0);
         assert_eq!(takes_rax, takes);
+    }
+}
+
+#[test]
+fn a_register_only_saved_in_the_frame_is_no_register_parameter() {
+    let store = |addr| Stmt::store(addr, Expr::reg(3, 64), 8);
+    let frame = Expr::bin(BinOp::Sub, Expr::reg(4, 64), Expr::number(8));
+    for (stmts, takes) in [
+        (vec![store(frame.clone()), Stmt::trap()], false),
+        (vec![store(Expr::reg(7, 64)), Stmt::trap()], true),
+        (vec![store(frame), Stmt::ret(Expr::reg(3, 64))], true),
+    ] {
+        let blocks = vec![Block { start: 0, stmts }];
+        let mut signature = recover(&blocks, Isa::X86_64, Convention::SysV, false);
+        super::add_register_parameters(
+            &mut signature,
+            &[0, 1, 2, 3],
+            &blocks,
+            &[],
+            Isa::X86_64,
+            Convention::SysV,
+            &|_| None,
+            Default::default(),
+        );
+        assert_eq!(signature.params.iter().any(|param| param.index == 3), takes);
     }
 }
 

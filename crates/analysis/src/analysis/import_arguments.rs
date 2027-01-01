@@ -2891,6 +2891,15 @@ fn reads_of(program: &Program, addr: u64, blocks: &[Block]) -> Arc<EntryReads> {
     })
 }
 
+/// Whether the function of the program at `addr` reads a parameter from `register`.
+pub(crate) fn reads_parameter(program: &Program, addr: u64, register: RegisterIndex) -> bool {
+    super::variadic::defined(program, addr)
+        && lifted(program, addr).is_some_and(|blocks| {
+            let read = reads_of(program, addr, &blocks);
+            read.parameters.contains(&register)
+        })
+}
+
 /// How many argument registers the named arguments of a variadic function take, where it is
 /// declared.
 fn declared_named(program: &Program, function: u64) -> Option<usize> {
