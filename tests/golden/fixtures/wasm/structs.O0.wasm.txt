@@ -11,9 +11,13 @@
 /* vlk prelude */
 #include <stdint.h>
 
-struct S1 { uint32_t f_0; uint32_t f_4; uint32_t f_8; uint32_t f_c; };
-struct S2 { uint8_t gap_0x0[0x4]; uint32_t f_4; int16_t f_8; uint8_t gap_0xa[0x2]; };
-struct S3 { uint32_t f_0; uint32_t f_4; };
+struct S_big_make_a0 { uint32_t f_0; uint32_t f_4; uint32_t f_8; uint32_t f_c; };
+struct S_big_sum_a0 { uint32_t f_0; uint32_t f_4; uint32_t f_8; uint32_t f_c; };
+struct S_point_add_a0 { uint32_t f_0; uint32_t f_4; };
+struct S_point_add_a1 { uint32_t f_0; uint32_t f_4; };
+struct S_point_add_a2 { uint32_t f_0; uint32_t f_4; };
+struct S_record_total_a0 { uint8_t gap_0x0[0x4]; uint32_t f_4; int16_t f_8; uint8_t gap_0xa[0x2]; };
+struct S_rect_area_a0 { uint32_t f_0; uint32_t f_4; uint32_t f_8; uint32_t f_c; };
 /* end vlk prelude */
 
 == 0x1000001fa __wasm_call_ctors
@@ -25,14 +29,14 @@ void __wasm_call_ctors(void) {
 == 0x1000001fd rect_area
 -- decompile
 /* vlk pseudo-C: rect_area @ 0x1000001fd */
-int32_t rect_area(struct S1 *a0) {
+int32_t rect_area(struct S_rect_area_a0 *a0) {
     return (a0->f_8 - a0->f_0) * (a0->f_c - a0->f_4);
 }
 
 == 0x100000238 record_total
 -- decompile
 /* vlk pseudo-C: record_total @ 0x100000238 */
-int32_t record_total(struct S2 *a0, int32_t a1) {
+int32_t record_total(struct S_record_total_a0 *a0, int32_t a1) {
     int32_t result = 0;
     for (int32_t i = 0; i < a1; i++) {
         result += a0[i].f_4 * a0[i].f_8;
@@ -43,10 +47,10 @@ int32_t record_total(struct S2 *a0, int32_t a1) {
 == 0x1000002bf point_add
 -- decompile
 /* vlk pseudo-C: point_add @ 0x1000002bf */
-void point_add(struct S3 *a0, struct S3 *a1, struct S3 *a2) {
-    struct S3 *v1 = a0;
-    struct S3 *v2 = a1;
-    struct S3 *v3 = a2;
+void point_add(struct S_point_add_a0 *a0, struct S_point_add_a1 *a1, struct S_point_add_a2 *a2) {
+    struct S_point_add_a0 *v1 = a0;
+    struct S_point_add_a1 *v2 = a1;
+    struct S_point_add_a2 *v3 = a2;
     v1->f_0 = v2->f_0 + v3->f_0;
     v1->f_4 = v2->f_4 + v3->f_4;
 }
@@ -54,8 +58,8 @@ void point_add(struct S3 *a0, struct S3 *a1, struct S3 *a2) {
 == 0x1000002e3 big_make
 -- decompile
 /* vlk pseudo-C: big_make @ 0x1000002e3 */
-void big_make(struct S1 *a0, uint32_t a1) {
-    struct S1 *v1 = a0;
+void big_make(struct S_big_make_a0 *a0, uint32_t a1) {
+    struct S_big_make_a0 *v1 = a0;
     v1->f_0 = a1;
     v1->f_4 = a1 + 1;
     v1->f_8 = a1 << 1;
@@ -65,7 +69,7 @@ void big_make(struct S1 *a0, uint32_t a1) {
 == 0x10000032c big_sum
 -- decompile
 /* vlk pseudo-C: big_sum @ 0x10000032c */
-int32_t big_sum(struct S1 *a0) {
+int32_t big_sum(struct S_big_sum_a0 *a0) {
     return a0->f_0 + a0->f_4 + a0->f_8 + a0->f_c;
 }
 

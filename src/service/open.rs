@@ -331,6 +331,14 @@ impl Binary {
         if classifications(&current) == classifications(&self.project)
             && options_with_project(&options, current.as_ref())? == self.options
         {
+            let names = |project: &Option<Project>| -> Vec<Annotation> {
+                let names = project.iter().flat_map(Project::structure_names);
+                names.cloned().collect()
+            };
+            if names(&current) != names(&self.project) {
+                self.derived.shared_analyses.clear();
+                self.derived.given = None;
+            }
             self.project = current;
             self.derived.prepared = OnceLock::new();
             self.derived.declared_signatures = None;

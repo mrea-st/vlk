@@ -1,5 +1,6 @@
 // @ts-check
 // The right side: what is chosen, and one answer about it.
+import { linesWith } from "./engine.js";
 import { List } from "./list.js";
 import { setOpen } from "./panes.js";
 import { bodyOf, choose, go, kind, lineOf, state, view } from "./state.js";
@@ -182,8 +183,9 @@ const rowsOfUses = () => uses.users.flatMap((user) => [user, ...(user.rows ?? []
 
 async function usersOf(ref) {
   if (uses.ref !== ref) {
-    const users = await state.program.users(ref);
-    uses = { ref, users: users.map(([user]) => ({ heading: true, user, place: { ref } })) };
+    const known = state.here?.usersOf?.get(ref);
+    const users = known ?? (await state.program.users(ref)).map(([user]) => user);
+    uses = { ref, users: users.map((user) => ({ heading: true, user, place: { ref } })) };
   }
   return rowsOfUses();
 }
@@ -229,12 +231,13 @@ async function findInView() {
 get("uses").addEventListener("scroll", findPlaces);
 new ResizeObserver(findPlaces).observe(get("uses"));
 
-const usesHere = (ref, { address, lines }) =>
-  lines.flatMap(([, , tokens], at) =>
-    tokens.some(([, , target]) => target === ref)
-      ? [{ user: address, line: at + 1, tokens: excerpt(tokens, ref), place: { ref, line: at + 1 } }]
-      : [],
-  );
+const usesHere = (ref, body) =>
+  linesWith(ref, body).map(([line, tokens]) => ({
+    user: body.address,
+    line,
+    tokens: excerpt(tokens, ref),
+    place: { ref, line },
+  }));
 
 /** An import has no code to go to; its row leads to the first call. */
 const called = ({ address: from, calls }) =>

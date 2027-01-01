@@ -26,13 +26,13 @@ pub fn short_name(name: &str) -> String {
     }
 }
 
-/// The name a function's own structures start with: its short name, which another
-/// function may have too.
-pub fn structure_prefix(name: Option<&str>, addr: u64) -> String {
-    match name {
-        Some(name) => super::sanitize(&short_name(name)),
-        None => format!("sub_{addr:x}"),
-    }
+/// `name`, or `name` with the first numeric suffix that is not `taken`.
+pub fn vacant(name: &str, taken: impl Fn(&str) -> bool) -> String {
+    let suffixed = (2u64..).map(|suffix| format!("{name}_{suffix}"));
+    std::iter::once(name.to_owned())
+        .chain(suffixed)
+        .find(|name| !taken(name))
+        .expect("a suffix is free")
 }
 
 fn matching_angle_close(text: &str) -> Option<usize> {

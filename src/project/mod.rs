@@ -2,6 +2,7 @@ mod apply;
 pub use apply::origins;
 pub(crate) use apply::{Prepared, called, scalar_parameters, targets};
 mod storage;
+mod structures;
 mod types;
 
 use std::path::Path;
@@ -10,9 +11,11 @@ use vlk_arch::arch::RegisterIndex;
 use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, ProjectError, Result};
+use crate::types::{is_numbered_member, is_recovered_tag};
 
 pub(crate) use storage::{changed, load_at, no_file, passed_over, update_cached};
 pub use storage::{load, member_path, path, read, text, update};
+pub use structures::{Offset, Place};
 pub(crate) use types::Layout;
 pub use types::is_name;
 
@@ -52,6 +55,19 @@ pub enum Target {
     Signature {
         #[serde(with = "address")]
         function: u64,
+    },
+    /// A recovered structure, or that of the elements of its array at an offset.
+    Structure {
+        place: Place,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        element: Option<Offset>,
+    },
+    /// The member of one at an offset.
+    Member {
+        place: Place,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        element: Option<Offset>,
+        offset: Offset,
     },
 }
 
@@ -175,8 +191,23 @@ impl Project {
                     format!("invalid C identifier: {name}"),
                 ));
             }
+            let kept = match (&entry.target, &entry.name) {
+                (Target::Structure { .. }, Some(name)) => is_recovered_tag(name).then_some(name),
+                (Target::Member { .. }, Some(name)) => is_numbered_member(name).then_some(name),
+                (Target::Declaration { name }, _) => {
+                    let tag = name.split_whitespace().next_back();
+                    tag.is_some_and(is_recovered_tag).then_some(name)
+                }
+                _ => None,
+            };
+            if let Some(name) = kept {
+                return Err(error(
+                    "reserved_name",
+                    format!("vlk gives such names to what it recovers: {name}"),
+                ));
+            }
             let valid = match &entry.target {
-                Target::Function { .. } => {
+                Target::Function { .. } | Target::Structure { .. } | Target::Member { .. } => {
                     entry.name.is_some() && entry.c_type.is_none() && entry.text.is_none()
                 }
                 Target::Parameter { .. } | Target::Local { .. } | Target::Global { .. } => {
@@ -311,6 +342,7 @@ mod tests {
             fields: vec![(0, crate::types::CType::I32)],
             size: Some(4),
             elements: vec![0],
+            names: Default::default(),
         });
         let mut project = Project {
             version: 1,

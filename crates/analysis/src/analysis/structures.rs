@@ -4,8 +4,7 @@ use vlk_arch::arch::RegisterIndex;
 use rustc_hash::{FxHashMap, FxHashSet};
 use vlk_arch::arch::{pointer_bits, pointer_bytes};
 use vlk_ir::ir::{BinOp, Expr, FunctionIr, Stmt, StmtKind};
-use vlk_program::program::Program;
-use vlk_types::types::{CType, Structure, structure_prefix};
+use vlk_types::types::{CType, Origin, Structure, vacant};
 
 use crate::types::declared_pointers::{
     declared_pointer_slots, declared_slots, declared_variables, parameter_loads,
@@ -22,32 +21,51 @@ pub(super) use accesses::{Accesses, Copies, Settings, constant_of, summed_consta
 pub(super) use members::{Indexed, place as place_members};
 pub use members::{Layout, element_name, extent};
 
-/// What the names of the structures of the function at `addr` start with: no other
-/// function's do, so that a program can define them all.
-pub(crate) fn prefix(program: &Program, name: Option<&str>, addr: u64) -> String {
-    let prefix = structure_prefix(name, addr);
-    let repeated = program.facts().repeated_prefixes.get_or_init(|| {
-        let mut seen = FxHashSet::default();
-        let functions = program.image().functions.values();
-        functions
-            .map(|function| structure_prefix(function.name.as_deref(), function.addr))
-            .filter(|prefix| !seen.insert(prefix.clone()))
-            .collect()
-    });
-    if repeated.contains(&prefix) {
-        format!("{prefix}_{addr:x}")
-    } else {
-        prefix
+/// The tag of the structure that `origin`, a place in `ir`, shows first.
+fn tag(ir: &FunctionIr, origin: Origin) -> String {
+    vacant(&origin.tag(), |tag| {
+        let mut definitions = ir.types.definitions.iter();
+        definitions.any(|known| known.name.split_whitespace().next_back() == Some(tag))
+    })
+}
+
+/// The positions of the parameters of `ir` in registers among all it has.
+pub(super) fn positions(ir: &FunctionIr) -> impl Iterator<Item = usize> + '_ {
+    let stack = &ir.declaration.stack_params;
+    (0..).filter(move |position| !stack.iter().any(|param| param.position == *position))
+}
+
+/// Gives the recovered structures that `ir` names the tags that `retag` makes of those they
+/// have.
+pub fn retag(ir: &mut FunctionIr, retag: &dyn Fn(&str) -> Option<String>) {
+    let (declaration, types) = (&mut ir.declaration, &mut ir.types);
+    let params = declaration.params.iter_mut().map(|param| &mut param.ty);
+    let stack = declaration.stack_params.iter_mut();
+    let fields = types.structures.iter_mut();
+    let fields = fields.flat_map(|structure| structure.fields.iter_mut().map(|(_, ty)| ty));
+    params
+        .chain(stack.map(|param| &mut param.ty))
+        .chain([&mut declaration.ret_type])
+        .chain(types.value_types.values_mut())
+        .chain(types.slot_types.values_mut())
+        .chain(types.data.iter_mut().map(|(_, ty, _)| ty))
+        .chain(fields)
+        .for_each(|ty| ty.retag(retag));
+    for structure in &mut types.structures {
+        if let Some(tag) = retag(&structure.name) {
+            structure.name = tag;
+        }
     }
+    let shared = std::mem::take(&mut types.shared_structures).into_iter();
+    types.shared_structures = shared.map(|tag| retag(&tag).unwrap_or(tag)).collect();
 }
 
 /// A pointer parameter read at several fixed offsets gets a structure, one field per
 /// offset; one indexed or stepped by multiples of one size points into an array of them.
-/// The names of the structures start with `function`; `mapped` tells whether something of
-/// the image lies at an address.
-pub(crate) fn recover(ir: &mut FunctionIr, function: &str, mapped: &dyn Fn(u64) -> bool) {
+/// `mapped` tells whether something of the image lies at an address.
+pub(crate) fn recover(ir: &mut FunctionIr, mapped: &dyn Fn(u64) -> bool) {
     let mut accesses = Accesses::of(ir);
-    let mut structures = parameter_structures(ir, function, &mut accesses, mapped);
+    let mut structures = parameter_structures(ir, &mut accesses, mapped);
     let declared = declared_slots(ir);
     let variables = declared_variables(ir, &declared);
     let declared_types: Vec<CType> = declared
@@ -58,17 +76,11 @@ pub(crate) fn recover(ir: &mut FunctionIr, function: &str, mapped: &dyn Fn(u64) 
     for (variable, ty) in variables {
         ir.types.value_types.insert(variable, ty);
     }
-    variable_structures(
-        ir,
-        function,
-        &mut accesses,
-        &mut structures,
-        &declared_types,
-    );
+    variable_structures(ir, &mut accesses, &mut structures, &declared_types);
     copied_parameters(ir, &accesses);
     declare_stack_parameters(ir);
     ir.types.slot_types.extend(declared);
-    slot_structures(ir, function, &accesses, &mut structures);
+    slot_structures(ir, &accesses, &mut structures);
     ir.types.structures.extend(structures);
 }
 
@@ -78,7 +90,6 @@ fn pointer_to(structure: &str) -> CType {
 
 fn parameter_structures(
     ir: &mut FunctionIr,
-    function: &str,
     accesses: &mut Accesses,
     mapped: &dyn Fn(u64) -> bool,
 ) -> Vec<Structure> {
@@ -94,6 +105,7 @@ fn parameter_structures(
         .collect();
     let mut structures = Vec::new();
     let pointer = pointer_bytes(ir.isa);
+    let positions: Vec<usize> = positions(ir).take(ir.declaration.params.len()).collect();
     for at in 0..ir.declaration.params.len() {
         let param = &ir.declaration.params[at];
         let untyped = matches!(&param.ty, CType::Int { bytes, .. } if *bytes == pointer);
@@ -115,7 +127,7 @@ fn parameter_structures(
             _ => continue,
         };
         let index = param.index;
-        let name = format!("{function}_{}", param.name);
+        let name = tag(ir, Origin::Parameter(ir.addr, positions[at]));
         let held = match (assigned.contains(&index), integer) {
             (true, _) => Held::InSlots,
             (false, true) => Held::MayBeIndex,
@@ -213,7 +225,6 @@ fn pointer_variables(ir: &FunctionIr, accesses: &Accesses) -> BTreeSet<RegisterI
 /// fields match share one structure.
 fn variable_structures(
     ir: &mut FunctionIr,
-    function: &str,
     accesses: &mut Accesses,
     structures: &mut Vec<Structure>,
     declared: &[CType],
@@ -254,7 +265,7 @@ fn variable_structures(
             }
             None => {
                 number += 1;
-                let name = format!("{function}_s{number}");
+                let name = tag(ir, Origin::Variable(ir.addr, number));
                 let (structure, inner) = layout.declare(&name, size, holders.clone());
                 structures.extend(inner);
                 layouts.read(structures);
@@ -303,12 +314,7 @@ impl Layouts {
 /// register's value, gets a structure as a variable does when the code reads through
 /// it at several fixed offsets. One stepped by a constant may point into an array, and
 /// is left alone.
-fn slot_structures(
-    ir: &mut FunctionIr,
-    function: &str,
-    accesses: &Accesses,
-    structures: &mut Vec<Structure>,
-) {
+fn slot_structures(ir: &mut FunctionIr, accesses: &Accesses, structures: &mut Vec<Structure>) {
     let frame = &accesses.frame;
     let mut layouts = Layouts::default();
     layouts.read(structures);
@@ -333,7 +339,7 @@ fn slot_structures(
             Some(at) => structures[at].name.clone(),
             None => {
                 let name = (1..)
-                    .map(|number| format!("{function}_s{number}"))
+                    .map(|number| tag(ir, Origin::Variable(ir.addr, number)))
                     .find(|name| !structures.iter().any(|known| known.name == *name))
                     .expect("an unused name");
                 let (structure, inner) = layout.declare(&name, None, Vec::new());

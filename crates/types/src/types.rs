@@ -6,18 +6,22 @@ pub mod abi;
 pub mod calls;
 mod convention;
 mod names;
+mod origin;
 mod placement;
 mod registers;
 pub mod unions;
 pub mod variadic;
 
+use std::borrow::Cow;
+use std::collections::BTreeMap;
 use std::fmt;
 use vlk_arch::arch::RegisterIndex;
 
 use vlk_arch::arch::DataModel;
 
 pub use convention::{CallKind, Convention, EntryAlignment, Extension};
-pub use names::{short_name, split_parameters, structure_prefix, without_generics};
+pub use names::{short_name, split_parameters, vacant, without_generics};
+pub use origin::{Origin, is_numbered_member, is_recovered_tag, split_element};
 pub use placement::Abi;
 pub use registers::Registers;
 
@@ -689,6 +693,23 @@ impl CType {
         }
     }
 
+    /// Gives the structures in it the tags that `retag` makes of those they have.
+    pub fn retag(&mut self, retag: &dyn Fn(&str) -> Option<String>) {
+        match self {
+            CType::Pointer(inner) | CType::Array(inner) => inner.retag(retag),
+            CType::Function { params, ret, .. } => {
+                let types = params.iter_mut().chain([&mut **ret]);
+                types.for_each(|ty| ty.retag(retag));
+            }
+            CType::Named(name) => {
+                if let Some(tag) = name.strip_prefix("struct ").and_then(retag) {
+                    *name = format!("struct {tag}");
+                }
+            }
+            CType::Void | CType::Int { .. } => {}
+        }
+    }
+
     /// Whether it is a pointer to `void`, whatever the qualifiers of that.
     #[must_use]
     pub fn is_void_pointer(&self) -> bool {
@@ -927,9 +948,20 @@ pub struct Structure {
     pub size: Option<u64>,
     /// The variables that point at the start of an element of that array.
     pub elements: Vec<RegisterIndex>,
+    /// The names a project gives its members, by their offsets.
+    pub names: BTreeMap<u64, String>,
 }
 
 impl Structure {
+    /// The name of the member at `offset`.
+    #[must_use]
+    pub fn member(&self, offset: u64) -> Cow<'_, str> {
+        match self.names.get(&offset) {
+            Some(name) => name.into(),
+            None => format!("f_{offset:x}").into(),
+        }
+    }
+
     fn layout(&self, structures: &[Structure]) -> String {
         let member = |structure: &Structure, pointed: bool| {
             if pointed {

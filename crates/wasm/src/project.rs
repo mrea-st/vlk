@@ -48,6 +48,46 @@ mod tests {
     }
 
     #[test]
+    fn a_structure_and_its_members_are_named_by_the_targets_of_their_words() {
+        const ADDRESS: u64 = 0x201240;
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/fixtures/metrics/structs.x86_64.O0.stripped.elf"
+        );
+        let bytes = std::fs::read(path).unwrap();
+        let mut binary = Binary::from_bytes("structs", bytes, &Default::default()).unwrap();
+        let words = |body: &Value| -> Vec<Value> {
+            let lines = body["lines"].as_array().unwrap().iter();
+            let tokens = lines.flat_map(|line| line[2].as_array().unwrap());
+            tokens.cloned().collect()
+        };
+        let body = crate::body::of(&mut binary, ADDRESS).unwrap();
+        let tag = "struct S_201240_a0";
+        assert!(words(&body).contains(&json!(["t", "S_201240_a0", tag])));
+        assert!(words(&body).contains(&json!(["v", "f_8", "S_201240_a0.f_8"])));
+        assert_eq!(body["users"][tag], json!(["0x201240"]));
+
+        let mut project: Value = serde_json::from_str(&text(&mut binary).unwrap()).unwrap();
+        project["annotations"] = json!([
+            { "target": body["structures"][tag], "name": "rectangle" },
+            { "target": body["members"]["S_201240_a0.f_8"], "name": "right" },
+        ]);
+        set(&mut binary, &project.to_string()).unwrap();
+        let named = crate::body::of(&mut binary, ADDRESS).unwrap();
+        assert_eq!(
+            named["structures"]["struct rectangle"],
+            body["structures"][tag]
+        );
+        let right = json!(["v", "right", "rectangle.right"]);
+        let places = words(&named).into_iter().filter(|word| *word == right);
+        assert_eq!(places.count(), 2);
+        assert_eq!(
+            named["members"]["rectangle.right"],
+            body["members"]["S_201240_a0.f_8"]
+        );
+    }
+
+    #[test]
     fn a_type_that_a_function_does_not_follow_is_told_with_its_target() {
         const ADDRESS: u64 = 0x1450;
         let mut binary = opened();

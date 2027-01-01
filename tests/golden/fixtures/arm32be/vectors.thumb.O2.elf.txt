@@ -51,7 +51,8 @@
 #include <stdint.h>
 
 struct block;
-struct S1 {
+struct S_copy_block_s1 { uint64_t f_0; uint64_t f_8; };
+struct S_gather_rgb_s1 {
     uint8_t f_0;
     uint8_t f_1;
     uint8_t f_2;
@@ -101,7 +102,6 @@ struct S1 {
     uint8_t f_2e;
     uint8_t f_2f;
 };
-struct S2 { uint64_t f_0; uint64_t f_8; };
 struct vlk_vector { union { uint64_t u64; int64_t s64; uint32_t u32; int32_t s32; uint16_t u16; int16_t s16; uint8_t u8; int8_t s8; float f32; double f64; } low, high; };
 
 #ifndef VLK_ADD_LANES16
@@ -2246,7 +2246,7 @@ void gather_rgb(unsigned char *gray, const unsigned char *rgb, int n) {
         }
         if (v2 >= v1) {
             uintptr_t v4 = (uintptr_t)gray;
-            struct S1 *v6 = (struct S1 *)rgb;
+            struct S_gather_rgb_s1 *v6 = (struct S_gather_rgb_s1 *)rgb;
             v5 = n & 0x7ffffff0;
             uint32_t v7 = v5;
             do {
@@ -2257,7 +2257,7 @@ void gather_rgb(unsigned char *gray, const unsigned char *rgb, int n) {
                 uint64_t v12 = v6->f_18 | v6->f_1b << 8 | v6->f_1e << 16 | (uint64_t)v6->f_21 << 24 | (uint64_t)v6->f_24 << 32 | (uint64_t)v6->f_27 << 40 | (uint64_t)v6->f_2a << 48 | (uint64_t)v6->f_2d << 56;
                 uint64_t v13 = v6->f_19 | v6->f_1c << 8 | v6->f_1f << 16 | (uint64_t)v6->f_22 << 24 | (uint64_t)v6->f_25 << 32 | (uint64_t)v6->f_28 << 40 | (uint64_t)v6->f_2b << 48 | (uint64_t)v6->f_2e << 56;
                 uint64_t v14 = v6->f_1a | v6->f_1d << 8 | v6->f_20 << 16 | (uint64_t)v6->f_23 << 24 | (uint64_t)v6->f_26 << 32 | (uint64_t)v6->f_29 << 40 | (uint64_t)v6->f_2c << 48 | (uint64_t)v6->f_2f << 56;
-                v6 = (struct S1 *)((uint8_t *)v6 + 0x30);
+                v6 = (struct S_gather_rgb_s1 *)((uint8_t *)v6 + 0x30);
                 struct vlk_vector vector = { .low.u64 = vlk_narrow_lanes16(vlk_shift_right_lanes16(vlk_add_lanes16(vlk_add_lanes16(vlk_shift_left_lanes16(vlk_widen_low8_u(v9), 1), vlk_widen_low8_u(v8)), vlk_widen_low8_u(v10)), 2), vlk_shift_right_lanes16(vlk_add_lanes16(vlk_add_lanes16(vlk_shift_left_lanes16(vlk_widen_high8_u(v9), 1), vlk_widen_high8_u(v8)), vlk_widen_high8_u(v10)), 2)), .high.u64 = vlk_narrow_lanes16(vlk_shift_right_lanes16(vlk_add_lanes16(vlk_add_lanes16(vlk_shift_left_lanes16(vlk_widen_low8_u(v13), 1), vlk_widen_low8_u(v12)), vlk_widen_low8_u(v14)), 2), vlk_shift_right_lanes16(vlk_add_lanes16(vlk_add_lanes16(vlk_shift_left_lanes16(vlk_widen_high8_u(v13), 1), vlk_widen_high8_u(v12)), vlk_widen_high8_u(v14)), 2)) };
                 *(uint64_t *)v4 = vector.low.u64 << 56 | (vector.low.u64 >> 8 & 0xff) << 48 | (vector.low.u64 >> 16 & 0xff) << 40 | (vector.low.u64 >> 24 & 0xff) << 32 | (vector.low.u64 >> 32 & 0xff) << 24 | (vector.low.u64 >> 40 & 0xff) << 16 | (vector.low.u64 >> 48 & 0xff) << 8 | vector.low.u64 >> 56;
                 *(uint64_t *)(v4 + 0x8) = vector.high.u64 << 56 | (vector.high.u64 >> 8 & 0xff) << 48 | (vector.high.u64 >> 16 & 0xff) << 40 | (vector.high.u64 >> 24 & 0xff) << 32 | (vector.high.u64 >> 32 & 0xff) << 24 | (vector.high.u64 >> 40 & 0xff) << 16 | (vector.high.u64 >> 48 & 0xff) << 8 | vector.high.u64 >> 56;
@@ -2913,11 +2913,11 @@ void float_equal(int *out, const float *a, const float *b, int n) {
 /* vlk pseudo-C: copy_block @ 0x21780 */
 void copy_block(struct block *out, struct block *in) {
     int64_t v2 = *(uint64_t *)((uint8_t *)in + 0x8);
-    struct S2 *v5 = (struct S2 *)((uint8_t *)in + 0x10);
+    struct S_copy_block_s1 *v5 = (struct S_copy_block_s1 *)((uint8_t *)in + 0x10);
     struct vlk_vector vector = { .low.s64 = v5->f_0, .high.s64 = v5->f_8 };
     *(uint64_t *)out = *(uint64_t *)in;
     *(uint64_t *)((uint8_t *)out + 0x8) = v2;
-    struct S2 *v8 = (struct S2 *)((uint8_t *)out + 0x10);
+    struct S_copy_block_s1 *v8 = (struct S_copy_block_s1 *)((uint8_t *)out + 0x10);
     v8->f_0 = vector.low.s64;
     v8->f_8 = vector.high.s64;
 }

@@ -40,7 +40,8 @@ offsets, C access types, access widths, minimum observed sizes and known array
 strides. `elementSize` is null when the stride is unknown.
 An access width, C storage type or stride alone does not prove a source
 declaration. Overlapping entries describe access views and do not establish a source union. `structures` retains
-the generated C declarations. See [STRUCTURES.md](https://github.com/mrea-st/vlk/blob/main/docs/STRUCTURES.md) for measurement scope.
+the generated C declarations. `structures()` of a binary lists the structures of all functions with
+the functions that use each; `place` names one in an annotation. See [STRUCTURES.md](https://github.com/mrea-st/vlk/blob/main/docs/STRUCTURES.md) for measurement scope.
 
 Open ELF, PE/COFF, Mach-O or WebAssembly files. A universal Mach-O file opens the slice for this
 machine; pass `{arch: "x86_64"}` (or `"arm64"`, `"arm64e"`) to `vlk.open` for another.
@@ -319,8 +320,8 @@ project switches subsequent requests for that binary to that file.
 
 Annotations have `target` and optional `name`, `c_type`, `text`. Targets are
 `function`/`global`/`comment`/`classification` with `address`, `parameter`/`local`
-with `function` and `storage`, `signature` with `function`, or `declaration` with
-`name`. Addresses accept hexadecimal strings or unsigned integers. Storage is
+with `function` and `storage`, `signature` with `function`, `declaration` with
+`name`, `structure` with `place`, or `member` with `place` and `offset`. Addresses accept hexadecimal strings or unsigned integers. Storage is
 `{kind:"register",register:N}`, `{kind:"stack",offset:N}`, or
 `{kind:"definition",register:N,block:ADDR,statement:N}`. Origins are stable across
 annotation edits and restarts with the same analysis version, not across upgrades.
@@ -328,7 +329,7 @@ Any write of a variable is a `definition` of it, of which `origins()` gives the 
 where the printer has several variables for its independent values, each write names its own.
 A name or type for a variable the function no longer has, and a type it cannot follow, are
 not applied; a comment before the function says which and why. They stay in the project.
-Function names use `name`; parameters, locals and globals use `name`/`c_type`;
+Functions, structures and members use `name`; parameters, locals and globals use `name`/`c_type`;
 other kinds use `text`. Classification accepts `code` or `data` and adds/removes
 only the entry at that address; it does not rewrite instructions.
 

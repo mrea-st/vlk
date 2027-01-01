@@ -38,6 +38,10 @@ interface Binary {
 
   /** C++ classes described by RTTI; empty when unsupported or absent. */
   classes(): CppClass[];
+
+  /** Structures that no debug information declares, each with the functions that have a pointer to
+   * it or name it. A tag tells the first place that shows the structure, not what it belongs to. */
+  structures(): RecoveredStructure[];
   /** Generated header structure for this format and architecture; null if unavailable.
    * Names include the C tag, for example "struct IUnknownVtbl". */
   libraryType(name: string): LibraryRecord | null;
@@ -117,11 +121,23 @@ type ProjectStorage =
   | { kind: "register"; register: number }
   | { kind: "stack"; offset: number }
   | { kind: "definition"; register: number; block: Addr; statement: number };
+type StructurePlace =
+  | { kind: "parameter" | "local"; function: Addr; storage: ProjectStorage }
+  | { kind: "result"; function: Addr }
+  | { kind: "global"; address: Addr };
+interface RecoveredStructure {
+  name: string;
+  place: StructurePlace | null;
+  functions: Addr[];
+}
 type ProjectTarget =
   | { kind: "function" | "global" | "comment" | "classification"; address: Addr }
   | { kind: "parameter" | "local"; function: Addr; storage: ProjectStorage }
   | { kind: "signature"; function: Addr }
-  | { kind: "declaration"; name: string };
+  | { kind: "declaration"; name: string }
+  /** `element` is the offset of an array in the structure, for the structure of its elements. */
+  | { kind: "structure"; place: StructurePlace; element?: Addr }
+  | { kind: "member"; place: StructurePlace; element?: Addr; offset: Addr };
 type ProjectAnnotation = { target: ProjectTarget; name?: string; c_type?: string; text?: string };
 type AnalysisProject = { version: 1; binary_sha256: string; raw?: RawOptions; annotations: ProjectAnnotation[] };
 

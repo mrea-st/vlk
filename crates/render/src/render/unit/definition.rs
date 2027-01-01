@@ -1,6 +1,6 @@
 //! What stands before the functions so that their code compiles.
 
-use std::collections::btree_map::Entry;
+use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -55,10 +55,27 @@ pub struct Definition {
     /// prototype is told how many vector registers the call uses.
     unspecified: Option<String>,
     /// The records it needs defined before it.
-    needs: BTreeSet<String>,
+    needs: Names,
     /// The records its parameters are the first to name otherwise: a tag declared
     /// there means another type in every other declaration.
-    names: BTreeSet<String>,
+    names: Names,
+}
+
+/// A few names in order, each once. A program has many of these.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct Names(Vec<Box<str>>);
+
+impl Names {
+    fn insert(&mut self, name: &str) {
+        if let Err(at) = self.0.binary_search_by(|known| (**known).cmp(name)) {
+            self.0.reserve_exact(1);
+            self.0.insert(at, name.into());
+        }
+    }
+
+    fn iter(&self) -> impl Iterator<Item = &str> {
+        self.0.iter().map(|name| &**name)
+    }
 }
 
 /// The types a caller declares a function with.
@@ -144,8 +161,8 @@ impl Definition {
             signature: None,
             noreturn: false,
             unspecified: None,
-            needs: BTreeSet::new(),
-            names: BTreeSet::new(),
+            needs: Names::default(),
+            names: Names::default(),
         }
     }
 
@@ -202,9 +219,13 @@ impl Definition {
         text: impl Into<String>,
         contains: impl IntoIterator<Item = String>,
     ) -> Self {
+        let mut needs = Names::default();
+        for held in contains.into_iter().filter(|held| held != name) {
+            needs.insert(&held);
+        }
         Self {
             library: Some((Declared::Record, name.to_owned(), false)),
-            needs: contains.into_iter().filter(|held| held != name).collect(),
+            needs,
             ..Self::of(Group::Record, text)
         }
     }
@@ -271,10 +292,6 @@ impl Definition {
         }
     }
 
-    fn key(&self) -> (Group, Arc<str>) {
-        (self.group, Arc::clone(&self.text))
-    }
-
     /// The same, which holds values of `types`.
     pub(in crate::render) fn holding<'a>(
         mut self,
@@ -293,7 +310,7 @@ impl Definition {
     ) -> Self {
         for ty in types {
             records(ty, Named::Held, &mut |record, _| {
-                self.names.insert(record.to_owned());
+                self.names.insert(record);
             });
         }
         self
@@ -302,11 +319,11 @@ impl Definition {
     fn uses(&mut self, ty: &CType) {
         records(ty, Named::Held, &mut |record, named| match named {
             Named::Held => {
-                self.needs.insert(record.to_owned());
+                self.needs.insert(record);
             }
             Named::Pointed => {}
             Named::Passed => {
-                self.names.insert(record.to_owned());
+                self.names.insert(record);
             }
         });
     }
@@ -372,13 +389,41 @@ pub(in crate::render) fn held(ty: &CType) -> BTreeSet<String> {
     held
 }
 
+/// A definition by its group and text, the order they are printed in where none needs
+/// another.
+#[derive(Clone, Debug)]
+struct Known(Arc<Definition>);
+
+impl Ord for Known {
+    fn cmp(&self, other: &Self) -> Ordering {
+        let (own, other) = (&self.0, &other.0);
+        if Arc::ptr_eq(own, other) {
+            return Ordering::Equal;
+        }
+        (own.group.cmp(&other.group)).then_with(|| own.text.cmp(&other.text))
+    }
+}
+
+impl PartialOrd for Known {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl PartialEq for Known {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other).is_eq()
+    }
+}
+
+impl Eq for Known {}
+
 /// The definitions of a program, each once, in an order C takes.
 #[derive(Clone, Debug, Default)]
 pub(in crate::render) struct Definitions {
-    /// By group and text, the order they are printed in where none needs another.
-    known: BTreeMap<(Group, Arc<str>), Arc<Definition>>,
+    known: BTreeSet<Known>,
     /// The records the parameters of the functions themselves name.
-    named: BTreeSet<String>,
+    named: Names,
 }
 
 /// The definitions of records, by what they define.
@@ -406,37 +451,48 @@ impl Definitions {
     }
 
     pub(in crate::render) fn insert(&mut self, definition: Arc<Definition>) {
-        match self.known.entry(definition.key()) {
-            Entry::Vacant(entry) => {
-                entry.insert(definition);
+        let definition = Known(definition);
+        match self.known.get(&definition) {
+            None => {
+                self.known.insert(definition);
             }
-            Entry::Occupied(mut entry) => {
-                if definition.noreturn && !entry.get().noreturn {
-                    Arc::make_mut(entry.get_mut()).noreturn = true;
-                }
+            Some(known) if definition.0.noreturn && !known.0.noreturn => {
+                let mut known = Arc::clone(&known.0);
+                Arc::make_mut(&mut known).noreturn = true;
+                self.known.replace(Known(known));
             }
+            Some(_) => {}
         }
+    }
+
+    fn all(&self) -> impl Iterator<Item = &Arc<Definition>> {
+        self.known.iter().map(|known| &known.0)
     }
 
     /// Keeps those that `common` has as well only once in memory, and adds the others to it.
     pub(in crate::render) fn share(&mut self, common: &mut Self) {
         self.known = std::mem::take(&mut self.known)
             .into_iter()
-            .map(|(key, own)| {
-                let known = common.known.entry(key).or_insert_with(|| Arc::clone(&own));
-                let definition = if *known == own {
-                    Arc::clone(known)
-                } else {
+            .map(|own| match common.known.get(&own) {
+                Some(known) if known.0 == own.0 => known.clone(),
+                Some(_) => own,
+                None => {
+                    common.known.insert(own.clone());
                     own
-                };
-                (definition.key(), definition)
+                }
             })
             .collect();
     }
 
+    /// Whether what one of them prints passes `test`.
+    pub(in crate::render) fn any_text(&self, test: impl Fn(&str) -> bool) -> bool {
+        self.all()
+            .any(|known| test(&known.text) || known.unspecified.as_deref().is_some_and(&test))
+    }
+
     pub(in crate::render) fn texts(&self) -> String {
         let mut texts = String::new();
-        for definition in self.known.values() {
+        for definition in self.all() {
             texts.push_str(&definition.printed());
             texts.push('\n');
         }
@@ -444,15 +500,17 @@ impl Definitions {
     }
 
     pub(in crate::render) fn join(&mut self, other: &Self) {
-        for definition in other.known.values() {
+        for definition in other.all() {
             self.insert(Arc::clone(definition));
         }
-        self.named.extend(other.named.iter().cloned());
+        for record in other.named.iter() {
+            self.named.insert(record);
+        }
     }
 
     /// Whether one defines `struct tag` or `union tag`.
     pub(in crate::render) fn defines(&self, tag: &str) -> bool {
-        self.known.values().any(|definition| {
+        self.all().any(|definition| {
             definition
                 .defines()
                 .and_then(|record| record.split_once(' '))
@@ -464,7 +522,7 @@ impl Definitions {
     /// does. One that a caller knows not to return is declared so.
     pub(in crate::render) fn declare_as(&mut self, prototypes: &super::Prototypes) {
         let mut called = Vec::new();
-        self.known.retain(|_, definition| {
+        self.known.retain(|Known(definition)| {
             let own = definition
                 .declares(Declared::Function)
                 .and_then(|name| prototypes.get(name));
@@ -484,7 +542,7 @@ impl Definitions {
 
     /// The functions it declares, and whether by a known prototype.
     pub(in crate::render) fn called(&self) -> impl Iterator<Item = (&str, bool)> {
-        self.known.values().filter_map(|definition| {
+        self.all().filter_map(|definition| {
             let known = matches!(definition.library, Some((_, _, true)));
             Some((definition.declares(Declared::Function)?, known))
         })
@@ -493,14 +551,12 @@ impl Definitions {
     /// Adds from `all` the records that those here hold by value and lack.
     pub(in crate::render) fn complete(&mut self, all: &Records) {
         let mut missing: Vec<String> = self
-            .known
-            .values()
-            .flat_map(|definition| &definition.needs)
-            .cloned()
+            .all()
+            .flat_map(|definition| definition.needs.iter())
+            .map(str::to_owned)
             .collect();
         let mut known: BTreeSet<String> = self
-            .known
-            .values()
+            .all()
             .filter_map(|definition| Some(definition.defines()?.to_owned()))
             .collect();
         while let Some(record) = missing.pop() {
@@ -508,7 +564,7 @@ impl Definitions {
                 continue;
             }
             for definition in all.0.get(&record).into_iter().flatten() {
-                missing.extend(definition.needs.iter().cloned());
+                missing.extend(definition.needs.iter().map(str::to_owned));
                 self.insert(Arc::clone(definition));
             }
         }
@@ -516,7 +572,7 @@ impl Definitions {
 
     pub(in crate::render) fn records(&self) -> Records {
         let mut records: FxHashMap<String, Vec<Arc<Definition>>> = FxHashMap::default();
-        for definition in self.known.values() {
+        for definition in self.all() {
             if let Some(record) = definition.defines() {
                 let same = records.entry(record.to_owned()).or_default();
                 same.push(Arc::clone(definition));
@@ -527,8 +583,7 @@ impl Definitions {
 
     /// How it declares each function.
     pub(in crate::render) fn signatures(&self) -> FxHashMap<&str, &Signature> {
-        self.known
-            .values()
+        self.all()
             .filter_map(|definition| {
                 let name = definition.declares(Declared::Function)?;
                 Some((name, definition.signature.as_ref()?))
@@ -545,7 +600,7 @@ impl Definitions {
         defined: &super::Prototypes,
     ) -> Vec<(Arc<str>, Arc<super::Prototype>)> {
         let mut declared: BTreeMap<&str, Vec<(&Definition, &CType)>> = BTreeMap::new();
-        for definition in self.known.values() {
+        for definition in self.all() {
             if let (Some(name), Some(Signature { ret, .. })) = (
                 definition.declares(Declared::Function),
                 &definition.signature,
@@ -586,15 +641,14 @@ impl Definitions {
     pub(in crate::render) fn name<'a>(&mut self, types: impl IntoIterator<Item = &'a CType>) {
         for ty in types {
             records(ty, Named::Held, &mut |record, _| {
-                self.named.insert(record.to_owned());
+                self.named.insert(record);
             });
         }
     }
 
     /// The headers included so far.
     pub(in crate::render) fn headers(&self) -> impl Iterator<Item = &str> {
-        self.known
-            .values()
+        self.all()
             .filter_map(|definition| definition.header.as_deref())
     }
 
@@ -604,7 +658,7 @@ impl Definitions {
         let mut included: Vec<String> = self.headers().map(str::to_owned).collect();
         loop {
             let mut added = Vec::new();
-            self.known.retain(|_, definition| {
+            self.known.retain(|Known(definition)| {
                 let Some((kind, name, typed)) = &definition.library else {
                     return true;
                 };
@@ -631,21 +685,19 @@ impl Definitions {
             }
         }
         let known: FxHashSet<&str> = self
-            .known
-            .values()
+            .all()
             .filter_map(|definition| definition.declares(Declared::Record))
             .collect();
         // The functions come after every record, but a record may come before one it names.
         let missing: BTreeSet<String> = self
-            .known
-            .values()
+            .all()
             .flat_map(|definition| {
                 let after = definition.group == Group::Other;
                 definition.names.iter().map(move |record| (record, after))
             })
             .chain(self.named.iter().map(|record| (record, true)))
             .filter(|(record, after)| {
-                !(*after && known.contains(record.as_str()))
+                !(*after && known.contains(record))
                     && !headers::declared_on_both(
                         platform,
                         Declared::Record,
@@ -653,7 +705,7 @@ impl Definitions {
                         included.iter().map(String::as_str),
                     )
             })
-            .map(|(record, _)| record.clone())
+            .map(|(record, _)| record.to_owned())
             .collect();
         for record in missing {
             self.add(Definition::forward(&record));
@@ -664,7 +716,7 @@ impl Definitions {
     /// The definitions on `platform`, a record after those it holds by value.
     pub(in crate::render) fn print(self, platform: Platform) -> String {
         let settled = self.settled(platform);
-        let definitions: Vec<&Definition> = settled.known.values().map(Arc::as_ref).collect();
+        let definitions: Vec<&Definition> = settled.all().map(Arc::as_ref).collect();
         let mut records: FxHashMap<&str, Vec<usize>> = FxHashMap::default();
         for (at, definition) in definitions.iter().enumerate() {
             if let Some(record) = definition.defines() {
@@ -677,7 +729,7 @@ impl Definitions {
             for &record in definition
                 .needs
                 .iter()
-                .filter_map(|record| records.get(record.as_str()))
+                .filter_map(|record| records.get(record))
                 .flatten()
             {
                 waits[at] += 1;
@@ -688,7 +740,8 @@ impl Definitions {
             .filter(|at| waits[*at] == 0)
             .collect();
         let mut left: BTreeSet<usize> = (0..definitions.len()).collect();
-        let mut output = String::new();
+        let size = definitions.iter().map(|known| known.text.len() + 2).sum();
+        let mut output = String::with_capacity(size);
         let mut previous = None;
         // Records that hold each other have no order.
         while let Some(at) = ready.pop_first().or_else(|| left.first().copied()) {

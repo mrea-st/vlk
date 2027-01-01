@@ -146,14 +146,10 @@ fn go_results_types_and_returned_strings_read_by_name() {
             .find_map(|line| line.strip_prefix("extern ")?.split_once(" type_string;"))
             .map(|(ty, _)| ty)
             .expect("a declaration of the type");
-        let numbered = |ty: &str| {
-            ty.strip_prefix("struct S")
-                .is_some_and(|number| number.parse::<u32>().is_ok())
-        };
         assert!(
             switched.contains("== (uintptr_t)&type_string")
                 && if fixture == "go_probe_arm64_1_27" {
-                    numbered(declared)
+                    declared.starts_with("struct S_")
                 } else {
                     declared == "uint8_t"
                 },

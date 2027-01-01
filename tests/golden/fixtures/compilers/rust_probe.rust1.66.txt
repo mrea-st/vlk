@@ -524,13 +524,13 @@
 /* vlk prelude */
 #include <stdint.h>
 
-struct S15;
-struct S4;
+struct S_fmt__h7d55ba2f10e946af_a1;
+struct S_stdio___print_a0;
 
 extern uint8_t g_4a3b0; /* address: 0x4a3b0 */
 
-int64_t fmt__hfc70ec386a676510(uint32_t *a0, struct S15 *a1);
-int64_t stdio___print(struct S4 *a0);
+int64_t fmt__hfc70ec386a676510(uint32_t *a0, struct S_fmt__h7d55ba2f10e946af_a1 *a1);
+int64_t stdio___print(struct S_stdio___print_a0 *a0);
 /* end vlk prelude */
 
 == 0x8420 rust_probe::main
@@ -548,7 +548,7 @@ int64_t rust_probe__main(void) {
     local_0.f_24 = 0;
     local_0.f_34 = (int64_t *)(&local_0.f_4);
     local_0.f_3c = 1;
-    return stdio___print((struct S4 *)(&local_0.f_14));
+    return stdio___print((struct S_stdio___print_a0 *)(&local_0.f_14));
 }
 -- references
 0x4a3b0 .data.rel.ro

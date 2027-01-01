@@ -88,7 +88,7 @@ pub(super) fn apply(
                 continue;
             }
             fields.push(Local {
-                name: format!("f_{offset:x}"),
+                name: structure.member(offset).into_owned(),
                 slot: at,
                 width: *width,
                 size: 0,

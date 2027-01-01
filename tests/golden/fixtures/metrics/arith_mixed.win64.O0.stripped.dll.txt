@@ -6,7 +6,7 @@
 /* vlk prelude */
 #include <stdint.h>
 
-struct S1 { uint32_t f_0; uint32_t f_4; };
+struct S_180001080_a0 { uint32_t f_0; uint32_t f_4; };
 /* end vlk prelude */
 
 == 0x180001000 -
@@ -30,7 +30,7 @@ int32_t sub_180001030(int32_t a0) {
 == 0x180001080 -
 -- decompile
 /* vlk pseudo-C: sub_180001080 @ 0x180001080 */
-int32_t sub_180001080(struct S1 *a0) {
+int32_t sub_180001080(struct S_180001080_a0 *a0) {
     return a0->f_0 + a0->f_4;
 }
 

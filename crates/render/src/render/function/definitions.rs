@@ -30,7 +30,7 @@ pub fn structure_definition(
         if offset > end {
             members.push(format!("uint8_t gap_0x{end:x}[0x{:x}];", offset - end));
         }
-        let name = format!("f_{offset:x}");
+        let name = structure.member(offset);
         match fields.as_slice() {
             [(_, CType::Array(element))] => {
                 let stride = element_size(element, known, pointer).unwrap_or(1);

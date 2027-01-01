@@ -10,9 +10,10 @@
 /* vlk prelude */
 #include <stdint.h>
 
-struct S1 { uint64_t f_0; uint64_t f_8; };
-struct S2 { uint8_t gap_0x0[0x8]; uint64_t f_8; int16_t f_10; uint8_t gap_0x12[0x6]; };
-struct S3 { uint64_t f_0; uint64_t f_8; uint64_t f_10; uint64_t f_18; };
+struct S_2101dc_a0 { uint64_t f_0; uint64_t f_8; };
+struct S_2101f0_a0 { uint8_t gap_0x0[0x8]; uint64_t f_8; int16_t f_10; uint8_t gap_0x12[0x6]; };
+struct S_2102a8_a1 { uint64_t f_0; uint64_t f_8; uint64_t f_10; uint64_t f_18; };
+struct S_2102c0_a0 { uint64_t f_0; uint64_t f_8; uint64_t f_10; uint64_t f_18; };
 
 #ifndef VLK_MUL_LANES32
 #define VLK_MUL_LANES32
@@ -47,7 +48,7 @@ static inline uint64_t vlk_sub_lanes32(uint64_t a, uint64_t b) {
 == 0x2101dc -
 -- decompile
 /* vlk pseudo-C: sub_2101dc @ 0x2101dc */
-int32_t sub_2101dc(struct S1 *a0) {
+int32_t sub_2101dc(struct S_2101dc_a0 *a0) {
     uint64_t v1 = vlk_sub_lanes32(a0->f_8, a0->f_0);
     return vlk_mul_lanes32(v1, (v1 >> 32) * 0x100000001);
 }
@@ -55,7 +56,7 @@ int32_t sub_2101dc(struct S1 *a0) {
 == 0x2101f0 -
 -- decompile
 /* vlk pseudo-C: sub_2101f0 @ 0x2101f0 */
-int64_t sub_2101f0(struct S2 *a0, int32_t a1) {
+int64_t sub_2101f0(struct S_2101f0_a0 *a0, int32_t a1) {
     int64_t v2;
     int64_t v3;
 
@@ -68,7 +69,7 @@ int64_t sub_2101f0(struct S2 *a0, int32_t a1) {
     } else {
         v3 = 0;
         uint64_t v5 = 0;
-        struct S2 *v6 = a0 + 0x1;
+        struct S_2101f0_a0 *v6 = a0 + 0x1;
         v2 = a1 & 0x7ffffffe;
         uint64_t v7 = v2;
         do {
@@ -87,7 +88,7 @@ int64_t sub_2101f0(struct S2 *a0, int32_t a1) {
         }
     }
     uint64_t v12 = (uint32_t)a1 - v2;
-    struct S2 *v13 = a0 + v2;
+    struct S_2101f0_a0 *v13 = a0 + v2;
     do {
         uint64_t v14 = v13->f_8;
         uint64_t v15 = v13->f_10;
@@ -108,8 +109,8 @@ int64_t sub_210290(uint64_t a0, uint64_t a1) {
 == 0x2102a8 -
 -- decompile
 /* vlk pseudo-C: sub_2102a8 @ 0x2102a8 */
-struct S3 sub_2102a8(uint64_t a0) {
-    struct S3 result = {0};
+struct S_2102a8_a1 sub_2102a8(uint64_t a0) {
+    struct S_2102a8_a1 result = {0};
 
     uint64_t v1 = a0 << 1;
     result.f_0 = a0;
@@ -122,7 +123,7 @@ struct S3 sub_2102a8(uint64_t a0) {
 == 0x2102c0 -
 -- decompile
 /* vlk pseudo-C: sub_2102c0 @ 0x2102c0 */
-int64_t sub_2102c0(struct S3 *a0) {
+int64_t sub_2102c0(struct S_2102c0_a0 *a0) {
     return a0->f_0 + a0->f_10 + (a0->f_8 + a0->f_18);
 }
 

@@ -498,9 +498,8 @@ fn recover_structures(
         ir,
         passes::widths::read_words,
     )?;
-    let prefix = structures::prefix(program, ir.name.as_deref(), ir.addr);
     crate::observer::checked("analysis::structures::recover", ir, |ir| {
-        structures::recover(ir, &prefix, &|at| program.image().section_at(at).is_some())
+        structures::recover(ir, &|at| program.image().section_at(at).is_some())
     });
     passed(deadline)?;
     if !declared_return {

@@ -10,8 +10,9 @@
 /* vlk prelude */
 #include <stdint.h>
 
-struct S1 { uint32_t f_0; uint32_t f_4; uint32_t f_8; uint32_t f_c; };
-struct S2 { uint64_t f_0; uint64_t f_8; };
+struct S_big_make_a0 { uint32_t f_0; uint32_t f_4; uint32_t f_8; uint32_t f_c; };
+struct S_big_sum_a0 { uint64_t f_0; uint64_t f_8; };
+struct S_rect_area_a0 { uint32_t f_0; uint32_t f_4; uint32_t f_8; uint32_t f_c; };
 
 #ifndef VLK_ADD_LANES32
 #define VLK_ADD_LANES32
@@ -32,7 +33,7 @@ static inline uint64_t vlk_add_lanes32(uint64_t a, uint64_t b) {
 == 0x180001000 rect_area
 -- decompile
 /* vlk pseudo-C: rect_area @ 0x180001000 */
-int32_t rect_area(struct S1 *a0) {
+int32_t rect_area(struct S_rect_area_a0 *a0) {
     return (a0->f_c - a0->f_4) * (a0->f_8 - a0->f_0);
 }
 
@@ -85,7 +86,7 @@ int64_t point_add(uint64_t a0, uint64_t a1) {
 == 0x1800010e0 big_make
 -- decompile
 /* vlk pseudo-C: big_make @ 0x1800010e0 */
-struct S1 *big_make(struct S1 *a0, uint32_t a1) {
+struct S_big_make_a0 *big_make(struct S_big_make_a0 *a0, uint32_t a1) {
     a0->f_0 = a1;
     a0->f_4 = a1 + 1;
     a0->f_8 = a1 * 2;
@@ -96,7 +97,7 @@ struct S1 *big_make(struct S1 *a0, uint32_t a1) {
 == 0x180001100 big_sum
 -- decompile
 /* vlk pseudo-C: big_sum @ 0x180001100 */
-int32_t big_sum(struct S2 *a0) {
+int32_t big_sum(struct S_big_sum_a0 *a0) {
     uint64_t v1 = vlk_add_lanes32(a0->f_8, a0->f_0);
     uint32_t t1 = v1 >> 32;
     return vlk_add_lanes32(t1 | (uint64_t)t1 << 32, v1);

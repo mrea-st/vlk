@@ -10,23 +10,23 @@
 /* vlk prelude */
 #include <stdint.h>
 
-struct S1 { uint32_t f_0; uint32_t f_4; uint32_t f_8; uint32_t f_c; };
-struct S2 { uint8_t gap_0x0[0x8]; uint64_t f_8; int16_t f_10; uint8_t gap_0x12[0x6]; };
-struct S3 { uint64_t f_0; uint64_t f_8; uint64_t f_10; uint64_t f_18; };
-struct sub_2012a0_a0 { int64_t f_0; int64_t f_8; int64_t f_10; int64_t f_18; };
+struct S_2011e0_a0 { uint32_t f_0; uint32_t f_4; uint32_t f_8; uint32_t f_c; };
+struct S_2011f0_a0 { uint8_t gap_0x0[0x8]; uint64_t f_8; int16_t f_10; uint8_t gap_0x12[0x6]; };
+struct S_201280_a0 { uint64_t f_0; uint64_t f_8; uint64_t f_10; uint64_t f_18; };
+struct S_2012a0_a0 { int64_t f_0; int64_t f_8; int64_t f_10; int64_t f_18; };
 /* end vlk prelude */
 
 == 0x2011e0 -
 -- decompile
 /* vlk pseudo-C: sub_2011e0 @ 0x2011e0 */
-int32_t sub_2011e0(struct S1 *a0) {
+int32_t sub_2011e0(struct S_2011e0_a0 *a0) {
     return (a0->f_c - a0->f_4) * (a0->f_8 - a0->f_0);
 }
 
 == 0x2011f0 -
 -- decompile
 /* vlk pseudo-C: sub_2011f0 @ 0x2011f0 */
-int64_t sub_2011f0(struct S2 *a0, int32_t a1) {
+int64_t sub_2011f0(struct S_2011f0_a0 *a0, int32_t a1) {
     int64_t v2;
     int64_t v3;
 
@@ -38,7 +38,7 @@ int64_t sub_2011f0(struct S2 *a0, int32_t a1) {
         v3 = 0;
     } else {
         uint32_t v4 = a1 & 0x7ffffffe;
-        struct S2 *v5 = a0 + 0x1;
+        struct S_2011f0_a0 *v5 = a0 + 0x1;
         v2 = 0;
         v3 = 0;
         do {
@@ -63,7 +63,7 @@ int64_t sub_201260(uint64_t a0, uint64_t a1) {
 == 0x201280 -
 -- decompile
 /* vlk pseudo-C: sub_201280 @ 0x201280 */
-struct S3 *sub_201280(struct S3 *result, uint64_t a1) {
+struct S_201280_a0 *sub_201280(struct S_201280_a0 *result, uint64_t a1) {
     result->f_0 = a1;
     result->f_8 = a1 + 1;
     result->f_10 = a1 * 2;
@@ -74,7 +74,7 @@ struct S3 *sub_201280(struct S3 *result, uint64_t a1) {
 == 0x2012a0 -
 -- decompile
 /* vlk pseudo-C: sub_2012a0 @ 0x2012a0 */
-int64_t sub_2012a0(struct sub_2012a0_a0 a0) {
+int64_t sub_2012a0(struct S_2012a0_a0 a0) {
     return (uint64_t)a0.f_8 + a0.f_18 + (int64_t)((uint64_t)a0.f_0 + a0.f_10);
 }
 

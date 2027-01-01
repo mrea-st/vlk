@@ -6,8 +6,8 @@
 /* vlk prelude */
 #include <stdint.h>
 
-struct S1 { uint32_t f_0; uint32_t f_4; uint32_t f_8; };
-struct S2 { uint8_t gap_0x0[0x4]; uint32_t f_4; uint32_t f_8; };
+struct S_sum_arr_s1 { uint32_t f_0; uint32_t f_4; uint32_t f_8; };
+struct S_sum_arr_s2 { uint8_t gap_0x0[0x4]; uint32_t f_4; uint32_t f_8; };
 struct pair { int a; int b; };
 /* end vlk prelude */
 
@@ -59,7 +59,7 @@ int sum_arr(const int *p, int n) {
             uint32_t v7 = *(uint32_t *)(v4 + 0x10);
             v4 += 16;
             v3 -= 4;
-            struct S1 *v8 = (struct S1 *)(v4 + 4);
+            struct S_sum_arr_s1 *v8 = (struct S_sum_arr_s1 *)(v4 + 4);
             v10 = v10 + v7 + v8->f_0 + v8->f_4 + v8->f_8;
         }
         if (v1 == 0) {
@@ -71,7 +71,7 @@ int sum_arr(const int *p, int n) {
     if (v1 == 1) {
         return v10;
     }
-    struct S2 *v9 = (struct S2 *)(p + v3);
+    struct S_sum_arr_s2 *v9 = (struct S_sum_arr_s2 *)(p + v3);
     v10 += v9->f_4;
     if (v1 != 2) {
         v10 += v9->f_8;

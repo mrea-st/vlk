@@ -13,9 +13,9 @@
 /* vlk prelude */
 #include <stdint.h>
 
-struct S1 { uint64_t f_0; uint64_t f_8; uint64_t f_10; };
-struct sub_210468_a7 { int64_t f_0; int64_t f_8; };
-struct sub_210628_a7 { int64_t f_0; int64_t f_8; };
+struct S_210468_a7 { int64_t f_0; int64_t f_8; };
+struct S_21053c_a3 { uint64_t f_0; uint64_t f_8; uint64_t f_10; };
+struct S_210628_a7 { int64_t f_0; int64_t f_8; };
 struct vlk_results2 { int64_t r0; int64_t r1; };
 struct vlk_results_double_double { double r0; double r1; };
 struct vlk_results_double_double_double { double r0; double r1; double r2; };
@@ -74,15 +74,15 @@ int64_t sub_2103c8(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t 
 == 0x210468 -
 -- decompile
 /* vlk pseudo-C: sub_210468 @ 0x210468 */
-int64_t sub_210468(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, struct sub_210468_a7 a7, uint64_t a8) {
+int64_t sub_210468(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, struct S_210468_a7 a7, uint64_t a8) {
     return a0 + 3 * a1 + 5 * a2 + 7 * a3 + 11 * a4 + 13 * a5 + 17 * a6 + (int64_t)(19 * (uint64_t)a7.f_0) + (int64_t)(23 * (uint64_t)a7.f_8) + 29 * a8;
 }
 
 == 0x21053c -
 -- decompile
 /* vlk pseudo-C: sub_21053c @ 0x21053c */
-struct S1 sub_21053c(uint64_t a0, uint64_t a1, uint64_t a2) {
-    struct S1 result = {0};
+struct S_21053c_a3 sub_21053c(uint64_t a0, uint64_t a1, uint64_t a2) {
+    struct S_21053c_a3 result = {0};
 
     result.f_0 = a0 + a2;
     result.f_8 = a1 ^ a2;
@@ -100,6 +100,6 @@ int64_t sub_210588(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t 
 == 0x210628 -
 -- decompile
 /* vlk pseudo-C: sub_210628 @ 0x210628 */
-int64_t sub_210628(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, struct sub_210628_a7 a7, uint64_t a8) {
+int64_t sub_210628(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, struct S_210628_a7 a7, uint64_t a8) {
     return a0 + 3 * a1 + 5 * a2 + 7 * a3 + 11 * a4 + 13 * a5 + 17 * a6 + (int64_t)(19 * (uint64_t)a7.f_0) + (int64_t)(23 * (uint64_t)a7.f_8) + 29 * a8;
 }

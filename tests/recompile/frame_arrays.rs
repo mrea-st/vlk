@@ -168,7 +168,7 @@ fn printed_frame_addresses_held_in_registers_reach_their_locals() {
     // others still computes the right result; it must not be printed.
     for code in printed {
         assert!(!code.contains("void *local_"), "{code}");
-        assert!(!code.contains("_s1 *"), "{code}");
+        assert!(!code.contains("_s1 *local_"), "{code}");
     }
 }
 

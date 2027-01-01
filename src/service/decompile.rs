@@ -142,6 +142,7 @@ impl Binary {
             return Ok(FxHashMap::default());
         }
         let sharing = self.sharing(deadline)?;
+        let given = self.given(deadline)?;
         let program = &self.program;
         let Derived {
             analyses, spill, ..
@@ -164,9 +165,10 @@ impl Binary {
             shared_analyses,
             ..
         } = &self.derived;
+        let structures = self.printed_structures(&sharing, &given);
         let placed = crate::parallel::map(&alone, |callee| {
             let mut ir = analyses.get(callee)?.as_ref().ok()?.ir.clone();
-            sharing.apply(&mut ir);
+            structures.apply(&mut ir);
             Some((*callee, definition(program, &ir)?))
         });
         let shared = shared.iter().filter_map(|callee| {
@@ -290,9 +292,9 @@ impl Binary {
         for (target, results) in callee_results {
             ir.callee_mut(target).results = Some(results);
         }
-        let mut unapplied = Vec::new();
+        let mut unapplied = self.unnamed_structures(ir.addr);
         if let Some((project, prepared)) = annotations {
-            unapplied = project.apply(prepared, &mut ir, &mut symbols)?;
+            unapplied.extend(project.apply(prepared, &mut ir, &mut symbols)?);
             crate::prototypes::apply_records(&mut ir, self.program.image());
             apply_overrides(&mut ir, &declared.signatures)?;
         }

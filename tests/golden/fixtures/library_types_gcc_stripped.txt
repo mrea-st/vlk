@@ -45,7 +45,7 @@
 #include <sys/types.h>
 #include <unistd.h>
 
-struct S1 { uint64_t f_0; uint64_t f_8; };
+struct S_1760_a0 { uint64_t f_0; uint64_t f_8; };
 
 extern char *program_invocation_name; /* address: 0x4020 */
 extern uint64_t __cxa_finalize_3ff8; /* address: 0x3ff8 */
@@ -64,7 +64,7 @@ int32_t sub_1700(void);
 int64_t sub_1330(void);
 int64_t sub_1360(void);
 int64_t sub_13f0(const char *file);
-int64_t sub_1760(struct S1 *a0);
+int64_t sub_1760(struct S_1760_a0 *a0);
 long (__fdelt_chk)(long);
 uint64_t __gmon_start__();
 uint64_t vlk_entry_stack_pointer(void); /* target entry stack pointer */
@@ -191,7 +191,7 @@ int main(int argc, char **argv) {
     v9 += (uint32_t)sub_1550(0, 0);
     v9 += (uint32_t)sub_15e0(0);
     v9 += (uint32_t)sub_1700();
-    return (uint32_t)sub_1760((struct S1 *)(local_0)) + v9;
+    return (uint32_t)sub_1760((struct S_1760_a0 *)(local_0)) + v9;
 }
 -- references
 0x200c "start"
@@ -378,7 +378,7 @@ int32_t sub_1700(void) {
 == 0x1760 -
 -- decompile
 /* vlk pseudo-C: sub_1760 @ 0x1760 */
-int64_t sub_1760(struct S1 *a0) {
+int64_t sub_1760(struct S_1760_a0 *a0) {
     _Alignas(16) struct __attribute__((packed)) { int64_t f_0; int64_t f_8; uint8_t gap_10[0x10]; } local_0; /* [sp-28] */
 
     gettimeofday((struct timeval *)(&local_0.f_0), 0);

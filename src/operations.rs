@@ -95,6 +95,9 @@ pub enum Operation {
     Sections,
     /// Lists recovered C++ classes.
     Classes,
+    /// Lists the structures that the code and the data show, each with a place and the
+    /// functions that use it.
+    Structures,
     /// Reads a target header's structure layout and function pointer signatures.
     LibraryType {
         /// The C structure tag, including `struct`.
@@ -445,6 +448,18 @@ impl Operation {
                 let image = binary.image();
                 let classes = image.classes().iter();
                 let listed = classes.filter(|class| image.in_scope(class.type_info));
+                json!(listed.collect::<Vec<_>>())
+            }
+            Self::Structures => {
+                let structures = binary.structures(deadline)?.into_iter();
+                let listed = structures.map(|structure| {
+                    let functions = structure.functions.iter();
+                    json!({
+                        "name": structure.name,
+                        "place": structure.place,
+                        "functions": functions.map(|user| addr::format(*user)).collect::<Vec<_>>(),
+                    })
+                });
                 json!(listed.collect::<Vec<_>>())
             }
             Self::LibraryType { name } => {

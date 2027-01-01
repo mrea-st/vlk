@@ -12,7 +12,7 @@ use crate::loader::{Function, Image};
 use crate::render::listing::Listing;
 use crate::render::{Given, Symbols, Variable, Write};
 use crate::target::Format;
-use crate::types::{CType, Convention, DebugLocal, StackParam};
+use crate::types::{CType, Convention, DebugLocal, StackParam, vacant};
 
 use super::types::{Layout, Types};
 use super::{Annotation, Project, Storage, Target, error};
@@ -57,6 +57,19 @@ impl Project {
             .collect();
         found.sort_by_key(|(address, _)| *address);
         found.into_iter().map(|(_, entry)| entry).collect()
+    }
+
+    /// The annotations that decide what recovered structures are called.
+    pub(crate) fn structure_names(&self) -> impl Iterator<Item = &Annotation> {
+        self.annotations.iter().filter(|entry| {
+            matches!(
+                entry.target,
+                Target::Function { .. }
+                    | Target::Structure { .. }
+                    | Target::Member { .. }
+                    | Target::Declaration { .. }
+            )
+        })
     }
 
     /// The names the annotations give functions and data, by address.
@@ -431,6 +444,15 @@ pub(crate) struct Prepared {
 }
 
 impl Prepared {
+    /// Whether a declaration of the project or of a header has the tag `tag`.
+    pub(crate) fn declares(&self, tag: &str) -> bool {
+        let is_tag = |name: &str| name.split_once(' ').is_some_and(|(_, known)| known == tag);
+        let mut definitions = self.types.definitions.iter();
+        definitions.any(|definition| is_tag(&definition.name))
+            || self.types.layout.declares(&format!("struct {tag}"))
+            || self.types.layout.declares(&format!("union {tag}"))
+    }
+
     pub(crate) fn declarations(&self) -> Option<String> {
         let declarations = &self.types.declarations;
         (!declarations.is_empty()).then(|| declarations.join("\n"))
@@ -451,7 +473,10 @@ fn scalar_convention(convention: Convention) -> bool {
     )
 }
 
-fn resolve_local_storage(ir: &FunctionIr, storage: &Storage) -> Result<Option<RegisterIndex>> {
+pub(super) fn resolve_local_storage(
+    ir: &FunctionIr,
+    storage: &Storage,
+) -> Result<Option<RegisterIndex>> {
     let register = match storage {
         Storage::Register { register } | Storage::Definition { register, .. } => *register,
         Storage::Stack { .. } => unreachable!(),
@@ -506,7 +531,7 @@ fn resolve_local_storage(ir: &FunctionIr, storage: &Storage) -> Result<Option<Re
 
 /// The writes of the locals of `ir` in registers, and where each is. A call also writes the
 /// registers it leaves undefined, of which only the first write has a place.
-fn writes(ir: &FunctionIr) -> Vec<(Write, Storage)> {
+pub(super) fn writes(ir: &FunctionIr) -> Vec<(Write, Storage)> {
     let mut found = Vec::new();
     let mut seen = FxHashSet::default();
     let params = &ir.declaration.params;
@@ -566,7 +591,7 @@ fn write_at(ir: &FunctionIr, storage: &Storage) -> Option<Write> {
 }
 
 /// The storage of a local the function only reads, where it is the only one in its register.
-fn never_written(ir: &FunctionIr, index: RegisterIndex) -> Option<Storage> {
+pub(super) fn never_written(ir: &FunctionIr, index: RegisterIndex) -> Option<Storage> {
     let registers = &ir.code.variable_registers;
     let register = registers.get(&index).copied().unwrap_or(index);
     let storage = Storage::Register { register };
@@ -766,15 +791,6 @@ impl SymbolNames {
         self.0.entry(given.clone()).or_default().push(named);
         given
     }
-}
-
-/// `name`, or `name` with the first numeric suffix that is not `taken`.
-fn vacant(name: &str, taken: impl Fn(&str) -> bool) -> String {
-    let suffixed = (2u64..).map(|suffix| format!("{name}_{suffix}"));
-    std::iter::once(name.to_owned())
-        .chain(suffixed)
-        .find(|name| !taken(name))
-        .expect("a suffix is free")
 }
 
 fn rename_function(name: String, address: u64, symbols: &mut Symbols) {

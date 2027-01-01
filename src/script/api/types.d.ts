@@ -55,6 +55,8 @@ interface DisassemblyLine {
 interface StructureField {
   /** Hexadecimal byte offset from the structure pointer. */
   offset: Addr;
+  /** The member it is in, as the C prints it. */
+  name: string;
   /** C access type; it need not match the original source type. */
   type: string;
   /** Access width in bytes. */
@@ -64,6 +66,10 @@ interface StructureField {
 interface StructureLayout {
   /** Generated C structure tag. */
   name: string;
+  /** A place that shows it, for a `structure` or `member` target of an annotation. */
+  place?: StructurePlace;
+  /** Set for the elements of an array at this offset of the structure at `place`. */
+  element?: Addr;
   /** Known array stride in bytes, or null when unknown. */
   elementSize: number | null;
   /** End of the last observed field, excluding unobserved trailing bytes. */

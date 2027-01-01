@@ -1485,8 +1485,8 @@
 /* vlk prelude */
 #include <stdint.h>
 
-struct S525 { uint8_t gap_0x0[0x10]; uint32_t f_10; };
-struct S65 {
+struct S_main_kindName_a0 { uint8_t gap_0x0[0x10]; uint32_t f_10; };
+struct S_runtime_sendDirect_a0 {
     uint64_t f_0;
     uint64_t f_8;
     uint8_t gap_0x10[0x4];
@@ -1497,11 +1497,11 @@ struct S65 {
 struct go_string { uint8_t * ptr; int64_t len; };
 struct vlk_results2 { int64_t r0; int64_t r1; };
 
-extern struct S525 type_int; /* address: 0x481420 */
-extern struct S65 type_string; /* address: 0x4811e0 */
+extern struct S_main_kindName_a0 type_int; /* address: 0x481420 */
+extern struct S_runtime_sendDirect_a0 type_string; /* address: 0x4811e0 */
 extern uint8_t g_497c20; /* address: 0x497c20 */
 
-int32_t main_kindName(struct S525 *a0, int64_t a1);
+int32_t main_kindName(struct S_main_kindName_a0 *a0, int64_t a1);
 int64_t main_add(uint64_t a0, uint64_t a1);
 int64_t main_sumSlice(uint64_t *a0, int64_t a1, int64_t a2);
 int64_t runtime_gwrite(int64_t a0, int64_t a1, int64_t a2);
@@ -1569,7 +1569,7 @@ int64_t main_sumSlice(uint64_t *a0, int64_t a1, int64_t a2) {
 /* vlk pseudo-C: main.kindName @ 0x47a7a0 */
 /* ref: 0x4811e0 .rodata */
 /* ref: 0x481420 .rodata */
-int32_t main_kindName(struct S525 *a0, int64_t a1) {
+int32_t main_kindName(struct S_main_kindName_a0 *a0, int64_t a1) {
     if (a0 == 0) {
         return 0;
     }

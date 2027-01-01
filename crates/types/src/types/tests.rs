@@ -1,4 +1,4 @@
-use super::{CType, Structure};
+use super::{CType, Origin, Structure, is_recovered_tag, split_element};
 use crate::types::{Convention, Precision};
 use vlk_arch::arch::RegisterIndex;
 
@@ -262,6 +262,7 @@ fn structures_laid_out_alike_are_equal_under_other_tags() {
         fields,
         size: None,
         elements: Vec::new(),
+        names: Default::default(),
     };
     let returning = |tag: &str| {
         CType::pointer_to(CType::Function {
@@ -310,4 +311,40 @@ fn structures_laid_out_alike_are_equal_under_other_tags() {
     };
     assert_ne!(library("tm"), library("stat"));
     assert_eq!(pointer("FILE").by_layout(&first), pointer("FILE"));
+}
+
+#[test]
+fn a_tag_tells_its_place_and_takes_the_name_of_the_function() {
+    let name = |addr| (addr == 0xea40).then_some("job_run");
+    for (tag, origin, rest, named) in [
+        (
+            "S_ea40_a2",
+            Origin::Parameter(0xea40, 2),
+            "",
+            Some("S_job_run_a2"),
+        ),
+        ("S_ea40_r", Origin::Result(0xea40), "", Some("S_job_run_r")),
+        (
+            "S_ea40_s1_2_e18",
+            Origin::Variable(0xea40, 1),
+            "_2_e18",
+            Some("S_job_run_s1_2_e18"),
+        ),
+        ("S_1000_a0", Origin::Parameter(0x1000, 0), "", None),
+        ("S_ea40", Origin::Data(0xea40), "", None),
+        ("S_ea40_e8", Origin::Data(0xea40), "_e8", None),
+    ] {
+        assert_eq!(Origin::read(tag), Some((origin, rest)), "{tag}");
+        assert_eq!(Origin::named(tag, name).as_deref(), named, "{tag}");
+        assert!(is_recovered_tag(tag), "{tag}");
+    }
+    assert_eq!(split_element("S_ea40_s1_e18"), ("S_ea40_s1", "_e18"));
+    assert_eq!(split_element("S_ea40_s1"), ("S_ea40_s1", ""));
+    for tag in ["S_job_run_a2", "S_job_run_a2_3", "S_job_run_r_e0"] {
+        assert!(is_recovered_tag(tag), "{tag}");
+        assert_eq!(Origin::read(tag), None, "{tag}");
+    }
+    for tag in ["job", "S_", "S_job", "S_a0", "S_r", "S_job_a", "S_job_x1"] {
+        assert_eq!(is_recovered_tag(tag), tag == "S_a0", "{tag}");
+    }
 }

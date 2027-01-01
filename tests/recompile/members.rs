@@ -534,6 +534,7 @@ fn single_use_structure_addresses_preserve_printed_memory_reads() {
             fields: vec![(0, CType::U64), (8, CType::U64), (16, CType::U64)],
             size: Some(24),
             elements: vec![variable],
+            names: Default::default(),
         });
         ir.types.value_types.insert(
             variable,

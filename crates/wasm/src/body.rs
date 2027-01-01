@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use serde_json::{Value, json};
 use vlk::render::listing::{Kind, Line, Listing, Target, Token, reads};
-use vlk::service::Binary;
+use vlk::service::{Binary, Recovered};
 
 use crate::index::hex;
 
@@ -27,7 +27,17 @@ fn tokens<'a>(tokens: impl IntoIterator<Item = &'a Token>, names: &Names<'_>) ->
         match (&token.target, names.address(token)) {
             (_, Some(address)) => json!([kind, token.text, hex(address)]),
             (Some(Target::Variable), _) => json!([kind, token.text, token.text]),
-            (Some(Target::Member), _) => json!([kind, token.text, format!(".{}", token.text)]),
+            (Some(Target::Member), _) => {
+                let of = names.members.get(&token.text).and_then(Option::as_deref);
+                json!([
+                    kind,
+                    token.text,
+                    format!("{}.{}", of.unwrap_or_default(), token.text)
+                ])
+            }
+            _ if token.kind == Kind::Type && names.structures.contains_key(&token.text) => {
+                json!([kind, token.text, format!("struct {}", token.text)])
+            }
             _ => json!([kind, token.text]),
         }
     };
@@ -36,6 +46,37 @@ fn tokens<'a>(tokens: impl IntoIterator<Item = &'a Token>, names: &Names<'_>) ->
 
 struct Names<'a> {
     binary: &'a Binary,
+    /// The recovered structures that a project file can name, by their tags.
+    structures: BTreeMap<String, Recovered>,
+    /// The tag of the one that has a member of this name, nothing where several do.
+    members: HashMap<String, Option<String>>,
+}
+
+impl<'a> Names<'a> {
+    fn new(binary: &'a Binary, recovered: Vec<Recovered>) -> Self {
+        let mut members = HashMap::new();
+        for structure in &recovered {
+            for name in structure.members.values() {
+                let of = members.entry(name.clone());
+                of.and_modify(|of| *of = None)
+                    .or_insert_with(|| Some(structure.name.clone()));
+            }
+        }
+        let named = recovered.into_iter().filter(|one| one.place.is_some());
+        Self {
+            binary,
+            structures: named.map(|one| (one.name.clone(), one)).collect(),
+            members,
+        }
+    }
+
+    /// The structure that `line` declares.
+    fn declared(&self, line: &Line) -> Option<&Recovered> {
+        let mut tokens = line.tokens.iter();
+        let tag = tokens.find(|token| token.kind == Kind::Type)?;
+        let opens = tokens.next()?.text.trim_start().starts_with('{');
+        self.structures.get(&tag.text).filter(|_| opens)
+    }
 }
 
 impl Names<'_> {
@@ -51,8 +92,9 @@ impl Names<'_> {
 pub(crate) fn of(binary: &mut Binary, address: u64) -> vlk::error::Result<Value> {
     let mut listing = binary.listing(address, None)?;
     let variables = binary.variables(address, &listing, None)?;
+    let recovered = binary.structures_of(address, None)?;
     listing.lines[listing.heading].origin = Some(address);
-    let names = Names { binary };
+    let names = Names::new(binary, recovered);
     let instructions: Vec<u64> = binary
         .disasm(address, usize::MAX)?
         .iter()
@@ -61,8 +103,20 @@ pub(crate) fn of(binary: &mut Binary, address: u64) -> vlk::error::Result<Value>
     let origins: Vec<_> = listing.lines.iter().map(|line| line.origin).collect();
     let mut seen: HashMap<u64, usize> = HashMap::new();
     let read = reads(&origins, &instructions);
+    let mut members = BTreeMap::new();
     let lines = listing.lines.iter().zip(read).map(|(line, read)| {
-        let content = tokens(&line.tokens, &names);
+        let mut content = tokens(&line.tokens, &names);
+        if let (Some(structure), Value::Array(content)) = (names.declared(line), &mut content) {
+            for (token, content) in line.tokens.iter().zip(content) {
+                if token.kind == Kind::Name
+                    && let Some(target) = structure.member(&token.text)
+                {
+                    let member = format!("{}.{}", structure.name, token.text);
+                    *content = json!(["v", token.text, member]);
+                    members.insert(member, target);
+                }
+            }
+        }
         let Some((origin, read)) = line.origin.zip(read) else {
             return json!([null, line.indent, content]);
         };
@@ -96,11 +150,21 @@ pub(crate) fn of(binary: &mut Binary, address: u64) -> vlk::error::Result<Value>
         .into_iter()
         .map(|(called, times)| json!([hex(called), times]))
         .collect();
+    let structures: BTreeMap<String, _> = (names.structures.values())
+        .map(|one| (format!("struct {}", one.name), one))
+        .collect();
+    let users: BTreeMap<_, Vec<String>> = (structures.iter())
+        .map(|(name, one)| (name, one.functions.iter().map(|user| hex(*user)).collect()))
+        .collect();
+    let targets: BTreeMap<_, _> = structures
+        .iter()
+        .map(|(name, one)| (name, one.target()))
+        .collect();
     let unapplied = binary.unapplied(&listing).into_iter();
     let unapplied: Value = unapplied.map(|entry| json!(entry)).collect();
     Ok(json!({
         "lines": lines, "folds": folds, "calls": calls, "variables": variables,
-        "unapplied": unapplied
+        "structures": targets, "members": members, "users": users, "unapplied": unapplied
     }))
 }
 
@@ -114,7 +178,7 @@ fn code(listing: &Listing) -> impl Iterator<Item = (usize, &Line)> {
 /// or else the whole line.
 pub(crate) fn places(binary: &mut Binary, address: u64, user: u64) -> vlk::error::Result<Value> {
     let listing = binary.listing(user, None)?;
-    let names = Names { binary };
+    let names = Names::new(binary, Vec::new());
     let mut places = Vec::new();
     for (number, line) in code(&listing) {
         for (at, token) in line.tokens.iter().enumerate() {

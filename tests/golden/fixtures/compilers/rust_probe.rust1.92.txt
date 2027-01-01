@@ -541,7 +541,7 @@
 /* vlk prelude */
 #include <stdint.h>
 
-struct S41;
+struct S_stdio__print_to_buffer_if_capture_used_a0;
 struct vlk_results2 { int64_t r0; int64_t r1; };
 
 extern uint64_t _ZN6memchr4arch6x86_646memchr10memchr_raw2FN17h044726a34c64ed7bE; /* address: 0x5a088 */
@@ -583,7 +583,7 @@ static inline uint64_t vlk_sign_bits8(uint64_t a) {
 }
 #endif
 int64_t fmt__hf9cd6342de4889e1(uint32_t *a0, void *a1);
-int64_t stdio___print(struct S41 *a0);
+int64_t stdio___print(struct S_stdio__print_to_buffer_if_capture_used_a0 *a0);
 struct vlk_results2 memchr_raw__find_sse2(int32_t a0, uint8_t *a1, uint8_t *a2);
 typedef uint64_t vlk_unaligned_u64 __attribute__((aligned(1), may_alias));
 /* end vlk prelude */
@@ -603,7 +603,7 @@ int64_t rust_probe__main(void) {
     local_0.f_34 = 0;
     local_0.f_24 = (int64_t *)(&local_0.f_4);
     local_0.f_2c = 1;
-    return stdio___print((struct S41 *)(&local_0.f_14));
+    return stdio___print((struct S_stdio__print_to_buffer_if_capture_used_a0 *)(&local_0.f_14));
 }
 -- references
 0x55878 .tbss

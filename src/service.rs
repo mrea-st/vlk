@@ -10,6 +10,8 @@ mod indicators;
 mod open;
 mod signatures;
 mod spill;
+mod structures;
+pub use structures::Recovered;
 
 pub use cache::{Location as CacheLocation, Storage};
 pub(crate) use description::parameters;
@@ -34,6 +36,7 @@ use crate::loader::{self, Function, Image};
 use crate::program::Program;
 use crate::sigs::Database;
 use crate::{disasm, render};
+use structures::Structures;
 
 const SHOWN_CANDIDATES: usize = 10;
 
@@ -156,6 +159,8 @@ struct Derived {
     spill: Option<spill::Spill>,
     /// The annotation project as read for the binary, and how it declares functions.
     prepared: OnceLock<crate::project::Prepared>,
+    /// How it calls the structures that are recovered.
+    given: Option<Arc<structures::Given>>,
     declared_signatures: Option<std::sync::Arc<decompile::Declared>>,
 }
 
@@ -560,13 +565,16 @@ impl Binary {
         deadline: Option<Instant>,
     ) -> Result<()> {
         let sharing = self.sharing(deadline)?;
+        let given = self.given(deadline)?;
         let program = &self.program;
         let Derived {
             analyses,
             shared_analyses,
             spill,
+            prepared,
             ..
         } = &mut self.derived;
+        let structures = Structures::new(&sharing, &given, prepared, &self.symbols, program);
         let spill = spill.as_ref();
         let functions = &program.image().functions;
         let wanted: Vec<&Function> = addresses
@@ -579,7 +587,7 @@ impl Binary {
         }
         let applied = |analysis: &Analysis| {
             let mut analysis = analysis.clone();
-            sharing.apply(&mut analysis.ir);
+            structures.apply(&mut analysis.ir);
             Arc::new(analysis)
         };
         analyze_missing(analyses, program, spill, wanted.iter().copied(), deadline)?;
@@ -639,14 +647,22 @@ impl Binary {
         let identified = self
             .identified(addr)
             .map(|evidence| evidence.candidates[0].name.clone());
+        let recovered = self.structures_of(addr, deadline)?;
         passed(deadline)?;
-        Ok(card::build(
+        let mut card = card::build(
             self.program.image(),
             self.function(addr)?,
             self.derived.shared_analyses[&addr].as_ref(),
             identified,
             budget,
-        ))
+        );
+        for layout in &mut card.structure_layouts {
+            let mut recovered = recovered.iter();
+            if let Some(known) = recovered.find(|known| known.name == layout.name) {
+                (layout.place, layout.element) = (known.place.clone(), known.element);
+            }
+        }
+        Ok(card)
     }
 
     /// Puts what the analysis of `addr` gives into the shared ones.
@@ -673,12 +689,17 @@ impl Binary {
         };
         let mut root_analysis = root_analysis.clone();
         let sharing = self.sharing(deadline)?;
-        sharing.apply(&mut root_analysis.ir);
+        let given = self.given(deadline)?;
         let program = &self.program;
         let image = program.image();
         let Derived {
-            analyses, spill, ..
+            analyses,
+            spill,
+            prepared,
+            ..
         } = &mut self.derived;
+        let structures = Structures::new(&sharing, &given, prepared, &self.symbols, program);
+        structures.apply(&mut root_analysis.ir);
         let spill = spill.as_ref();
         let analysis =
             crate::analysis::sharing::shared(program, Arc::new(root_analysis), |address| {
@@ -687,7 +708,7 @@ impl Binary {
                 };
                 cached(analyses, program, spill, function, deadline).map(|analysis| {
                     analysis.as_ref().ok().cloned().map(|mut analysis| {
-                        sharing.apply(&mut analysis.ir);
+                        structures.apply(&mut analysis.ir);
                         Arc::new(analysis)
                     })
                 })

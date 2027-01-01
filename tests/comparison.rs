@@ -199,6 +199,45 @@ impl Fixture {
     }
 }
 
+#[test]
+fn names_of_structures_are_carried_with_their_places() {
+    let directory = common::scratch("carried-structures");
+    let mut bytes = std::fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/metrics/struct_arrays.x86_64.O2.stripped.elf"
+    ))
+    .expect("the fixture is there");
+    let [first, second] = ["first", "second"].map(|name| directory.join(name));
+    std::fs::write(&first, &bytes).expect("the first is written");
+    bytes.push(0);
+    std::fs::write(&second, &bytes).expect("the second is written");
+    let mut first = Binary::open(&first).expect("the first opens");
+    let mut second = Binary::open(&second).expect("the second opens");
+    let structures = first.structures(None).expect("structures are found");
+    for (number, structure) in structures.iter().enumerate() {
+        let named = json!({
+            "target": structure.target(), "name": format!("given_{number}")
+        });
+        let named = serde_json::from_value(named).expect("an annotation");
+        first.annotate(named).expect("it is taken");
+    }
+    let report = compare::compare(&mut first, &mut second, true, None).expect("they compare");
+    let transfer = report.transfer.expect("a transfer was requested");
+    assert_eq!(transfer.copied.len(), structures.len());
+    let functions = first.code_functions();
+    let printed = |binary: &mut Binary| {
+        let units = binary
+            .decompile_many(&functions, None)
+            .expect("C")
+            .into_iter();
+        let code = units.map(|unit| unit.expect("C of each").code());
+        code.collect::<String>()
+    };
+    let code = printed(&mut first);
+    assert!(code.contains("struct given_0 *"), "{code}");
+    assert_eq!(printed(&mut second), code);
+}
+
 fn check_comparison_and_transfer(arch: &str, stripped: bool) {
     let fixture = Fixture::new(arch, stripped);
     let mut first = Binary::open(&fixture.first).expect("comparison fixture must be valid");
@@ -620,15 +659,25 @@ fn annotations_transfer_where_only_the_tags_of_structures_changed() {
     };
     let mut first = Binary::open(&old).expect("the object opens");
     let mut second = Binary::open(&new).expect("the object opens");
-    let declared = |binary: &mut Binary, name: &str| {
-        let address = binary.find(name).expect("the function is there").addr;
+    // A tag has the name of its function.
+    let mut addresses = Vec::new();
+    for name in ["find", "counted"] {
+        let address = second.find(name).expect("the function is there").addr;
+        let target = json!({"kind": "function", "address": address});
+        let annotation = json!({"target": target, "name": format!("{name}_again")});
+        let annotation = serde_json::from_value(annotation).expect("the annotation is valid");
+        second.annotate(annotation).expect("it is taken");
+        addresses.push(address);
+    }
+    let declared = |binary: &mut Binary, address: u64| {
         let ir = &binary.analysis(address, None).expect("it analyzes").ir;
-        (address, ir.declaration.params[0].ty.clone())
+        ir.declaration.params[0].ty.clone()
     };
     let mut targets = Vec::new();
-    for name in ["find", "counted"] {
-        let (address, before) = declared(&mut first, name);
-        let (_, after) = declared(&mut second, name);
+    for (name, renamed) in ["find", "counted"].into_iter().zip(addresses) {
+        let address = first.find(name).expect("the function is there").addr;
+        let before = declared(&mut first, address);
+        let after = declared(&mut second, renamed);
         assert!(before.pointee_struct().is_some(), "{name}: {before}");
         assert_ne!(before, after, "{name}: the tags are to differ");
         let ir = &first.analysis(address, None).expect("it analyzes").ir;

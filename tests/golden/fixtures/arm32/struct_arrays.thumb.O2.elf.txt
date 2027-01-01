@@ -5,8 +5,7 @@
 /* vlk prelude */
 #include <stdint.h>
 
-struct S1 { uint8_t gap_0x0[0x4]; uint32_t f_4; int16_t f_8; };
-struct S2 {
+struct S_item_last_key_s1 {
     uint32_t f_0;
     int32_t f_4;
     uint8_t gap_0x8[0x4];
@@ -16,6 +15,7 @@ struct S2 {
     uint32_t f_18;
     int32_t f_1c;
 };
+struct S_item_weight_s1 { uint8_t gap_0x0[0x4]; uint32_t f_4; int16_t f_8; };
 struct cell { int x; int y; int z; };
 struct item { int32_t key; int count; short kind; uint8_t gap_0xa[0x2]; };
 /* end vlk prelude */
@@ -24,7 +24,7 @@ struct item { int32_t key; int count; short kind; uint8_t gap_0xa[0x2]; };
 -- decompile
 /* vlk pseudo-C: item_weight @ 0x200f4 */
 int item_weight(struct item *items, int i) {
-    struct S1 *v1 = (struct S1 *)((uint8_t *)items + ((uint64_t)(int32_t)((uint32_t)i * 3) << 2));
+    struct S_item_weight_s1 *v1 = (struct S_item_weight_s1 *)((uint8_t *)items + ((uint64_t)(int32_t)((uint32_t)i * 3) << 2));
     return v1->f_8 * v1->f_4;
 }
 
@@ -78,7 +78,7 @@ int32_t item_last_key(struct item *items, int n) {
             return v4;
         }
     }
-    struct S2 *v10 = (struct S2 *)(v1 + ((uint64_t)(int32_t)(v3 * 3) << 2));
+    struct S_item_last_key_s1 *v10 = (struct S_item_last_key_s1 *)(v1 + ((uint64_t)(int32_t)(v3 * 3) << 2));
     if (v10->f_4 >= 1) {
         v4 = v10->f_0;
     }

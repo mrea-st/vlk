@@ -10,8 +10,9 @@
 /* vlk prelude */
 #include <stdint.h>
 
-struct S1 { uint32_t f_0; uint32_t f_4; uint32_t f_8; uint32_t f_c; };
-struct S2 { uint64_t f_0; uint64_t f_8; };
+struct S_180001000_a0 { uint32_t f_0; uint32_t f_4; uint32_t f_8; uint32_t f_c; };
+struct S_1800010e0_a0 { uint32_t f_0; uint32_t f_4; uint32_t f_8; uint32_t f_c; };
+struct S_180001100_a0 { uint64_t f_0; uint64_t f_8; };
 
 #ifndef VLK_ADD_LANES32
 #define VLK_ADD_LANES32
@@ -32,7 +33,7 @@ static inline uint64_t vlk_add_lanes32(uint64_t a, uint64_t b) {
 == 0x180001000 -
 -- decompile
 /* vlk pseudo-C: sub_180001000 @ 0x180001000 */
-int32_t sub_180001000(struct S1 *a0) {
+int32_t sub_180001000(struct S_180001000_a0 *a0) {
     return (a0->f_c - a0->f_4) * (a0->f_8 - a0->f_0);
 }
 
@@ -85,7 +86,7 @@ int64_t sub_1800010c0(uint64_t a0, uint64_t a1) {
 == 0x1800010e0 -
 -- decompile
 /* vlk pseudo-C: sub_1800010e0 @ 0x1800010e0 */
-struct S1 *sub_1800010e0(struct S1 *a0, uint32_t a1) {
+struct S_1800010e0_a0 *sub_1800010e0(struct S_1800010e0_a0 *a0, uint32_t a1) {
     a0->f_0 = a1;
     a0->f_4 = a1 + 1;
     a0->f_8 = a1 * 2;
@@ -96,7 +97,7 @@ struct S1 *sub_1800010e0(struct S1 *a0, uint32_t a1) {
 == 0x180001100 -
 -- decompile
 /* vlk pseudo-C: sub_180001100 @ 0x180001100 */
-int32_t sub_180001100(struct S2 *a0) {
+int32_t sub_180001100(struct S_180001100_a0 *a0) {
     uint64_t v1 = vlk_add_lanes32(a0->f_8, a0->f_0);
     uint32_t t1 = v1 >> 32;
     return vlk_add_lanes32(t1 | (uint64_t)t1 << 32, v1);

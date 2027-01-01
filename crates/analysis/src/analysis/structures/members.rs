@@ -107,6 +107,7 @@ impl Layout {
                         fields: array.fields.clone(),
                         size: Some(array.stride),
                         elements: Vec::new(),
+                        names: Default::default(),
                     });
                     CType::Named(format!("struct {element}"))
                 }
@@ -120,6 +121,7 @@ impl Layout {
                 fields,
                 size,
                 elements,
+                names: Default::default(),
             },
             inner,
         )

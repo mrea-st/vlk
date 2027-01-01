@@ -10,21 +10,23 @@
 /* vlk prelude */
 #include <stdint.h>
 
-struct S1 { uint32_t f_0; uint32_t f_4; uint32_t f_8; uint32_t f_c; };
-struct S2 { uint8_t gap_0x0[0x4]; uint32_t f_4; int16_t f_8; uint8_t gap_0xa[0x2]; };
+struct S_180001000_a0 { uint32_t f_0; uint32_t f_4; uint32_t f_8; uint32_t f_c; };
+struct S_180001030_a0 { uint8_t gap_0x0[0x4]; uint32_t f_4; int16_t f_8; uint8_t gap_0xa[0x2]; };
+struct S_1800010d0_a0 { uint32_t f_0; uint32_t f_4; uint32_t f_8; uint32_t f_c; };
+struct S_180001110_a0 { uint32_t f_0; uint32_t f_4; uint32_t f_8; uint32_t f_c; };
 /* end vlk prelude */
 
 == 0x180001000 -
 -- decompile
 /* vlk pseudo-C: sub_180001000 @ 0x180001000 */
-int32_t sub_180001000(struct S1 *a0) {
+int32_t sub_180001000(struct S_180001000_a0 *a0) {
     return (a0->f_8 - a0->f_0) * (a0->f_c - a0->f_4);
 }
 
 == 0x180001030 -
 -- decompile
 /* vlk pseudo-C: sub_180001030 @ 0x180001030 */
-int32_t sub_180001030(struct S2 *a0, int32_t a1) {
+int32_t sub_180001030(struct S_180001030_a0 *a0, int32_t a1) {
     int32_t result = 0;
     for (int32_t i = 0; i < a1; i++) {
         result += a0[i].f_4 * a0[i].f_8;
@@ -46,7 +48,7 @@ int64_t sub_1800010a0(int64_t a0, int64_t a1) {
 == 0x1800010d0 -
 -- decompile
 /* vlk pseudo-C: sub_1800010d0 @ 0x1800010d0 */
-struct S1 *sub_1800010d0(struct S1 *result, uint32_t a1) {
+struct S_1800010d0_a0 *sub_1800010d0(struct S_1800010d0_a0 *result, uint32_t a1) {
     result->f_0 = a1;
     result->f_4 = a1 + 1;
     result->f_8 = a1 << 1;
@@ -57,7 +59,7 @@ struct S1 *sub_1800010d0(struct S1 *result, uint32_t a1) {
 == 0x180001110 -
 -- decompile
 /* vlk pseudo-C: sub_180001110 @ 0x180001110 */
-int32_t sub_180001110(struct S1 *a0) {
+int32_t sub_180001110(struct S_180001110_a0 *a0) {
     return a0->f_0 + a0->f_4 + a0->f_8 + a0->f_c;
 }
 

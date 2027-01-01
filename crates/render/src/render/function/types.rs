@@ -151,7 +151,7 @@ pub(super) fn structure_layouts(ir: &FunctionIr) -> FxHashMap<String, naming::La
 pub(super) struct StructureMembers {
     pub(super) members: FxHashMap<(String, i64), vlk_types::types::Member>,
     pub(super) member_views: FxHashMap<(String, i64), Vec<vlk_types::types::Member>>,
-    pub(super) array_members: FxHashMap<String, Vec<(i64, CType)>>,
+    pub(super) array_members: FxHashMap<String, Vec<(i64, String, CType)>>,
 }
 
 pub(super) fn structure_members(ir: &FunctionIr) -> StructureMembers {
@@ -166,12 +166,13 @@ pub(super) fn structure_members(ir: &FunctionIr) -> StructureMembers {
         .cloned()
         .map(|member| ((member.structure.clone(), member.offset), member))
         .collect();
-    let mut array_members: FxHashMap<String, Vec<(i64, CType)>> = FxHashMap::default();
+    let mut array_members: FxHashMap<String, Vec<(i64, String, CType)>> = FxHashMap::default();
     for structure in &ir.types.structures {
         for (start, size, fields) in vlk_types::types::unions::cells(
             &structure.fields,
             vlk_arch::arch::pointer_bytes(ir.isa),
         ) {
+            let name = structure.member(start).into_owned();
             let Ok(start) = i64::try_from(start) else {
                 continue;
             };
@@ -179,10 +180,9 @@ pub(super) fn structure_members(ir: &FunctionIr) -> StructureMembers {
                 array_members
                     .entry(structure.name.clone())
                     .or_default()
-                    .push((start, element.as_ref().clone()));
+                    .push((start, name, element.as_ref().clone()));
                 continue;
             }
-            let name = format!("f_{start:x}");
             if let [(_, ty)] = fields.as_slice() {
                 members.insert(
                     (structure.name.clone(), start),
@@ -234,7 +234,7 @@ pub(super) fn structure_members(ir: &FunctionIr) -> StructureMembers {
             member.ty = super::layouts::held(&member.ty, pointer);
         }
     }
-    for (_, element) in array_members.values_mut().flatten() {
+    for (.., element) in array_members.values_mut().flatten() {
         *element = super::layouts::held(element, pointer);
     }
     StructureMembers {

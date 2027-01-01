@@ -33,9 +33,9 @@ fn copies_combine_fields_and_preserve_mixed_signed_loads() {
         &text,
         r#"
 int main(void) {
-    _Static_assert(offsetof(struct copied_fields_a0, f_4) == 4, "offset");
-    _Static_assert(offsetof(struct copied_fields_a0, f_8) == 8, "offset");
-    struct copied_fields_a0 value = {0};
+    _Static_assert(offsetof(struct S_0_a0, f_4) == 4, "offset");
+    _Static_assert(offsetof(struct S_0_a0, f_8) == 8, "offset");
+    struct S_0_a0 value = {0};
     value.f_4 = -128;
     value.f_8 = 65535;
     if (copied_fields(&value) != 65407) return 1;
@@ -77,8 +77,8 @@ fn a_local_structure_array_uses_the_exact_stride() {
         &text,
         r#"
 int main(void) {
-    _Static_assert(sizeof(struct local_array_s1) == 16, "stride");
-    struct local_array_s1 values[3] = {0};
+    _Static_assert(sizeof(struct S_0_s1) == 16, "stride");
+    struct S_0_s1 values[3] = {0};
     values[2].f_8 = -17;
     uintptr_t pointer = (uintptr_t)values;
     if (local_array((void *)&pointer, 2) != (uint64_t)-17) return 1;
@@ -236,8 +236,8 @@ fn a_pointer_followed_through_its_own_field_points_at_a_structure() {
         &text,
         r#"
 int main(void) {
-    _Static_assert(offsetof(struct list_walk_s1, f_8) == 8, "offset");
-    struct list_walk_s1 second = {0}, first = {0};
+    _Static_assert(offsetof(struct S_0_s1, f_8) == 8, "offset");
+    struct S_0_s1 second = {0}, first = {0};
     second.f_8 = 5;
     first.f_0 = &second;
     first.f_8 = 7;
@@ -284,8 +284,8 @@ fn a_local_array_indexed_through_a_scaled_register_uses_its_elements() {
         &text,
         r#"
 int main(void) {
-    _Static_assert(sizeof(struct scaled_array_s1) == 16, "stride");
-    struct scaled_array_s1 values[3] = {0};
+    _Static_assert(sizeof(struct S_0_s1) == 16, "stride");
+    struct S_0_s1 values[3] = {0};
     values[2].f_8 = -17;
     uintptr_t pointer = (uintptr_t)values;
     if (scaled_array((void *)&pointer, 2) != (uint64_t)-17) return 1;
@@ -320,8 +320,8 @@ fn a_field_read_at_two_widths_is_a_union_member() {
         &text,
         r#"
 int main(void) {
-    _Static_assert(offsetof(struct cell_fields_a0, f_8) == 8, "offset");
-    struct cell_fields_a0 value = {0};
+    _Static_assert(offsetof(struct S_0_a0, f_8) == 8, "offset");
+    struct S_0_a0 value = {0};
     value.f_8 = 5;
     return cell_fields(&value) != (uint64_t)(0x12345678 + 5);
 }
@@ -395,7 +395,7 @@ fn interior_loop_pointers_print_fields_and_preserve_signed_values() {
         &text,
         r#"
 int main(void) {
-struct sum_fields_a0 values[257];
+struct S_0_a0 values[257];
 for (unsigned seed = 0; seed < 257; seed++) {
     uint64_t expected = 0;
     for (unsigned i = 0; i < 257; i++) {
@@ -452,7 +452,7 @@ fn indirect_accesses_do_not_conflict_with_the_outer_pointer_layout() {
         &code,
         r#"
 int main(void) {
-struct indirect_fields_a0 value = {0};
+struct S_0_a0 value = {0};
 _Alignas(8) uint32_t child[4] = {0};
 value.f_0 = (uintptr_t)child;
 for (uint64_t seed = 0; seed < 65536; seed++) {
@@ -517,7 +517,7 @@ fn adjusted_copies_use_the_original_structure_offsets() {
         &text,
         r#"
 int main(void) {
-struct adjusted_fields_a0 value = {0};
+struct S_0_a0 value = {0};
 for (int i = -1000; i <= 1000; ++i) {
     value.f_0 = (uint64_t)i * 17;
     value.f_14 = i;
@@ -620,7 +620,7 @@ fn adjusted_loaded_pointers_and_negative_offsets_keep_their_fields() {
         &text,
         r#"
 int main(void) {
-    struct loaded_fields_s1 value = {0};
+    struct S_0_s1 value = {0};
     uintptr_t pointer = (uintptr_t)&value;
     for (int64_t i = -1000; i <= 1000; ++i) {
         value.f_0 = (uint8_t)i;
@@ -788,20 +788,17 @@ fn arrays_inside_a_structure_are_indexed_members() {
     assert!(text.contains("a0->f_18[i].f_2 = 7;"), "{text}");
     assert!(text.contains("a0->f_98[i] = 3;"), "{text}");
     assert!(text.contains("a0->f_98[i + 1]"), "{text}");
-    assert!(
-        text.contains("struct tree_member_a0_e18 f_18[32];"),
-        "{text}"
-    );
+    assert!(text.contains("struct S_0_a0_e18 f_18[32];"), "{text}");
     assert!(text.contains("uint16_t f_98[];"), "{text}");
     compile_and_run(
         "tree_member",
         &text,
         r#"
 int main(void) {
-    _Static_assert(offsetof(struct tree_member_a0, f_18) == 0x18, "offset");
-    _Static_assert(offsetof(struct tree_member_a0, f_98) == 0x98, "offset");
-    _Static_assert(sizeof(struct tree_member_a0_e18) == 4, "size");
-    static struct { struct tree_member_a0 s; uint16_t more[8]; } value;
+    _Static_assert(offsetof(struct S_0_a0, f_18) == 0x18, "offset");
+    _Static_assert(offsetof(struct S_0_a0, f_98) == 0x98, "offset");
+    _Static_assert(sizeof(struct S_0_a0_e18) == 4, "size");
+    static struct { struct S_0_a0 s; uint16_t more[8]; } value;
     value.s.f_18[5].f_0 = 40;
     value.s.f_98[6] = 9;
     if (tree_member(&value.s, 5) != 9) return 1;
@@ -856,7 +853,7 @@ fn a_field_read_through_is_a_pointer_and_one_read_signed_is_signed() {
         r#"
 int main(void) {
     static uint8_t bytes[] = {5, 6, 7};
-    struct read_through_a0 value = {0};
+    struct S_0_a0 value = {0};
     value.f_8 = bytes;
     value.f_14 = 2;
     if (read_through(&value) != 7) return 1;

@@ -81,7 +81,7 @@ impl Layout {
     }
 
     /// Whether a header of the library declares the type `name`, which is no integer above.
-    fn declares(self, name: &str) -> bool {
+    pub(super) fn declares(self, name: &str) -> bool {
         let declares = |platform| {
             let mut kinds = [Declared::Type, Declared::Record].into_iter();
             kinds.any(|kind| header(platform, kind, name).is_some())
@@ -100,7 +100,7 @@ pub(super) fn unsupported(reason: String) -> crate::error::Error {
 }
 
 pub(super) struct Types {
-    layout: Layout,
+    pub(super) layout: Layout,
     known: BTreeMap<String, (CType, u64, u64)>,
     pub definitions: Vec<Definition>,
     pub members: Vec<Member>,

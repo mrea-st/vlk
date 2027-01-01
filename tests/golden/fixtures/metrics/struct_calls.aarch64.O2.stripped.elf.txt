@@ -6,8 +6,8 @@
 /* vlk prelude */
 #include <stdint.h>
 
-struct S1 {
-    struct sub_2101f0_s1 *f_0;
+struct S_2101cc_a0 {
+    struct S_2101f0_s1 *f_0;
     uint8_t *f_8;
     uint64_t f_10;
     uint32_t f_18;
@@ -20,8 +20,8 @@ struct S1 {
     uint8_t gap_0x6c[0x4];
     uint64_t f_70;
 };
-struct S2 { uint8_t gap_0x0[0x10]; struct S1 *f_10; uint64_t f_18; };
-struct sub_2101f0_s1 { uint8_t *f_0; uint32_t f_8; };
+struct S_2101f0_s1 { uint8_t *f_0; uint32_t f_8; };
+struct S_2102dc_a0 { uint8_t gap_0x0[0x10]; struct S_2101cc_a0 *f_10; uint64_t f_18; };
 
 #ifndef VLK_ADD_LANES32
 #define VLK_ADD_LANES32
@@ -37,15 +37,15 @@ static inline uint64_t vlk_add_lanes32(uint64_t a, uint64_t b) {
     return out;
 }
 #endif
-int32_t sub_2101f0(struct S1 *a0, int32_t a1);
-int32_t sub_21025c(struct S1 *a0, int64_t a1);
-void sub_2101cc(struct S1 *a0, int32_t a1);
+int32_t sub_2101f0(struct S_2101cc_a0 *a0, int32_t a1);
+int32_t sub_21025c(struct S_2101cc_a0 *a0, int64_t a1);
+void sub_2101cc(struct S_2101cc_a0 *a0, int32_t a1);
 /* end vlk prelude */
 
 == 0x2101cc -
 -- decompile
 /* vlk pseudo-C: sub_2101cc @ 0x2101cc */
-void sub_2101cc(struct S1 *a0, int32_t a1) {
+void sub_2101cc(struct S_2101cc_a0 *a0, int32_t a1) {
     uint16_t *v1 = (uint16_t *)((uint8_t *)a0 + ((a1 & 0xf) << 2));
     uint16_t v2 = v1[18];
     ++a0->f_10;
@@ -55,13 +55,13 @@ void sub_2101cc(struct S1 *a0, int32_t a1) {
 == 0x2101f0 -
 -- decompile
 /* vlk pseudo-C: sub_2101f0 @ 0x2101f0 */
-int32_t sub_2101f0(struct S1 *a0, int32_t a1) {
+int32_t sub_2101f0(struct S_2101cc_a0 *a0, int32_t a1) {
     uint32_t v1 = a0->f_1c;
     if (v1 > 3) {
         return 0;
     }
     int32_t v3 = a1;
-    struct sub_2101f0_s1 *v4 = a0->f_0;
+    struct S_2101f0_s1 *v4 = a0->f_0;
     uint32_t v5 = v4->f_8;
     while (v1 < 4) {
         if (v5 == 0) {
@@ -84,7 +84,7 @@ int32_t sub_2101f0(struct S1 *a0, int32_t a1) {
 == 0x21025c -
 -- decompile
 /* vlk pseudo-C: sub_21025c @ 0x21025c */
-int32_t sub_21025c(struct S1 *a0, int64_t a1) {
+int32_t sub_21025c(struct S_2101cc_a0 *a0, int64_t a1) {
     int32_t v2 = sub_2101f0(a0, a1);
     if (v2 != 0 || a0->f_1c == 0) {
         return -1;
@@ -102,8 +102,8 @@ int32_t sub_21025c(struct S1 *a0, int64_t a1) {
 == 0x2102dc -
 -- decompile
 /* vlk pseudo-C: sub_2102dc @ 0x2102dc */
-int32_t sub_2102dc(struct S2 *a0, int64_t a1) {
-    struct S1 *v1 = a0->f_10;
+int32_t sub_2102dc(struct S_2102dc_a0 *a0, int64_t a1) {
+    struct S_2101cc_a0 *v1 = a0->f_10;
     if (v1 == 0 || v1->f_0 != a0) {
         return -2;
     }

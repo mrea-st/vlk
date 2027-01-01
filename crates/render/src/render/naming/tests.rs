@@ -75,6 +75,7 @@ fn only_named_fields_are_spelled_as_members() {
         fields: vec![(0, CType::U32), (8, CType::U64)],
         size: None,
         elements: Vec::new(),
+        names: Default::default(),
     }];
     for (case, ir, present, absent) in [
         (
@@ -517,6 +518,7 @@ fn a_recovered_structure_shows_a_member_by_a_field_outside_the_data() {
             fields,
             size: None,
             elements: Vec::new(),
+            names: Default::default(),
         }];
         let symbols = crate::render::Symbols {
             data: rustc_hash::FxHashMap::from_iter([(0x1000, "counter".to_owned())]),
@@ -549,6 +551,7 @@ fn the_address_of_a_structure_of_data_takes_no_parentheses_as_a_value() {
         fields: vec![(0, CType::U32), (4, CType::U32)],
         size: Some(8),
         elements: Vec::new(),
+        names: Default::default(),
     }];
     ir.types.data = vec![(0x1000, CType::Named("struct S1".to_owned()), 8)];
     let symbols = crate::render::Symbols::default();
@@ -576,6 +579,7 @@ fn a_field_of_data_is_named_where_its_address_is_a_number() {
             ],
             size: Some(0x14),
             elements: Vec::new(),
+            names: Default::default(),
         }];
         ir.types.data = vec![(0x1000, ty, 0x50)];
         let symbols = crate::render::Symbols::default();

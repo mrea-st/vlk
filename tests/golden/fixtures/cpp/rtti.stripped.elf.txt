@@ -50,10 +50,11 @@ struct Multiple_vtable { uint64_t slots[3]; uint64_t (*method_3)(); };
 struct Other_base { unsigned char bytes[8]; };
 struct Root_base { unsigned char bytes[8]; };
 struct Multiple { union { struct Multiple_vtable *vtable; struct Root_base base_Root; }; unsigned char padding_1[8]; struct Other_base base_Other; };
-struct S1 { void *f_0; uint32_t f_8; uint8_t gap_0xc[0x4]; void *f_10; };
-struct S2 { uint64_t *f_0; uint64_t f_8; };
-struct S3 { uint64_t *f_0; uint32_t f_8; };
-struct S4 { uint64_t f_0; uint32_t f_8; };
+struct S_201a30_a0 { void *f_0; uint32_t f_8; uint8_t gap_0xc[0x4]; void *f_10; };
+struct S_201b40_a0 { uint64_t *f_0; uint32_t f_8; };
+struct S_201b40_a1 { uint64_t *f_0; uint64_t f_8; };
+struct S_201b60_a0 { void *f_0; uint32_t f_8; uint8_t gap_0xc[0x4]; void *f_10; };
+struct S_201b90_a0 { uint64_t f_0; uint32_t f_8; };
 
 extern uint32_t g_204160; /* address: 0x204160 */
 extern uint8_t Multiple_vtable_0; /* address: 0x202e80 */
@@ -66,14 +67,14 @@ extern uint8_t Virtual_vtable_16; /* address: 0x202f18 */
 
 int32_t sub_201a78(uint32_t *a0);
 int32_t sub_201b08(uint32_t *a0);
-int32_t sub_201b90(struct S4 *a0);
+int32_t sub_201b90(struct S_201b90_a0 *a0);
 int64_t sub_201be0(uint64_t *a0);
 uint64_t imported_value();
-uint64_t sub_201a30(struct S1 *a0, int32_t a1);
-uint64_t sub_201a60(struct S1 *a0, int64_t a1);
+uint64_t sub_201a30(struct S_201a30_a0 *a0, int32_t a1);
+uint64_t sub_201a60(struct S_201a30_a0 *a0, int64_t a1);
 uint64_t sub_201a80(uint64_t *a0);
-uint64_t sub_201ad0(struct S1 *a0, int64_t a1);
-uint64_t sub_201b60(struct S1 *a0, int64_t a1);
+uint64_t sub_201ad0(struct S_201a30_a0 *a0, int64_t a1);
+uint64_t sub_201b60(struct S_201b60_a0 *a0, int64_t a1);
 uint64_t sub_201dc0(uint64_t *a0);
 uint64_t vlk_exception_selector(void);
 _Noreturn void (_Unwind_Resume)(void *);
@@ -90,7 +91,7 @@ void sub_201bc0(int64_t a0);
 /* C++ object initialization or destruction: Root vtable at 0x202e30. */
 /* vlk pseudo-C: sub_201a30 @ 0x201a30 */
 /* ref: 0x202e30 .data.rel.ro */
-uint64_t sub_201a30(struct S1 *a0, int32_t a1) {
+uint64_t sub_201a30(struct S_201a30_a0 *a0, int32_t a1) {
     a0->f_0 = &Root_vtable_0;
     a0->f_8 = a1;
     return (uintptr_t)&Root_vtable_0;
@@ -129,7 +130,7 @@ void sub_201a5a(int64_t a0, int64_t a1) {
 /* C++ object initialization or destruction: Single vtable at 0x202e58. */
 /* vlk pseudo-C: sub_201a60 @ 0x201a60 */
 /* ref: 0x202e58 .data.rel.ro */
-uint64_t sub_201a60(struct S1 *a0, int64_t a1) {
+uint64_t sub_201a60(struct S_201a30_a0 *a0, int64_t a1) {
     sub_201a30(a0, a1);
     a0->f_0 = &Single_vtable_0;
     return (uintptr_t)&Single_vtable_0;
@@ -195,7 +196,7 @@ void sub_201ac0(int64_t a0) {
 /* vlk pseudo-C: sub_201ad0 @ 0x201ad0 */
 /* ref: 0x202e80 .data.rel.ro */
 /* ref: 0x202eb0 .data.rel.ro */
-uint64_t sub_201ad0(struct S1 *a0, int64_t a1) {
+uint64_t sub_201ad0(struct S_201a30_a0 *a0, int64_t a1) {
     sub_201a30(a0, a1);
     sub_201dc0((uint64_t *)&a0->f_10);
     a0->f_0 = &Multiple_vtable_0;
@@ -256,7 +257,7 @@ void sub_201b30(uint64_t a0) {
 == 0x201b40 -
 -- decompile
 /* vlk pseudo-C: sub_201b40 @ 0x201b40 */
-int64_t sub_201b40(struct S3 *a0, struct S2 *a1) {
+int64_t sub_201b40(struct S_201b40_a0 *a0, struct S_201b40_a1 *a1) {
     uint64_t *v1 = a1->f_0;
     a0->f_0 = v1;
     int64_t v2 = v1[-3];
@@ -272,8 +273,8 @@ int64_t sub_201b40(struct S3 *a0, struct S2 *a1) {
 /* vlk pseudo-C: sub_201b60 @ 0x201b60 */
 /* ref: 0x202ee0 .data.rel.ro */
 /* ref: 0x202f18 .data.rel.ro */
-uint64_t sub_201b60(struct S1 *a0, int64_t a1) {
-    sub_201a30((struct S1 *)&a0->f_10, a1);
+uint64_t sub_201b60(struct S_201b60_a0 *a0, int64_t a1) {
+    sub_201a30((struct S_201a30_a0 *)&a0->f_10, a1);
     a0->f_0 = &Virtual_vtable_0;
     a0->f_10 = &Virtual_vtable_16;
     a0->f_8 = 4;
@@ -286,7 +287,7 @@ uint64_t sub_201b60(struct S1 *a0, int64_t a1) {
 == 0x201b90 -
 -- decompile
 /* vlk pseudo-C: sub_201b90 @ 0x201b90 */
-int32_t sub_201b90(struct S4 *a0) {
+int32_t sub_201b90(struct S_201b90_a0 *a0) {
     return a0->f_8 + *(uint32_t *)((uint8_t *)a0 + *(uint64_t *)(a0->f_0 - 0x18) + 0x8);
 }
 
@@ -294,7 +295,7 @@ int32_t sub_201b90(struct S4 *a0) {
 -- decompile
 /* vlk pseudo-C: sub_201ba0 @ 0x201ba0 */
 int32_t sub_201ba0(uint64_t *a0) {
-    return sub_201b90((struct S4 *)((uint8_t *)a0 + *(uint64_t *)(*a0 - 0x18)));
+    return sub_201b90((struct S_201b90_a0 *)((uint8_t *)a0 + *(uint64_t *)(*a0 - 0x18)));
 }
 
 == 0x201bac -
@@ -351,7 +352,7 @@ int64_t sub_201be8(uint64_t *a0) {
 int32_t sub_201bf0(int32_t a0) {
     _Alignas(16) uint8_t local_0[0x10]; /* [sp-18] */
 
-    sub_201a60((struct S1 *)(local_0), a0 & 0xffffffff);
+    sub_201a60((struct S_201a30_a0 *)(local_0), a0 & 0xffffffff);
     int32_t v1 = sub_201be0((uint64_t *)(local_0));
     sub_201a80((uint64_t *)(local_0));
     return v1;
@@ -367,7 +368,7 @@ L_201c1c:
 int32_t sub_201c30(int32_t a0) {
     _Alignas(16) uint8_t local_0[0x18]; /* [sp-28] */
 
-    sub_201ad0((struct S1 *)(local_0), a0 & 0xffffffff);
+    sub_201ad0((struct S_201a30_a0 *)(local_0), a0 & 0xffffffff);
     uint32_t v1 = sub_201be0((uint64_t *)(local_0));
     return (uint32_t)sub_201b08((uint32_t *)(local_0)) + v1;
 }
@@ -378,7 +379,7 @@ int32_t sub_201c30(int32_t a0) {
 int64_t sub_201c60(int32_t a0) {
     _Alignas(16) uint8_t local_0[0x20]; /* [sp-28] */
 
-    sub_201b60((struct S1 *)(local_0), a0 & 0xffffffff);
+    sub_201b60((struct S_201b60_a0 *)(local_0), a0 & 0xffffffff);
     return sub_201be0((uint64_t *)((uintptr_t)(local_0) + *(uint64_t *)(*(uint64_t *)(local_0) - 0x18)));
 }
 
@@ -486,7 +487,7 @@ L_201d30:;
 int32_t sub_201d60(int32_t a0) {
     _Alignas(16) uint8_t local_0[0x10]; /* [sp-18] */
 
-    sub_201a60((struct S1 *)(local_0), a0 & 0xffffffff);
+    sub_201a60((struct S_201a30_a0 *)(local_0), a0 & 0xffffffff);
     int32_t v4 = imported_value((uint32_t)sub_201a78((uint32_t *)(local_0)));
     int32_t v3 = v4;
     sub_201a80((uint64_t *)(local_0));

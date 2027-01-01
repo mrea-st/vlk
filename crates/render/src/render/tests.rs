@@ -284,6 +284,7 @@ fn a_stack_structure_is_read_by_the_fields_its_reads_match() {
         fields: vec![(0, CType::I64), (8, CType::I64)],
         size: None,
         elements: Vec::new(),
+        names: Default::default(),
     });
     let code = rendered(&ir);
     assert!(code.contains("a6.f_8"), "{code}");
@@ -1844,6 +1845,7 @@ fn an_array_of_structures_is_indexed_by_elements() {
         fields: vec![(0, CType::I64), (8, CType::I32)],
         size: Some(0x10),
         elements: vec![element],
+        names: Default::default(),
     }];
     let text = rendered(&ir);
     for line in [
@@ -3061,6 +3063,7 @@ fn a_structure_field_that_only_holds_pointers_is_a_pointer() {
         fields: vec![(0, CType::I64), (8, CType::I64)],
         size: None,
         elements: Vec::new(),
+        names: Default::default(),
     }];
     let text = rendered(&ir);
     for line in [

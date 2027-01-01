@@ -6,7 +6,7 @@
 /* vlk prelude */
 #include <stdint.h>
 
-struct S1 { uint8_t gap_0x0[0x4]; uint32_t f_4; uint32_t f_8; };
+struct S_find_first_s1 { uint8_t gap_0x0[0x4]; uint32_t f_4; uint32_t f_8; };
 
 extern volatile int sink; /* address: 0x302e8 */
 /* end vlk prelude */
@@ -169,7 +169,7 @@ int find_first(const int *p, int n, int v) {
         if (v5 == 0xffffffff) {
             break;
         }
-        struct S1 *v6 = (struct S1 *)(v1 + ((uint64_t)(int32_t)i << 2));
+        struct S_find_first_s1 *v6 = (struct S_find_first_s1 *)(v1 + ((uint64_t)(int32_t)i << 2));
         if (v6->f_4 == v) {
             return i + 1;
         }

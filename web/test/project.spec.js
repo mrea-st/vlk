@@ -1,5 +1,5 @@
 // Names and comments as a file, which the command line reads and writes too.
-import { drop, expect, find, line, openFunction, openProgram, PROGRAM, save, test } from "./page.js";
+import { drop, expect, find, line, openFunction, openProgram, PROGRAM, save, tab, test } from "./page.js";
 
 const SHA = "37180339d6fc1c509ad539985341896fe35a39325900a3bf877ce0e74767ff38";
 const FUNCTION = { kind: "function", address: "0x16d0" };
@@ -135,6 +135,21 @@ test("a file that changes what is code finds the functions again", async ({ page
   await page.locator("#told").getByRole("button", { name: "Undo" }).click();
   await expect(listed).toHaveCount(1);
   await openFunction(page, "same_file");
+});
+
+test("a structure and a member get names", { tag: "@empty" }, async ({ page }) => {
+  await openProgram(page, "structs", "metrics/structs.x86_64.O0.stripped.elf");
+  await openFunction(page, "sub_201240");
+  await line(page, "sub_201240(").getByText("S_201240_a0", { exact: true }).click();
+  await expect(page.locator("#kind")).toHaveText("Structure");
+  await tab(page, "Uses").click();
+  await expect(page.locator("#uses")).toContainText("sub_201240");
+  await rename(page, "rectangle");
+  await expect(line(page, "struct rectangle *a0)")).toBeVisible();
+  await page.locator("#code summary", { hasText: "Declarations" }).click();
+  await line(page, "struct rectangle {").getByText("f_8", { exact: true }).click();
+  await rename(page, "right");
+  await expect(line(page, "right - a0")).toBeVisible();
 });
 
 test("a variable gets another type, one that is refused stays to be corrected", async ({ page }) => {

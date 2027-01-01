@@ -13,7 +13,7 @@
 /* vlk prelude */
 #include <stdint.h>
 
-struct S1 { uint64_t f_0; uint64_t f_8; };
+struct S_sum_varargs_s1 { uint64_t f_0; uint64_t f_8; };
 struct vlk_vector { union { uint64_t u64; int64_t s64; uint32_t u32; int32_t s32; uint16_t u16; int16_t s16; uint8_t u8; int8_t s8; float f32; double f64; } low, high; };
 
 extern uint8_t *sum_varargs_10490_arg_28; /* entry stack offset: 0x28 */
@@ -315,7 +315,7 @@ int32_t sum_varargs(int32_t a0, int64_t a1, int64_t a2, int64_t a3, int64_t a4, 
         uint64_t v55 = ((v2 - v24 - 0x2) >> 1) + 1;
         uint64_t v27 = vlk_interleave_low32(v3, 0);
         while (v55 != 0) {
-            struct S1 *v30 = (struct S1 *)v54;
+            struct S_sum_varargs_s1 *v30 = (struct S_sum_varargs_s1 *)v54;
             v54 += 16ULL;
             v27 = vlk_add_lanes32(vlk_narrow_lanes64(v30->f_0, v30->f_8), v27);
             --v55;

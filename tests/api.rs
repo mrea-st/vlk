@@ -270,6 +270,45 @@ fn check_interface_fields(
 }
 
 #[test]
+fn a_script_names_the_structures_it_lists() {
+    let path = common::fixtures_dir().join("metrics/struct_arrays.x86_64.O2.stripped.elf");
+    let scratch = common::scratch("listed-structures");
+    let project = scratch.join("project.json");
+    let script = format!(
+        r#"
+const b = vlk.open({path:?}, {{project: {project:?}}});
+const listed = b.structures();
+listed.forEach(({{place}}, at) => b.projectSet({{target: {{kind: "structure", place}}, name: `given_${{at}}`}}));
+const named = b.structures();
+const uses = named.map(({{name, functions}}) => functions.filter(
+  (address) => b.getFunction(address).decompile().includes(`struct ${{name}} `)).length);
+const cards = b.functions().map(({{addr}}) => b.getFunction(addr).card().structureLayouts ?? []);
+JSON.stringify({{listed, named, uses, layouts: cards.flat()}})
+"#
+    );
+    let outcome = Engine::new().unwrap().run(&script, None);
+    assert_eq!(outcome.error, None);
+    let result: Value = serde_json::from_str(&outcome.output).unwrap();
+    let (listed, named) = (&result["listed"], &result["named"]);
+    let interfaces = declarations();
+    assert!(!listed.as_array().unwrap().is_empty());
+    for (at, structure) in listed.as_array().unwrap().iter().enumerate() {
+        let problems = check_interface_fields(&interfaces, "RecoveredStructure", structure, "it");
+        assert_eq!(problems, [""; 0]);
+        assert_eq!(named[at]["name"], format!("given_{at}"));
+        assert_eq!(named[at]["place"], structure["place"]);
+        assert_eq!(named[at]["functions"], structure["functions"]);
+        assert_ne!(result["uses"][at], 0, "{structure}");
+    }
+    for layout in result["layouts"].as_array().unwrap() {
+        let problems = check_interface_fields(&interfaces, "StructureLayout", layout, "it");
+        assert_eq!(problems, [""; 0]);
+        let mut named = named.as_array().unwrap().iter();
+        assert!(named.any(|one| one["place"] == layout["place"]), "{layout}");
+    }
+}
+
+#[test]
 fn script_results_match_the_declarations() {
     let interfaces = declarations();
     let cases = [

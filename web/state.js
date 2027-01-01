@@ -36,10 +36,12 @@ export const update = (change = {}) => views.forEach((draw) => draw(change));
  */
 export const reader = { place: () => undefined, write: async (body) => {}, free: async () => {} };
 
-/** What the program does not list: a global without a name, .name for a member, or a variable. */
-function kindOf(ref) {
+/** What the program does not list: a global without a name, .name for a member, a target, or a word of C. */
+export function kindOf(ref) {
   if (ref.startsWith("0x")) return "global";
-  return ref.startsWith(".") ? "member" : "variable";
+  if (ref.startsWith(".")) return "member";
+  const { kind } = ref.startsWith("{") ? JSON.parse(ref) : {};
+  return ["structure", "member"].includes(kind) ? kind : "variable";
 }
 
 /** What the right side is about: the open function where nothing else is chosen. */

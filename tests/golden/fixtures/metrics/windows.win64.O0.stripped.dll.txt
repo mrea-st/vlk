@@ -9,7 +9,7 @@
 /* vlk prelude */
 #include <stdint.h>
 
-struct S1 { uint64_t f_0; uint64_t f_8; uint64_t f_10; };
+struct S_1800010b0_a0 { uint64_t f_0; uint64_t f_8; uint64_t f_10; };
 
 uint64_t imported_value();
 /* end vlk prelude */
@@ -50,7 +50,7 @@ double sub_180001070(double a0) {
 == 0x1800010b0 -
 -- decompile
 /* vlk pseudo-C: sub_1800010b0 @ 0x1800010b0 */
-struct S1 *sub_1800010b0(struct S1 *result, uint64_t a1) {
+struct S_1800010b0_a0 *sub_1800010b0(struct S_1800010b0_a0 *result, uint64_t a1) {
     result->f_0 = a1;
     result->f_8 = a1 + 1;
     result->f_10 = a1 ^ 0x9;

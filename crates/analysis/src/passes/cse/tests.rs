@@ -615,6 +615,7 @@ fn temporary_slots_exclude_function_annotations_and_call_registers() {
         fields: vec![],
         size: None,
         elements: vec![temporary_register(7)],
+        names: Default::default(),
     });
     ir.code.blocks[0].stmts.push(Stmt::from(Call {
         through: Some(Expr::reg(temporary_register(8), 64)),

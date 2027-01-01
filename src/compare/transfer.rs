@@ -8,7 +8,7 @@ use serde::Serialize;
 use super::{Pair, Snapshot};
 use crate::deadline::passed;
 use crate::error::Result;
-use crate::project::{self, Storage, Target};
+use crate::project::{self, Place, Storage, Target};
 use crate::service::Binary;
 use crate::xrefs::{Kind, Xref};
 
@@ -143,6 +143,15 @@ fn target(
         return comment_address(*address, left, right, pairs)
             .map(|address| Target::Comment { address });
     }
+    if let Target::Structure { place, .. } | Target::Member { place, .. } = source {
+        let mut mapped = source.clone();
+        let (Target::Structure { place: to, .. } | Target::Member { place: to, .. }) = &mut mapped
+        else {
+            unreachable!("it was cloned");
+        };
+        *to = moved(place, left, right, pairs, globals)?;
+        return Some(mapped);
+    }
     let address = match source {
         Target::Function { address } => *address,
         Target::Signature { function }
@@ -154,7 +163,10 @@ fn target(
                 .map(|address| Target::Global { address: *address });
         }
         Target::Declaration { .. } => return Some(source.clone()),
-        Target::Classification { .. } | Target::Comment { .. } => return None,
+        Target::Classification { .. }
+        | Target::Comment { .. }
+        | Target::Structure { .. }
+        | Target::Member { .. } => return None,
     };
     let pair = pairs
         .iter()
@@ -208,6 +220,29 @@ fn target(
         }
         _ => None,
     }
+}
+
+/// The same place of a structure in the other binary.
+fn moved(
+    place: &Place,
+    left: &Snapshot,
+    right: &Snapshot,
+    pairs: &[Pair],
+    globals: &BTreeMap<u64, u64>,
+) -> Option<Place> {
+    let as_target = match place.clone() {
+        Place::Parameter { function, storage } => Target::Parameter { function, storage },
+        Place::Local { function, storage } => Target::Local { function, storage },
+        Place::Result { function } => Target::Signature { function },
+        Place::Global { address } => Target::Global { address },
+    };
+    Some(match target(&as_target, left, right, pairs, globals)? {
+        Target::Parameter { function, storage } => Place::Parameter { function, storage },
+        Target::Local { function, storage } => Place::Local { function, storage },
+        Target::Signature { function } => Place::Result { function },
+        Target::Global { address } => Place::Global { address },
+        _ => return None,
+    })
 }
 
 pub(super) fn carry(

@@ -10,23 +10,23 @@
 /* vlk prelude */
 #include <stdint.h>
 
-struct S1 { uint32_t f_0; uint32_t f_4; uint32_t f_8; uint32_t f_c; };
-struct S2 { uint8_t gap_0x0[0x8]; uint64_t f_8; int16_t f_10; uint8_t gap_0x12[0x6]; };
-struct S3 { uint64_t f_0; uint64_t f_8; uint64_t f_10; uint64_t f_18; };
-struct sub_201350_a0 { int64_t f_0; int64_t f_8; int64_t f_10; int64_t f_18; };
+struct S_201240_a0 { uint32_t f_0; uint32_t f_4; uint32_t f_8; uint32_t f_c; };
+struct S_201270_a0 { uint8_t gap_0x0[0x8]; uint64_t f_8; int16_t f_10; uint8_t gap_0x12[0x6]; };
+struct S_201310_a0 { uint64_t f_0; uint64_t f_8; uint64_t f_10; uint64_t f_18; };
+struct S_201350_a0 { int64_t f_0; int64_t f_8; int64_t f_10; int64_t f_18; };
 /* end vlk prelude */
 
 == 0x201240 -
 -- decompile
 /* vlk pseudo-C: sub_201240 @ 0x201240 */
-int32_t sub_201240(struct S1 *a0) {
+int32_t sub_201240(struct S_201240_a0 *a0) {
     return (a0->f_8 - a0->f_0) * (a0->f_c - a0->f_4);
 }
 
 == 0x201270 -
 -- decompile
 /* vlk pseudo-C: sub_201270 @ 0x201270 */
-int64_t sub_201270(struct S2 *a0, int32_t a1) {
+int64_t sub_201270(struct S_201270_a0 *a0, int32_t a1) {
     int64_t result = 0;
     for (int32_t i = 0; i < a1; i++) {
         result += a0[i].f_8 * a0[i].f_10;
@@ -48,7 +48,7 @@ int64_t sub_2012e0(int64_t a0, int64_t a1) {
 == 0x201310 -
 -- decompile
 /* vlk pseudo-C: sub_201310 @ 0x201310 */
-struct S3 *sub_201310(struct S3 *result, uint64_t a1) {
+struct S_201310_a0 *sub_201310(struct S_201310_a0 *result, uint64_t a1) {
     result->f_0 = a1;
     result->f_8 = a1 + 1;
     result->f_10 = a1 << 1;
@@ -59,7 +59,7 @@ struct S3 *sub_201310(struct S3 *result, uint64_t a1) {
 == 0x201350 -
 -- decompile
 /* vlk pseudo-C: sub_201350 @ 0x201350 */
-int64_t sub_201350(struct sub_201350_a0 a0) {
+int64_t sub_201350(struct S_201350_a0 a0) {
     return (uint64_t)a0.f_0 + a0.f_8 + a0.f_10 + a0.f_18;
 }
 

@@ -6,7 +6,8 @@
 /* vlk prelude */
 #include <stdint.h>
 
-struct S1 { uint32_t f_0; uint32_t f_4; };
+struct S_201210_a0 { uint32_t f_0; uint32_t f_4; };
+struct S_201210_a1 { uint32_t f_0; uint32_t f_4; };
 
 extern uint32_t g_2022c8; /* address: 0x2022c8 */
 extern uint64_t g_2022c0; /* address: 0x2022c0 */
@@ -15,7 +16,7 @@ extern uint64_t g_2022c0; /* address: 0x2022c0 */
 == 0x201210 -
 -- decompile
 /* vlk pseudo-C: sub_201210 @ 0x201210 */
-int32_t sub_201210(struct S1 *a0, struct S1 *a1) {
+int32_t sub_201210(struct S_201210_a0 *a0, struct S_201210_a1 *a1) {
     return a0->f_0 * a1->f_0 + a0->f_4 * a1->f_4;
 }
 

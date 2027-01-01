@@ -4,6 +4,7 @@ use crate::analysis::{Analysis, refs};
 use crate::error::LiftError;
 use crate::ir::StmtKind;
 use crate::loader::{Function, Image, NameSource};
+use crate::project::{Offset, Place};
 use crate::types::{CType, Structure};
 use crate::{addr, disasm};
 
@@ -19,12 +20,14 @@ pub enum HardReason {
     NameUnknown,
 }
 
-/// A memory access type in a recovered structure, without a source field name.
+/// A memory access type in a recovered structure.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StructureField {
     /// Byte offset from the structure pointer, written in hexadecimal.
     pub offset: String,
+    /// The name of the member it is in.
+    pub name: String,
     pub r#type: String,
     /// Width of the access in bytes.
     pub size: u64,
@@ -35,6 +38,12 @@ pub struct StructureField {
 #[serde(rename_all = "camelCase")]
 pub struct StructureLayout {
     pub name: String,
+    /// What a project file knows it by, where it has a place for that.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub place: Option<Place>,
+    /// Where the array of these elements is in the structure at that place.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub element: Option<Offset>,
     /// Known array stride in bytes, or null when no stride was established.
     pub element_size: Option<u64>,
     /// End of the last observed field, excluding unobserved trailing bytes.
@@ -49,6 +58,7 @@ impl StructureLayout {
     pub fn of(layout: &Structure, known: &[Structure], pointer: u8) -> Self {
         let mut minimum_size = 0;
         let mut fields = Vec::new();
+        let cells = crate::types::unions::cells(&layout.fields, pointer);
         for (offset, ty) in &layout.fields {
             let size = match ty {
                 CType::Array(element) => {
@@ -59,14 +69,20 @@ impl StructureLayout {
                 ty => ty.size(pointer).map_or(0, u64::from),
             };
             minimum_size = minimum_size.max(offset.saturating_add(size));
+            let mut cells = cells.iter();
+            let cell = cells.find(|(start, bytes, _)| (*start..start + bytes).contains(offset));
+            let member = cell.map_or(*offset, |(start, ..)| *start);
             fields.push(StructureField {
                 offset: addr::format(*offset),
+                name: layout.member(member).into_owned(),
                 r#type: ty.to_string(),
                 size,
             });
         }
         Self {
             name: layout.name.clone(),
+            place: None,
+            element: None,
             element_size: layout.size,
             minimum_size,
             fields,

@@ -13,19 +13,26 @@
 /* vlk prelude */
 #include <stdint.h>
 
-struct S1 { uint32_t f_0; uint32_t f_4; uint32_t f_8; uint32_t f_c; };
-struct S2 { uint64_t f_0; uint32_t f_8; uint32_t f_c; };
-struct S3 { uint64_t f_0; uint64_t f_8; };
-struct S4 { uint64_t f_0; uint64_t f_8; uint64_t f_10; };
-struct S5 { uint64_t f_0; uint64_t f_8; uint64_t f_10; uint64_t f_18; };
-struct S6 { uint32_t f_0; uint32_t f_4; uint32_t f_8; uint32_t f_c; uint32_t f_10; uint32_t f_14; };
+struct S_abi_hfa2_adjust_s1 { uint64_t f_0; uint64_t f_8; };
+struct S_abi_hfa3_adjust_s1 { uint64_t f_0; uint64_t f_8; uint64_t f_10; };
+struct S_abi_hfa4_adjust_s1 { uint64_t f_0; uint64_t f_8; uint64_t f_10; uint64_t f_18; };
+struct S_abi_indirect_make_s1 {
+    uint32_t f_0;
+    uint32_t f_4;
+    uint32_t f_8;
+    uint32_t f_c;
+    uint32_t f_10;
+    uint32_t f_14;
+};
+struct S_abi_mixed_adjust_s1 { uint64_t f_0; uint32_t f_8; uint32_t f_c; };
+struct S_abi_pair_adjust_s1 { uint32_t f_0; uint32_t f_4; uint32_t f_8; uint32_t f_c; };
 /* end vlk prelude */
 
 == 0x401260 abi_pair_adjust
 -- decompile
 /* vlk pseudo-C: abi_pair_adjust @ 0x401260 */
-int32_t abi_pair_adjust(struct S1 *a0, uint32_t a1, uint32_t a2, uint32_t a3, uint32_t a4, uint32_t a5, uint32_t a6) {
-    struct S1 *v1 = a0;
+int32_t abi_pair_adjust(struct S_abi_pair_adjust_s1 *a0, uint32_t a1, uint32_t a2, uint32_t a3, uint32_t a4, uint32_t a5, uint32_t a6) {
+    struct S_abi_pair_adjust_s1 *v1 = a0;
     uint32_t v2 = a5;
     uint32_t v3 = a6;
     uint32_t v4 = a1 + v2;
@@ -42,7 +49,7 @@ int32_t abi_pair_adjust(struct S1 *a0, uint32_t a1, uint32_t a2, uint32_t a3, ui
 == 0x4012a0 abi_mixed_adjust
 -- decompile
 /* vlk pseudo-C: abi_mixed_adjust @ 0x4012a0 */
-int32_t abi_mixed_adjust(struct S2 *a0, uint32_t a1, uint32_t a2, uint32_t a3, uint32_t a4, uint32_t a5, uint32_t a6, uint32_t a7, uint32_t a8) {
+int32_t abi_mixed_adjust(struct S_abi_mixed_adjust_s1 *a0, uint32_t a1, uint32_t a2, uint32_t a3, uint32_t a4, uint32_t a5, uint32_t a6, uint32_t a7, uint32_t a8) {
     unsigned char incoming_bytes[0x24];
     __builtin_memcpy(incoming_bytes + 0x4, &(uint32_t){(uint32_t)a1}, 4);
     __builtin_memcpy(incoming_bytes + 0x8, &(uint32_t){(uint32_t)a2}, 4);
@@ -53,7 +60,7 @@ int32_t abi_mixed_adjust(struct S2 *a0, uint32_t a1, uint32_t a2, uint32_t a3, u
     __builtin_memcpy(incoming_bytes + 0x1c, &(uint32_t){(uint32_t)a7}, 4);
     __builtin_memcpy(incoming_bytes + 0x20, &(uint32_t){(uint32_t)a8}, 4);
 
-    struct S2 *v1 = a0;
+    struct S_abi_mixed_adjust_s1 *v1 = a0;
     int32_t v2 = *(uint32_t *)__builtin_memcpy((uint32_t[1]){0}, incoming_bytes + 0x14, 4) ^ *(uint32_t *)__builtin_memcpy((uint32_t[1]){0}, incoming_bytes + 0xc, 4);
     int32_t v3 = *(uint32_t *)__builtin_memcpy((uint32_t[1]){0}, incoming_bytes + 0x18, 4) ^ *(uint32_t *)__builtin_memcpy((uint32_t[1]){0}, incoming_bytes + 0x10, 4);
     v1->f_0 = ((union { double value; uint64_t bits; }){ .value = ((union { uint64_t bits; double value; }){ .bits = *(uint64_t *)__builtin_memcpy((uint64_t[1]){0}, incoming_bytes + 0x4, 8) }).value + ((union { uint64_t bits; double value; }){ .bits = *(uint64_t *)__builtin_memcpy((uint64_t[1]){0}, incoming_bytes + 0x1c, 8) }).value }).bits;
@@ -80,7 +87,7 @@ int32_t abi_hfa1_adjust(uint64_t *a0, uint32_t a1, uint32_t a2, uint32_t a3, uin
 == 0x4012f0 abi_hfa2_adjust
 -- decompile
 /* vlk pseudo-C: abi_hfa2_adjust @ 0x4012f0 */
-int32_t abi_hfa2_adjust(struct S3 *a0, uint32_t a1, uint32_t a2, uint32_t a3, uint32_t a4, uint32_t a5, uint32_t a6) {
+int32_t abi_hfa2_adjust(struct S_abi_hfa2_adjust_s1 *a0, uint32_t a1, uint32_t a2, uint32_t a3, uint32_t a4, uint32_t a5, uint32_t a6) {
     unsigned char incoming_bytes[0x1c];
     __builtin_memcpy(incoming_bytes + 0x4, &(uint32_t){(uint32_t)a1}, 4);
     __builtin_memcpy(incoming_bytes + 0x8, &(uint32_t){(uint32_t)a2}, 4);
@@ -89,7 +96,7 @@ int32_t abi_hfa2_adjust(struct S3 *a0, uint32_t a1, uint32_t a2, uint32_t a3, ui
     __builtin_memcpy(incoming_bytes + 0x14, &(uint32_t){(uint32_t)a5}, 4);
     __builtin_memcpy(incoming_bytes + 0x18, &(uint32_t){(uint32_t)a6}, 4);
 
-    struct S3 *v1 = a0;
+    struct S_abi_hfa2_adjust_s1 *v1 = a0;
     double v2 = ((union { uint64_t bits; double value; }){ .bits = *(uint64_t *)__builtin_memcpy((uint64_t[1]){0}, incoming_bytes + 0xc, 8) }).value + ((union { uint64_t bits; double value; }){ .bits = *(uint64_t *)__builtin_memcpy((uint64_t[1]){0}, incoming_bytes + 0x14, 8) }).value;
     v1->f_0 = *(uint64_t *)__builtin_memcpy((uint64_t[1]){0}, incoming_bytes + 0x4, 8);
     v1->f_8 = ((union { double value; uint64_t bits; }){ .value = v2 }).bits;
@@ -99,7 +106,7 @@ int32_t abi_hfa2_adjust(struct S3 *a0, uint32_t a1, uint32_t a2, uint32_t a3, ui
 == 0x401320 abi_hfa3_adjust
 -- decompile
 /* vlk pseudo-C: abi_hfa3_adjust @ 0x401320 */
-int32_t abi_hfa3_adjust(struct S4 *a0, uint32_t a1, uint32_t a2, uint32_t a3, uint32_t a4, uint32_t a5, uint32_t a6, uint32_t a7, uint32_t a8) {
+int32_t abi_hfa3_adjust(struct S_abi_hfa3_adjust_s1 *a0, uint32_t a1, uint32_t a2, uint32_t a3, uint32_t a4, uint32_t a5, uint32_t a6, uint32_t a7, uint32_t a8) {
     unsigned char incoming_bytes[0x24];
     __builtin_memcpy(incoming_bytes + 0x4, &(uint32_t){(uint32_t)a1}, 4);
     __builtin_memcpy(incoming_bytes + 0x8, &(uint32_t){(uint32_t)a2}, 4);
@@ -110,7 +117,7 @@ int32_t abi_hfa3_adjust(struct S4 *a0, uint32_t a1, uint32_t a2, uint32_t a3, ui
     __builtin_memcpy(incoming_bytes + 0x1c, &(uint32_t){(uint32_t)a7}, 4);
     __builtin_memcpy(incoming_bytes + 0x20, &(uint32_t){(uint32_t)a8}, 4);
 
-    struct S4 *v1 = a0;
+    struct S_abi_hfa3_adjust_s1 *v1 = a0;
     double v2 = ((union { uint64_t bits; double value; }){ .bits = *(uint64_t *)__builtin_memcpy((uint64_t[1]){0}, incoming_bytes + 0x1c, 8) }).value + ((union { uint64_t bits; double value; }){ .bits = *(uint64_t *)__builtin_memcpy((uint64_t[1]){0}, incoming_bytes + 0x14, 8) }).value;
     __builtin_memcpy(incoming_bytes + 0x14, &(uint64_t){((union { double value; uint64_t bits; }){ .value = v2 }).bits}, 8);
     v1->f_10 = ((union { double value; uint64_t bits; }){ .value = v2 }).bits;
@@ -121,7 +128,7 @@ int32_t abi_hfa3_adjust(struct S4 *a0, uint32_t a1, uint32_t a2, uint32_t a3, ui
 == 0x401350 abi_hfa4_adjust
 -- decompile
 /* vlk pseudo-C: abi_hfa4_adjust @ 0x401350 */
-int32_t abi_hfa4_adjust(struct S5 *a0, uint32_t a1, uint32_t a2, uint32_t a3, uint32_t a4, uint32_t a5, uint32_t a6, uint32_t a7, uint32_t a8, uint32_t a9, uint32_t a10) {
+int32_t abi_hfa4_adjust(struct S_abi_hfa4_adjust_s1 *a0, uint32_t a1, uint32_t a2, uint32_t a3, uint32_t a4, uint32_t a5, uint32_t a6, uint32_t a7, uint32_t a8, uint32_t a9, uint32_t a10) {
     unsigned char incoming_bytes[0x2c];
     __builtin_memcpy(incoming_bytes + 0x4, &(uint32_t){(uint32_t)a1}, 4);
     __builtin_memcpy(incoming_bytes + 0x8, &(uint32_t){(uint32_t)a2}, 4);
@@ -134,7 +141,7 @@ int32_t abi_hfa4_adjust(struct S5 *a0, uint32_t a1, uint32_t a2, uint32_t a3, ui
     __builtin_memcpy(incoming_bytes + 0x24, &(uint32_t){(uint32_t)a9}, 4);
     __builtin_memcpy(incoming_bytes + 0x28, &(uint32_t){(uint32_t)a10}, 4);
 
-    struct S5 *v1 = a0;
+    struct S_abi_hfa4_adjust_s1 *v1 = a0;
     __builtin_memcpy(incoming_bytes + 0x1c, &(uint64_t){((union { double value; uint64_t bits; }){ .value = ((union { uint64_t bits; double value; }){ .bits = *(uint64_t *)__builtin_memcpy((uint64_t[1]){0}, incoming_bytes + 0x24, 8) }).value + ((union { uint64_t bits; double value; }){ .bits = *(uint64_t *)__builtin_memcpy((uint64_t[1]){0}, incoming_bytes + 0x1c, 8) }).value }).bits}, 8);
     __builtin_memmove(v1, incoming_bytes + 0x4, 16);
     int64_t v5 = *(uint64_t *)__builtin_memcpy((uint64_t[1]){0}, incoming_bytes + 0x1c, 8);
@@ -197,8 +204,8 @@ unsigned long long abi_exhaust_seven(uint32_t a0, uint32_t a1, uint32_t a2, uint
 == 0x401570 abi_indirect_make
 -- decompile
 /* vlk pseudo-C: abi_indirect_make @ 0x401570 */
-int32_t abi_indirect_make(struct S6 *a0, uint32_t a1, uint32_t a2, uint32_t a3, uint32_t a4, uint32_t a5, uint32_t a6) {
-    struct S6 *v1 = a0;
+int32_t abi_indirect_make(struct S_abi_indirect_make_s1 *a0, uint32_t a1, uint32_t a2, uint32_t a3, uint32_t a4, uint32_t a5, uint32_t a6) {
+    struct S_abi_indirect_make_s1 *v1 = a0;
     uint32_t v2 = a1;
     uint32_t v3 = a2;
     uint32_t v4 = a5;

@@ -9,8 +9,7 @@ use vlk_prototypes::prototypes;
 use vlk_types::types::{CType, CallKind, Convention, Param};
 
 pub(super) fn recover(ir: &mut FunctionIr) {
-    let prefix = vlk_types::types::structure_prefix(ir.name.as_deref(), ir.addr);
-    super::super::structures::recover(ir, &prefix, &|_| false);
+    super::super::structures::recover(ir, &|_| false);
 }
 
 /// Shares the layouts of whole pointer values whose register has a single definition
@@ -628,7 +627,7 @@ fn partial_array_layouts_follow_x86_64_and_aarch64_argument_registers() {
 }
 
 #[test]
-fn equal_layouts_share_one_declaration_within_a_function() {
+fn equal_layouts_that_no_pointer_connects_are_declared_apart() {
     let mut ir = function(1, &[(0, 4), (8, 4)]);
     ir.declaration
         .params
@@ -637,19 +636,17 @@ fn equal_layouts_share_one_declaration_within_a_function() {
     recover(&mut ir);
     share(&mut [&mut ir], &[]);
     let code = render(&ir);
-    assert_eq!(ir.types.structures.len(), 1, "{code}");
-    assert_eq!(
-        code.matches(&format!("struct {} {{", ir.types.structures[0].name))
-            .count(),
-        1,
-        "{code}"
-    );
+    assert_eq!(ir.types.structures.len(), 2, "{code}");
+    for tag in ["S_1_a0", "S_1_a1"] {
+        let declared = code.matches(&format!("struct {tag} {{")).count();
+        assert_eq!(declared, 1, "{code}");
+    }
     assert!(code.contains("a0->f_8 = 9;"), "{code}");
     assert!(code.contains("a1->f_8 = 9;"), "{code}");
 }
 
 #[test]
-fn equal_layouts_whose_fields_point_to_other_types_have_names_of_their_own() {
+fn structures_that_no_pointer_connects_have_tags_of_their_own() {
     let reader = |addr, width| {
         let mut ir = function(addr, &[(8, 8)]);
         let pointer = RegRef::new(VARIABLE_BASE, 64);
@@ -664,13 +661,15 @@ fn equal_layouts_whose_fields_point_to_other_types_have_names_of_their_own() {
     let (mut bytes, mut words, mut others) = (reader(1, 1), reader(2, 4), reader(3, 1));
     share(&mut [&mut bytes, &mut words, &mut others], &[]);
     let [bytes, words, others] = [bytes, words, others].map(|ir| ir.types.structures[0].clone());
-    assert_ne!(bytes.name, words.name);
-    assert_eq!(bytes.name, others.name);
     assert_eq!(bytes.fields, others.fields);
+    assert_eq!(
+        [bytes.name, words.name, others.name],
+        ["S_1_a0", "S_2_a0", "S_3_a0"]
+    );
 }
 
 #[test]
-fn a_field_known_as_a_pointer_is_alike_one_shown_to_hold_it() {
+fn a_field_shown_to_hold_a_pointer_is_declared_as_one_known_to() {
     let bytes = CType::pointer_to(CType::int(1, false));
     let reader = |addr, field: &CType| {
         let mut ir = function(addr, &[(8, 8)]);
@@ -688,7 +687,7 @@ fn a_field_known_as_a_pointer_is_alike_one_shown_to_hold_it() {
     share(&mut [&mut known, &mut shown], &[]);
     let [known, shown] = [known, shown].map(|ir| ir.types.structures[0].clone());
     assert_eq!(shown.fields[0].1, bytes);
-    assert_eq!(known, shown);
+    assert_eq!(known.fields, shown.fields);
 }
 
 #[test]
@@ -702,7 +701,7 @@ fn adding_fields_keeps_the_tag() {
     let mut adjacent = middle.clone();
     share(&mut [&mut partial, &mut adjacent], &[]);
     share(&mut [&mut first, &mut middle, &mut last], &[]);
-    assert_eq!(partial.types.structures[0].name, "S1");
+    assert_eq!(partial.types.structures[0].name, "S_1_a0");
     assert_eq!(
         partial.types.structures[0].name,
         first.types.structures[0].name
@@ -712,22 +711,22 @@ fn adding_fields_keeps_the_tag() {
         last.types.structures[0].name
     );
     let code = render(&last);
-    assert!(code.contains("f3(struct S1 *a0)"), "{code}");
+    assert!(code.contains("f3(struct S_1_a0 *a0)"), "{code}");
 }
 
 #[test]
-fn numbering_follows_addresses_and_skips_declared_tags() {
+fn tags_do_not_depend_on_the_order_and_give_way_to_declared_ones() {
     let mut first = function(1, &[(0, 4), (8, 4)]);
     let mut second = function(2, &[(0, 8), (8, 8)]);
     let mut reversed_first = first.clone();
     let mut reversed_second = second.clone();
     share(&mut [&mut first, &mut second], &[]);
     share(&mut [&mut reversed_second, &mut reversed_first], &[]);
-    assert_eq!(first.types.structures[0].name, "S1");
-    assert_eq!(second.types.structures[0].name, "S2");
+    assert_eq!(first.types.structures[0].name, "S_1_a0");
+    assert_eq!(second.types.structures[0].name, "S_2_a0");
     assert_eq!(render(&first), render(&reversed_first));
     assert_eq!(render(&second), render(&reversed_second));
-    for name in ["struct S1", "union S1"] {
+    for name in ["struct S_3_a0", "union S_3_a0"] {
         let mut declared = function(3, &[(0, 4), (8, 4)]);
         declared
             .types
@@ -742,8 +741,52 @@ fn numbering_follows_addresses_and_skips_declared_tags() {
                 compatible_with: Vec::new(),
             });
         share(&mut [&mut declared], &[]);
-        assert_eq!(declared.types.structures[0].name, "S2");
+        assert_eq!(declared.types.structures[0].name, "S_3_a0_2");
     }
+}
+
+#[test]
+fn a_parameter_names_a_structure_before_a_result_and_that_before_a_variable() {
+    let pointer = |ir: &mut FunctionIr, from: Expr| {
+        let held = RegRef::new(VARIABLE_BASE, 64);
+        ir.code.blocks[0].stmts.extend([
+            Stmt::assign(held, from),
+            put(VARIABLE_BASE, 0, 4),
+            put(VARIABLE_BASE, 8, 4),
+        ]);
+    };
+    let through = |addr, stmts: Vec<Stmt>| {
+        let mut ir = FunctionIr::single_block(Isa::X86_64, stmts);
+        ir.addr = addr;
+        ir.declaration.ret_type = CType::Void;
+        ir
+    };
+    let global = || Expr::load(Expr::address(0x5000), 8);
+    let mut variable = through(1, Vec::new());
+    pointer(&mut variable, global());
+    recover(&mut variable);
+    let mut returning = through(2, vec![Stmt::ret(global())]);
+    returning.declaration.ret_type = CType::pointer_to(CType::Void);
+    let mut taking = function(3, &[(0, 4), (8, 4)]);
+    let mut passing = through(4, vec![call(3, global())]);
+    let ranges = [(0x5000, 0x100)];
+
+    let mut alone = variable.clone();
+    share(&mut [&mut alone], &ranges);
+    assert_eq!(alone.types.structures[0].name, "S_1_s1");
+    let mut read = variable.clone();
+    share(&mut [&mut read, &mut returning], &ranges);
+    assert_eq!(read.types.structures[0].name, "S_2_r");
+    assert_eq!(
+        returning.declaration.ret_type.pointee_struct(),
+        Some("S_2_r")
+    );
+    share(
+        &mut [&mut variable, &mut returning, &mut taking, &mut passing],
+        &ranges,
+    );
+    assert_eq!(variable.types.structures[0].name, "S_3_a0");
+    assert_eq!(taking.types.structures[0].name, "S_3_a0");
 }
 
 #[test]

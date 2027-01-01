@@ -708,8 +708,8 @@ pub fn pointer_fields(ir: &mut FunctionIr, types: &BTreeMap<RegisterIndex, CType
     }
 }
 
-/// Gives a variable whose every value is the whole value of one pointer field of a
-/// shared structure, directly or through copies, or null, that field's type, unless
+/// Gives a variable whose every value is the whole value of a pointer field of a shared
+/// structure, directly or through copies, or null, the type of those fields, unless
 /// `types` already gives it a more specific pointer type; whether any variable took one. A register reused for
 /// unrelated values is one variable for each web of them only once they are split, so
 /// this types the variables of split code.
@@ -717,26 +717,24 @@ pub fn field_value_types(ir: &mut FunctionIr, types: &BTreeMap<RegisterIndex, CT
     if ir.types.shared_structures.is_empty() {
         return false;
     }
-    let held_values: Vec<(RegisterIndex, CType)> = held_fields(ir, &field_of(ir, types))
-        .into_iter()
-        .filter_map(|(index, key)| {
-            let (name, offset) = key?;
-            if !ir.types.shared_structures.contains(&name)
-                || types.get(&index).is_some_and(|ty| {
-                    ty.is_pointer() && !vlk_prototypes::prototypes::void_pointer(ty)
-                })
-            {
+    let mut held_values = {
+        let field = field_of(ir, types);
+        held_fields(ir, &|addr| {
+            let (name, offset) = field(addr)?;
+            let mut structures = ir.types.structures.iter();
+            let shared = structures.find(|structure| structure.name == name)?;
+            if !ir.types.shared_structures.contains(&name) {
                 return None;
             }
-            let structure = ir
-                .types
-                .structures
-                .iter()
-                .find(|structure| structure.name == name)?;
-            let (_, ty) = structure.fields.iter().find(|(at, _)| *at == offset)?;
-            ty.is_pointer().then(|| (index, ty.clone()))
+            let (_, ty) = shared.fields.iter().find(|(at, _)| *at == offset)?;
+            ty.is_pointer().then(|| ty.clone())
         })
-        .collect();
+    };
+    held_values.retain(|(index, _)| {
+        !types
+            .get(index)
+            .is_some_and(|ty| ty.is_pointer() && !vlk_prototypes::prototypes::void_pointer(ty))
+    });
     let mut changed = false;
     for (index, ty) in held_values {
         if !ir.types.pointer_values.contains(&index) {
@@ -920,14 +918,14 @@ fn loaded_fields(
     loaded
 }
 
-/// The field each register holds the whole value of, through copies, where every
-/// value it holds is that field's or null and at least one is the field's.
+/// The type of the fields each register holds the whole value of, through copies, where
+/// every value it holds is null or that of a field `field` gives this type.
 fn held_fields(
     ir: &FunctionIr,
-    field: &impl Fn(&Expr) -> Option<(String, u64)>,
-) -> FxHashMap<RegisterIndex, Option<(String, u64)>> {
+    field: &impl Fn(&Expr) -> Option<CType>,
+) -> Vec<(RegisterIndex, CType)> {
     enum Value {
-        Field((String, u64)),
+        Field(CType),
         Copy(RegisterIndex),
         Null,
     }
@@ -964,9 +962,9 @@ fn held_fields(
         }
     }
     values.retain(|register, _| !others.contains(register));
-    // None while only nulls are known to reach a register, then the one field, then
-    // Some(None) once two fields or anything else do.
-    let mut held: FxHashMap<RegisterIndex, Option<Option<(String, u64)>>> =
+    // None while only nulls are known to reach a register, then the one type, then
+    // Some(None) once two types or anything else do.
+    let mut held: FxHashMap<RegisterIndex, Option<Option<CType>>> =
         values.keys().map(|register| (*register, None)).collect();
     let mut changed = true;
     while changed {
@@ -974,15 +972,15 @@ fn held_fields(
         for (register, sources) in &values {
             let mut found = held[register].clone();
             for source in sources {
-                let key = match source {
-                    Value::Field(key) => Some(Some(key.clone())),
+                let ty = match source {
+                    Value::Field(ty) => Some(Some(ty.clone())),
                     Value::Copy(from) => held.get(from).cloned().unwrap_or(Some(None)),
                     Value::Null => None,
                 };
-                found = match (found, key) {
+                found = match (found, ty) {
                     (found, None) => found,
-                    (None, key) => key,
-                    (Some(Some(seen)), Some(Some(key))) if seen == key => Some(Some(seen)),
+                    (None, ty) => ty,
+                    (Some(Some(seen)), Some(Some(ty))) if seen == ty => Some(Some(seen)),
                     _ => Some(None),
                 };
             }
@@ -993,7 +991,7 @@ fn held_fields(
         }
     }
     held.into_iter()
-        .filter_map(|(register, key)| Some((register, key?)))
+        .filter_map(|(register, ty)| Some((register, ty??)))
         .collect()
 }
 
@@ -1737,6 +1735,7 @@ mod tests {
                 fields: vec![(0, CType::U64)],
                 size: None,
                 elements: Vec::new(),
+                names: Default::default(),
             });
             pointer_fields(&mut ir, &stored.into_iter().collect());
             assert_eq!(ir.types.structures[0].fields, [(0, expected)], "{name}");
@@ -1790,6 +1789,7 @@ mod tests {
                 fields: vec![(0, CType::U64)],
                 size: None,
                 elements: Vec::new(),
+                names: Default::default(),
             });
             pointer_fields(&mut ir, &BTreeMap::new());
             assert_eq!(ir.types.structures[0].fields, [(0, expected)]);
@@ -1832,6 +1832,7 @@ mod tests {
             fields: vec![(8, pointer.clone())],
             size: None,
             elements: Vec::new(),
+            names: Default::default(),
         });
         ir.types.shared_structures.insert("S".into());
         assert!(field_value_types(&mut ir, &BTreeMap::new()));
@@ -1861,6 +1862,35 @@ mod tests {
     }
 
     #[test]
+    fn a_web_takes_the_type_that_the_fields_of_two_structures_have() {
+        let variable = VARIABLE_BASE;
+        for (second, expected) in [(CType::U32, Some(CType::U32)), (CType::U64, None)] {
+            let load = |param| {
+                let value = Expr::load(Expr::reg(param, 64), 8);
+                Stmt::assign(vlk_ir::ir::RegRef::new(variable, 64), value)
+            };
+            let mut ir =
+                FunctionIr::single_block(vlk_base::target::Isa::X86_64, vec![load(7), load(6)]);
+            for (register, name, field) in [(7, "S", CType::U32), (6, "T", second)] {
+                let ty = CType::pointer_to(CType::Named(format!("struct {name}")));
+                let param = vlk_types::types::Param::new(register, name, ty);
+                ir.declaration.params.push(param);
+                ir.types.structures.push(vlk_types::types::Structure {
+                    name: name.into(),
+                    fields: vec![(0, CType::pointer_to(field))],
+                    size: None,
+                    elements: Vec::new(),
+                    names: Default::default(),
+                });
+                ir.types.shared_structures.insert(name.into());
+            }
+            field_value_types(&mut ir, &BTreeMap::new());
+            let given = ir.types.value_types.get(&variable).cloned();
+            assert_eq!(given, expected.map(CType::pointer_to));
+        }
+    }
+
+    #[test]
     fn a_web_holding_a_pointer_field_null_and_its_copies_takes_the_field_type() {
         let assign = |index, value| Stmt::assign(vlk_ir::ir::RegRef::new(index, 64), value);
         let field = Expr::load(Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::number(8)), 8);
@@ -1887,6 +1917,7 @@ mod tests {
             fields: vec![(8, pointer.clone())],
             size: None,
             elements: Vec::new(),
+            names: Default::default(),
         });
         ir.types.shared_structures.insert("S".into());
         assert!(field_value_types(&mut ir, &BTreeMap::new()));

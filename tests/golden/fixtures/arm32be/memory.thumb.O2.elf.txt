@@ -10,7 +10,13 @@
 /* vlk prelude */
 #include <stdint.h>
 
-struct S1 { uint8_t gap_0x0[0x3]; uint8_t f_3; uint8_t f_4; uint8_t f_5; uint8_t f_6; };
+struct S_copy_bytes_s1 {
+    uint8_t gap_0x0[0x3];
+    uint8_t f_3;
+    uint8_t f_4;
+    uint8_t f_5;
+    uint8_t f_6;
+};
 
 extern int grid[]; /* address: 0x30214 */
 
@@ -32,8 +38,8 @@ void copy_bytes(unsigned char *dst, const unsigned char *src, uint32_t n) {
         uintptr_t v7 = (uintptr_t)(src + 0x1);
         int32_t v8 = -4;
         do {
-            struct S1 *v9 = (struct S1 *)(v7 + v8);
-            struct S1 *v10 = (struct S1 *)(v6 + v8);
+            struct S_copy_bytes_s1 *v9 = (struct S_copy_bytes_s1 *)(v7 + v8);
+            struct S_copy_bytes_s1 *v10 = (struct S_copy_bytes_s1 *)(v6 + v8);
             v10->f_3 = v9->f_3;
             v8 += 4U;
             v10->f_4 = v9->f_4;

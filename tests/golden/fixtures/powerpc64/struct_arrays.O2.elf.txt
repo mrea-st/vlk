@@ -5,7 +5,7 @@
 /* vlk prelude */
 #include <stdint.h>
 
-struct S2 {
+struct S_item_last_key_s1 {
     uint8_t gap_0x0[0x80];
     uint64_t f_80;
     uint8_t gap_0x88[0x8];
@@ -56,7 +56,7 @@ long item_last_key(struct item *items, int n) {
     uint64_t v5 = n & 0x7;
     if ((uint32_t)n >= 8) {
         uint32_t *v7 = (uint32_t *)&items[-8].count;
-        struct S2 *v8 = (struct S2 *)(items - 0x8);
+        struct S_item_last_key_s1 *v8 = (struct S_item_last_key_s1 *)(items - 0x8);
         uint64_t v9 = ((uint64_t)((int64_t)(n & 0x7ffffff8) - 0x8) >> 3) + 1;
         v4 = 0;
         while (v9 != 0) {
@@ -87,7 +87,7 @@ long item_last_key(struct item *items, int n) {
                 v4 = v8->f_f0;
             }
             v3 += 8;
-            v8 = (struct S2 *)&v8->f_80;
+            v8 = (struct S_item_last_key_s1 *)&v8->f_80;
             --v9;
         }
         if (v5 == 0) {

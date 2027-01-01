@@ -13,7 +13,7 @@
 #include <stdint.h>
 #include <string.h>
 
-struct S1 { uint8_t f_0; uint8_t f_1; uint8_t f_2; uint8_t f_3; };
+struct S_copy_bytes_s1 { uint8_t f_0; uint8_t f_1; uint8_t f_2; uint8_t f_3; };
 /* end vlk prelude */
 
 == 0x10000021c __wasm_call_ctors
@@ -37,8 +37,8 @@ void copy_bytes(uint8_t *a0, uint8_t *a1, uint32_t a2) {
         int32_t v6 = a2 & 0xfffffffc;
         i = 0;
         do {
-            struct S1 *v7 = (struct S1 *)(v1 + i);
-            struct S1 *v9 = (struct S1 *)(v2 + i);
+            struct S_copy_bytes_s1 *v7 = (struct S_copy_bytes_s1 *)(v1 + i);
+            struct S_copy_bytes_s1 *v9 = (struct S_copy_bytes_s1 *)(v2 + i);
             v7->f_0 = v9->f_0;
             v7->f_1 = v9->f_1;
             v7->f_2 = v9->f_2;

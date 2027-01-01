@@ -5,14 +5,14 @@
 /* vlk prelude */
 #include <stdint.h>
 
-struct item_weight_s1 { uint8_t gap_0x0[0x4]; uint32_t f_4; int16_t f_8; uint8_t gap_0xa[0x2]; };
+struct S_item_weight_s1 { uint8_t gap_0x0[0x4]; uint32_t f_4; int16_t f_8; uint8_t gap_0xa[0x2]; };
 /* end vlk prelude */
 
 == 0x401130 item_weight
 -- decompile
 /* vlk pseudo-C: item_weight @ 0x401130 */
 int32_t item_weight(uint16_t *a0, int32_t a1) {
-    struct item_weight_s1 *v1 = (struct item_weight_s1 *)a0;
+    struct S_item_weight_s1 *v1 = (struct S_item_weight_s1 *)a0;
     return v1[a1].f_8 * v1[a1].f_4;
 }
 

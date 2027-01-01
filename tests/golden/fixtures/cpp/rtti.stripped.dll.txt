@@ -46,13 +46,38 @@
 /* vlk prelude */
 #include <stdint.h>
 
-struct S1 { void *f_0; uint32_t f_8; uint8_t gap_0xc[0x4]; void *f_10; };
-struct S2 { void *f_0; uint32_t f_8; };
-struct S3 { uint8_t gap_0x0[0x2c]; uint32_t f_2c; uint8_t gap_0x30[0x8]; uint64_t f_38; };
-struct S4 { uint8_t gap_0x0[0x24]; uint32_t f_24; uint8_t gap_0x28[0x10]; uint64_t f_38; };
-struct S5 { uint8_t gap_0x0[0x24]; uint32_t f_24; uint8_t gap_0x28[0xc]; uint32_t f_34; };
-struct S6 { uint8_t gap_0x0[0x24]; uint32_t f_24; uint8_t gap_0x28[0x8]; uint64_t f_30; };
-struct S7 { uint8_t gap_0x0[0x24]; uint32_t f_24; uint8_t gap_0x28[0x14]; uint32_t f_3c; };
+struct S_180001000_a0 { void *f_0; uint32_t f_8; uint8_t gap_0xc[0x4]; void *f_10; };
+struct S_180001120_a0 { void *f_0; uint32_t f_8; };
+struct S_catch_many__catch_0_a1 {
+    uint8_t gap_0x0[0x24];
+    uint32_t f_24;
+    uint8_t gap_0x28[0x10];
+    uint64_t f_38;
+};
+struct S_catch_many__catch_1_a1 {
+    uint8_t gap_0x0[0x24];
+    uint32_t f_24;
+    uint8_t gap_0x28[0xc];
+    uint32_t f_34;
+};
+struct S_catch_nested__catch_0_a1 {
+    uint8_t gap_0x0[0x24];
+    uint32_t f_24;
+    uint8_t gap_0x28[0x14];
+    uint32_t f_3c;
+};
+struct S_catch_nested__catch_1_a1 {
+    uint8_t gap_0x0[0x24];
+    uint32_t f_24;
+    uint8_t gap_0x28[0x8];
+    uint64_t f_30;
+};
+struct S_catch_one__catch_0_a1 {
+    uint8_t gap_0x0[0x2c];
+    uint32_t f_2c;
+    uint8_t gap_0x30[0x8];
+    uint64_t f_38;
+};
 
 extern uint32_t g_1800030e0; /* address: 0x1800030e0 */
 extern uint8_t Multiple_vtable_0; /* address: 0x180002048 */
@@ -70,11 +95,11 @@ int64_t sub_180001070(uint64_t *a0);
 int64_t sub_180001170(uint64_t *a0);
 int64_t sub_180001600(int64_t a0, int32_t a1);
 int64_t sub_180001630(uint64_t a0, int32_t a1);
-struct S1 *sub_180001040(struct S1 *a0, int64_t a1);
-struct S1 *sub_1800010b0(struct S1 *a0, int64_t a1);
-struct S2 *sub_180001120(struct S2 *a0, int64_t a1, int32_t a2);
+struct S_180001000_a0 *sub_180001040(struct S_180001000_a0 *a0, int64_t a1);
+struct S_180001000_a0 *sub_1800010b0(struct S_180001000_a0 *a0, int64_t a1);
+struct S_180001120_a0 *sub_180001120(struct S_180001120_a0 *a0, int64_t a1, int32_t a2);
 uint64_t _imported_value__YAHH_Z();
-void sub_180001000(struct S1 *a0, int32_t a1);
+void sub_180001000(struct S_180001000_a0 *a0, int32_t a1);
 void sub_180001510(void);
 void sub_180001520(uint64_t *a0);
 void sub_180001540(void);
@@ -85,7 +110,7 @@ void sub_180001540(void);
 /* C++ object initialization or destruction: Root vtable at 0x180002008. */
 /* vlk pseudo-C: sub_180001000 @ 0x180001000 */
 /* ref: 0x180002008 .rdata */
-void sub_180001000(struct S1 *a0, int32_t a1) {
+void sub_180001000(struct S_180001000_a0 *a0, int32_t a1) {
     a0->f_0 = &Root_vtable_0;
     a0->f_8 = a1;
 }
@@ -108,7 +133,7 @@ L_180001024:
 /* C++ object initialization or destruction: Single vtable at 0x180002028. */
 /* vlk pseudo-C: sub_180001040 @ 0x180001040 */
 /* ref: 0x180002028 .rdata */
-struct S1 *sub_180001040(struct S1 *a0, int64_t a1) {
+struct S_180001000_a0 *sub_180001040(struct S_180001000_a0 *a0, int64_t a1) {
     sub_180001000(a0, a1);
     a0->f_0 = &Single_vtable_0;
     return a0;
@@ -156,7 +181,7 @@ L_180001096:
 /* vlk pseudo-C: sub_1800010b0 @ 0x1800010b0 */
 /* ref: 0x180002048 .rdata */
 /* ref: 0x180002068 .rdata */
-struct S1 *sub_1800010b0(struct S1 *a0, int64_t a1) {
+struct S_180001000_a0 *sub_1800010b0(struct S_180001000_a0 *a0, int64_t a1) {
     sub_180001000(a0, a1);
     sub_180001520((uint64_t *)&a0->f_10);
     a0->f_0 = &Multiple_vtable_0;
@@ -191,10 +216,10 @@ L_180001107:
 /* vlk pseudo-C: sub_180001120 @ 0x180001120 */
 /* ref: 0x180002078 .rdata */
 /* ref: 0x180002088 .rdata */
-struct S2 *sub_180001120(struct S2 *a0, int64_t a1, int32_t a2) {
+struct S_180001120_a0 *sub_180001120(struct S_180001120_a0 *a0, int64_t a1, int32_t a2) {
     if (a2 != 0) {
         a0->f_0 = &g_180002078;
-        sub_180001000((struct S1 *)((uint8_t *)a0 + 0x18), a1);
+        sub_180001000((struct S_180001000_a0 *)((uint8_t *)a0 + 0x18), a1);
     }
     *(uint64_t *)((uint8_t *)a0 + *(int32_t *)((uint8_t *)a0->f_0 + 0x4)) = (uintptr_t)&Virtual_vtable_24;
     int32_t v2 = *(uint32_t *)((uint8_t *)a0->f_0 + 0x4);
@@ -240,7 +265,7 @@ int32_t single(int32_t a0) {
     _Alignas(16) struct __attribute__((packed)) { uint8_t gap_0[0x10]; int64_t f_10; } local_0; /* [sp-28] */
 
     local_0.f_10 = -2;
-    sub_180001040((struct S1 *)(local_0.gap_0), a0 & 0xffffffff);
+    sub_180001040((struct S_180001000_a0 *)(local_0.gap_0), a0 & 0xffffffff);
     int32_t v1 = dispatch((uint64_t *)(local_0.gap_0));
     sub_180001070((uint64_t *)(local_0.gap_0));
     return v1;
@@ -260,7 +285,7 @@ int32_t multiple(int32_t a0) {
     _Alignas(16) uint8_t local_0[0x10]; /* [sp-20] */
     _Alignas(16) uint8_t local_1[0x8]; /* [sp-10] */
 
-    sub_1800010b0((struct S1 *)(local_0), a0 & 0xffffffff);
+    sub_1800010b0((struct S_180001000_a0 *)(local_0), a0 & 0xffffffff);
     uint32_t v1 = dispatch((uint64_t *)(local_0));
     return (uint32_t)sub_180001100((uint32_t *)(local_1)) + v1;
 }
@@ -274,7 +299,7 @@ int32_t virtual_base(int32_t a0) {
     _Alignas(16) struct __attribute__((packed)) { uint8_t gap_0[0x28]; uint32_t *f_28; uint8_t gap_30[0x20]; int64_t f_50; } local_0; /* [sp-68] */
 
     local_0.f_50 = -2;
-    sub_180001120((struct S2 *)((uint8_t *)&local_0 + 0x28), a0 & 0xffffffff, 1);
+    sub_180001120((struct S_180001120_a0 *)((uint8_t *)&local_0 + 0x28), a0 & 0xffffffff, 1);
     int32_t v1 = dispatch((uint64_t *)((uintptr_t)((uint8_t *)&local_0 + 0x28) + (int32_t)local_0.f_28[1]));
     sub_180001540();
     return v1;
@@ -309,7 +334,7 @@ int32_t catch_one(int64_t a0) {
 /* Exception metadata only; exception dispatch is not represented by standard C. */
 /* C++ try states [0, 0]: catch handler at 0x1800012e0. */
 /* vlk pseudo-C: catch_one__catch_0 @ 0x1800012e0 */
-int64_t catch_one__catch_0(int64_t a0, struct S3 *a1) {
+int64_t catch_one__catch_0(int64_t a0, struct S_catch_one__catch_0_a1 *a1) {
     a1->f_2c = *(uint32_t *)a1->f_38;
     return 0x1800012cb;
 }
@@ -342,7 +367,7 @@ int32_t catch_many(int64_t a0) {
 /* C++ try states [0, 0]: catch handler at 0x180001370. */
 /* C++ try states [0, 0]: catch handler at 0x1800013a0. */
 /* vlk pseudo-C: catch_many__catch_0 @ 0x180001340 */
-int64_t catch_many__catch_0(int64_t a0, struct S4 *a1) {
+int64_t catch_many__catch_0(int64_t a0, struct S_catch_many__catch_0_a1 *a1) {
     a1->f_24 = *(uint32_t *)a1->f_38 + 1;
     return 0x18000132b;
 }
@@ -355,7 +380,7 @@ int64_t catch_many__catch_0(int64_t a0, struct S4 *a1) {
 /* C++ try states [0, 0]: catch handler at 0x180001370. */
 /* C++ try states [0, 0]: catch handler at 0x1800013a0. */
 /* vlk pseudo-C: catch_many__catch_1 @ 0x180001370 */
-int64_t catch_many__catch_1(int64_t a0, struct S5 *a1) {
+int64_t catch_many__catch_1(int64_t a0, struct S_catch_many__catch_1_a1 *a1) {
     a1->f_24 = a1->f_34 + 2;
     return 0x18000132b;
 }
@@ -401,7 +426,7 @@ int32_t catch_nested(int64_t a0) {
 /* C++ try states [1, 1]: catch handler at 0x180001430. */
 /* C++ try states [0, 2]: catch handler at 0x180001400. */
 /* vlk pseudo-C: catch_nested__catch_1 @ 0x180001400 */
-int64_t catch_nested__catch_1(int64_t a0, struct S6 *a1) {
+int64_t catch_nested__catch_1(int64_t a0, struct S_catch_nested__catch_1_a1 *a1) {
     a1->f_24 = *(uint32_t *)a1->f_30 + 3;
     return 0x1800013eb;
 }
@@ -414,7 +439,7 @@ int64_t catch_nested__catch_1(int64_t a0, struct S6 *a1) {
 /* C++ try states [0, 2]: catch handler at 0x180001400. */
 /* vlk pseudo-C: catch_nested__catch_0 @ 0x180001430 */
 /* ref: 0x180002488 .rdata */
-int64_t catch_nested__catch_0(int64_t a0, struct S7 *a1) {
+int64_t catch_nested__catch_0(int64_t a0, struct S_catch_nested__catch_0_a1 *a1) {
     a1->f_24 = _imported_value__YAHH_Z(a1->f_3c);
     return 0x1800013eb;
 }
@@ -435,7 +460,7 @@ int32_t catch_cleanup(int32_t a0) {
     _Alignas(16) struct __attribute__((packed)) { uint8_t gap_0[0x14]; uint32_t f_14; int64_t f_18; } local_0; /* [sp-30] */
 
     local_0.f_18 = -2;
-    sub_180001040((struct S1 *)(local_0.gap_0), a0 & 0xffffffff);
+    sub_180001040((struct S_180001000_a0 *)(local_0.gap_0), a0 & 0xffffffff);
     uint32_t v1 = sub_180001060((uint32_t *)(local_0.gap_0));
     local_0.f_14 = _imported_value__YAHH_Z(v1);
     sub_180001070((uint64_t *)(local_0.gap_0));

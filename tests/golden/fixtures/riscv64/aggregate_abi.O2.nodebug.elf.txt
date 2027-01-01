@@ -13,8 +13,11 @@
 /* vlk prelude */
 #include <stdint.h>
 
-struct S1 { uint64_t f_0; uint64_t f_8; uint64_t f_10; };
-struct S2 { uint64_t f_0; uint64_t f_8; uint64_t f_10; uint64_t f_18; };
+struct S_abi_hfa3_adjust_a0 { uint64_t f_0; uint64_t f_8; uint64_t f_10; };
+struct S_abi_hfa3_adjust_a1 { uint64_t f_0; uint64_t f_8; uint64_t f_10; };
+struct S_abi_hfa4_adjust_a0 { uint64_t f_0; uint64_t f_8; uint64_t f_10; uint64_t f_18; };
+struct S_abi_hfa4_adjust_a1 { uint64_t f_0; uint64_t f_8; uint64_t f_10; uint64_t f_18; };
+struct S_abi_indirect_make_a0 { uint64_t f_0; uint64_t f_8; uint64_t f_10; };
 struct vlk_results2 { int64_t r0; int64_t r1; };
 struct vlk_results_int64_double { int64_t r0; double r1; };
 /* end vlk prelude */
@@ -50,7 +53,7 @@ int64_t abi_hfa2_adjust(int64_t a0, float a1, double a2, double a3) {
 == 0x11266 abi_hfa3_adjust
 -- decompile
 /* vlk pseudo-C: abi_hfa3_adjust @ 0x11266 */
-struct S1 *abi_hfa3_adjust(struct S1 *a0, struct S1 *a1, double a2) {
+struct S_abi_hfa3_adjust_a0 *abi_hfa3_adjust(struct S_abi_hfa3_adjust_a0 *a0, struct S_abi_hfa3_adjust_a1 *a1, double a2) {
     double v1 = a2 + *(double *)((uint8_t *)a1 + 0x10);
     int64_t v2 = a1->f_8;
     a1->f_10 = ((union { double value; uint64_t bits; }){ .value = v1 }).bits;
@@ -63,7 +66,7 @@ struct S1 *abi_hfa3_adjust(struct S1 *a0, struct S1 *a1, double a2) {
 == 0x1127a abi_hfa4_adjust
 -- decompile
 /* vlk pseudo-C: abi_hfa4_adjust @ 0x1127a */
-struct S2 *abi_hfa4_adjust(struct S2 *a0, struct S2 *a1, double a2) {
+struct S_abi_hfa4_adjust_a0 *abi_hfa4_adjust(struct S_abi_hfa4_adjust_a0 *a0, struct S_abi_hfa4_adjust_a1 *a1, double a2) {
     double v1 = a2 + *(double *)((uint8_t *)a1 + 0x18);
     int64_t v2 = a1->f_8;
     int64_t v3 = a1->f_10;
@@ -92,7 +95,7 @@ int64_t abi_exhaust_seven(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, ui
 == 0x1131a abi_indirect_make
 -- decompile
 /* vlk pseudo-C: abi_indirect_make @ 0x1131a */
-struct S1 *abi_indirect_make(struct S1 *a0, uint64_t a1, uint64_t a2, uint64_t a3) {
+struct S_abi_indirect_make_a0 *abi_indirect_make(struct S_abi_indirect_make_a0 *a0, uint64_t a1, uint64_t a2, uint64_t a3) {
     a0->f_0 = a1 + a3;
     a0->f_8 = a3 ^ a2;
     a0->f_10 = a1 - a2;

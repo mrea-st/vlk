@@ -1487,49 +1487,55 @@ fn identifiers(text: &str) -> impl Iterator<Item = (Place, &str)> {
     std::iter::from_fn(move || {
         while at < bytes.len() {
             let start = at;
-            if bytes[at].is_ascii_alphabetic() || bytes[at] == b'_' {
-                at = word(at);
-                let place = if start < comment {
-                    Place::Comment
-                } else if std::mem::take(&mut member) {
-                    Place::Member
-                } else {
-                    Place::Name
-                };
-                return Some((place, &text[start..at]));
-            } else if bytes[at].is_ascii_digit() {
-                at = word(at);
-                member = false;
-            } else if at < comment {
-                at += 1;
-            } else if bytes[at..].starts_with(b"//") {
-                comment = memchr::memchr(b'\n', &bytes[at..]).map_or(bytes.len(), |end| at + end);
-                at += 2;
-            } else if bytes[at..].starts_with(b"/*") {
-                comment = memchr::memmem::find(&bytes[at + 2..], b"*/")
-                    .map_or(bytes.len(), |end| at + end + 4);
-                at += 2;
-            } else if matches!(bytes[at], b'\'' | b'"') {
-                member = false;
-                let quote = bytes[at];
-                at += 1;
-                while at < bytes.len() {
-                    let next = bytes[at];
+            let next = bytes.get(at + 1).copied();
+            match bytes[at] {
+                b'a'..=b'z' | b'A'..=b'Z' | b'_' => {
+                    at = word(at);
+                    let place = if start < comment {
+                        Place::Comment
+                    } else if std::mem::take(&mut member) {
+                        Place::Member
+                    } else {
+                        Place::Name
+                    };
+                    return Some((place, &text[start..at]));
+                }
+                b'0'..=b'9' => {
+                    at = word(at);
+                    member = false;
+                }
+                byte if byte.is_ascii_whitespace() || at < comment => at += 1,
+                b'/' if next == Some(b'/') => {
+                    comment =
+                        memchr::memchr(b'\n', &bytes[at..]).map_or(bytes.len(), |end| at + end);
+                    at += 2;
+                }
+                b'/' if next == Some(b'*') => {
+                    comment = memchr::memmem::find(&bytes[at + 2..], b"*/")
+                        .map_or(bytes.len(), |end| at + end + 4);
+                    at += 2;
+                }
+                quote @ (b'\'' | b'"') => {
+                    member = false;
                     at += 1;
-                    if next == b'\\' {
-                        at = (at + 1).min(bytes.len());
-                    } else if next == quote {
-                        break;
+                    while at < bytes.len() {
+                        let next = bytes[at];
+                        at += 1;
+                        if next == b'\\' {
+                            at = (at + 1).min(bytes.len());
+                        } else if next == quote {
+                            break;
+                        }
                     }
                 }
-            } else if bytes[at..].starts_with(b"->") {
-                member = true;
-                at += 2;
-            } else {
-                if !bytes[at].is_ascii_whitespace() {
-                    member = bytes[at] == b'.';
+                b'-' if next == Some(b'>') => {
+                    member = true;
+                    at += 2;
                 }
-                at += 1;
+                byte => {
+                    member = byte == b'.';
+                    at += 1;
+                }
             }
         }
         None

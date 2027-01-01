@@ -60,7 +60,7 @@ pub(crate) struct Ctx<'a> {
     pub(in crate::render) member_views: FxHashMap<(String, i64), Vec<Member>>,
     /// The arrays inside recovered structures, by struct: each one's offset and
     /// element type.
-    pub(in crate::render) array_members: FxHashMap<String, Vec<(i64, CType)>>,
+    pub(in crate::render) array_members: FxHashMap<String, Vec<(i64, String, CType)>>,
     pub(in crate::render) arrays: FxHashMap<String, crate::render::naming::Layout>,
     pub(in crate::render) returned: Option<Declared>,
     /// The function's return type when it is a pointer.

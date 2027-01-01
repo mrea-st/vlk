@@ -1233,6 +1233,7 @@ fn a_call_gathers_the_words_of_a_structure_its_callee_takes() {
             fields: vec![(0, word.clone()), (8, second)],
             size: None,
             elements: Vec::new(),
+            names: Default::default(),
         });
         let caller = analysis(
             Isa::X86_64,

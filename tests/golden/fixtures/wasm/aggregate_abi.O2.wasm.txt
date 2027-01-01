@@ -14,9 +14,22 @@
 /* vlk prelude */
 #include <stdint.h>
 
-struct S1 { uint64_t f_0; uint64_t f_8; };
-struct S2 { uint64_t f_0; uint64_t f_8; uint64_t f_10; };
-struct S3 { uint64_t f_0; uint64_t f_8; uint64_t f_10; uint64_t f_18; };
+struct S_abi_exhaust_five_a5 { uint64_t f_0; uint64_t f_8; };
+struct S_abi_exhaust_five_aligned_a5 { uint64_t f_0; uint64_t f_8; };
+struct S_abi_exhaust_seven_a7 { uint64_t f_0; uint64_t f_8; };
+struct S_abi_exhaust_seven_aligned_a7 { uint64_t f_0; uint64_t f_8; };
+struct S_abi_hfa2_adjust_a0 { uint64_t f_0; uint64_t f_8; };
+struct S_abi_hfa2_adjust_a1 { uint64_t f_0; uint64_t f_8; };
+struct S_abi_hfa3_adjust_a0 { uint64_t f_0; uint64_t f_8; uint64_t f_10; };
+struct S_abi_hfa3_adjust_a1 { uint64_t f_0; uint64_t f_8; uint64_t f_10; };
+struct S_abi_hfa4_adjust_a0 { uint64_t f_0; uint64_t f_8; uint64_t f_10; uint64_t f_18; };
+struct S_abi_hfa4_adjust_a1 { uint64_t f_0; uint64_t f_8; uint64_t f_10; uint64_t f_18; };
+struct S_abi_indirect_make_a0 { uint64_t f_0; uint64_t f_8; uint64_t f_10; };
+struct S_abi_indirect_make_a1 { uint64_t f_0; uint64_t f_8; };
+struct S_abi_mixed_adjust_a0 { uint64_t f_0; uint64_t f_8; };
+struct S_abi_mixed_adjust_a1 { uint64_t f_0; uint64_t f_8; };
+struct S_abi_pair_adjust_a0 { uint64_t f_0; uint64_t f_8; };
+struct S_abi_pair_adjust_a1 { uint64_t f_0; uint64_t f_8; };
 /* end vlk prelude */
 
 == 0x10000028c __wasm_call_ctors
@@ -28,9 +41,9 @@ void __wasm_call_ctors(void) {
 == 0x10000028f abi_pair_adjust
 -- decompile
 /* vlk pseudo-C: abi_pair_adjust @ 0x10000028f */
-void abi_pair_adjust(struct S1 *a0, struct S1 *a1, int64_t a2) {
-    struct S1 *v1 = a0;
-    struct S1 *v2 = a1;
+void abi_pair_adjust(struct S_abi_pair_adjust_a0 *a0, struct S_abi_pair_adjust_a1 *a1, int64_t a2) {
+    struct S_abi_pair_adjust_a0 *v1 = a0;
+    struct S_abi_pair_adjust_a1 *v2 = a1;
     v1->f_0 = v2->f_0 + a2;
     v1->f_8 = v2->f_8 ^ a2;
 }
@@ -38,9 +51,9 @@ void abi_pair_adjust(struct S1 *a0, struct S1 *a1, int64_t a2) {
 == 0x1000002ac abi_mixed_adjust
 -- decompile
 /* vlk pseudo-C: abi_mixed_adjust @ 0x1000002ac */
-void abi_mixed_adjust(struct S1 *a0, struct S1 *a1, int64_t a2, double a3) {
-    struct S1 *v1 = a0;
-    struct S1 *v2 = a1;
+void abi_mixed_adjust(struct S_abi_mixed_adjust_a0 *a0, struct S_abi_mixed_adjust_a1 *a1, int64_t a2, double a3) {
+    struct S_abi_mixed_adjust_a0 *v1 = a0;
+    struct S_abi_mixed_adjust_a1 *v2 = a1;
     v1->f_0 = ((union { double value; uint64_t bits; }){ .value = a3 + *(double *)v2 }).bits;
     v1->f_8 = v2->f_8 ^ a2;
 }
@@ -55,9 +68,9 @@ double abi_hfa1_adjust(double a0, double a1) {
 == 0x1000002d1 abi_hfa2_adjust
 -- decompile
 /* vlk pseudo-C: abi_hfa2_adjust @ 0x1000002d1 */
-void abi_hfa2_adjust(struct S1 *a0, struct S1 *a1, double a2) {
-    struct S1 *v1 = a0;
-    struct S1 *v2 = a1;
+void abi_hfa2_adjust(struct S_abi_hfa2_adjust_a0 *a0, struct S_abi_hfa2_adjust_a1 *a1, double a2) {
+    struct S_abi_hfa2_adjust_a0 *v1 = a0;
+    struct S_abi_hfa2_adjust_a1 *v2 = a1;
     v1->f_0 = v2->f_0;
     double v3 = a2 + *(double *)((uint8_t *)v2 + 0x8);
     v2->f_8 = ((union { double value; uint64_t bits; }){ .value = v3 }).bits;
@@ -67,9 +80,9 @@ void abi_hfa2_adjust(struct S1 *a0, struct S1 *a1, double a2) {
 == 0x1000002f4 abi_hfa3_adjust
 -- decompile
 /* vlk pseudo-C: abi_hfa3_adjust @ 0x1000002f4 */
-void abi_hfa3_adjust(struct S2 *a0, struct S2 *a1, double a2) {
-    struct S2 *v1 = a0;
-    struct S2 *v2 = a1;
+void abi_hfa3_adjust(struct S_abi_hfa3_adjust_a0 *a0, struct S_abi_hfa3_adjust_a1 *a1, double a2) {
+    struct S_abi_hfa3_adjust_a0 *v1 = a0;
+    struct S_abi_hfa3_adjust_a1 *v2 = a1;
     v1->f_0 = v2->f_0;
     v1->f_8 = v2->f_8;
     double v3 = a2 + *(double *)((uint8_t *)v2 + 0x10);
@@ -80,9 +93,9 @@ void abi_hfa3_adjust(struct S2 *a0, struct S2 *a1, double a2) {
 == 0x100000321 abi_hfa4_adjust
 -- decompile
 /* vlk pseudo-C: abi_hfa4_adjust @ 0x100000321 */
-void abi_hfa4_adjust(struct S3 *a0, struct S3 *a1, double a2) {
-    struct S3 *v1 = a0;
-    struct S3 *v2 = a1;
+void abi_hfa4_adjust(struct S_abi_hfa4_adjust_a0 *a0, struct S_abi_hfa4_adjust_a1 *a1, double a2) {
+    struct S_abi_hfa4_adjust_a0 *v1 = a0;
+    struct S_abi_hfa4_adjust_a1 *v2 = a1;
     v1->f_0 = v2->f_0;
     v1->f_8 = v2->f_8;
     v1->f_10 = v2->f_10;
@@ -94,23 +107,23 @@ void abi_hfa4_adjust(struct S3 *a0, struct S3 *a1, double a2) {
 == 0x100000358 abi_exhaust_five
 -- decompile
 /* vlk pseudo-C: abi_exhaust_five @ 0x100000358 */
-int64_t abi_exhaust_five(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, struct S1 *a5, uint64_t a6) {
+int64_t abi_exhaust_five(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, struct S_abi_exhaust_five_a5 *a5, uint64_t a6) {
     return a1 * 3 + a0 + a2 * 5 + a3 * 7 + a4 * 11 + a6 * 19 + a5->f_0 * 13 + a5->f_8 * 17;
 }
 
 == 0x10000038d abi_exhaust_seven
 -- decompile
 /* vlk pseudo-C: abi_exhaust_seven @ 0x10000038d */
-int64_t abi_exhaust_seven(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, struct S1 *a7, uint64_t a8) {
+int64_t abi_exhaust_seven(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, struct S_abi_exhaust_seven_a7 *a7, uint64_t a8) {
     return a1 * 3 + a0 + a2 * 5 + a3 * 7 + a4 * 11 + a5 * 13 + a6 * 17 + a8 * 29 + a7->f_0 * 19 + a7->f_8 * 23;
 }
 
 == 0x1000003ce abi_indirect_make
 -- decompile
 /* vlk pseudo-C: abi_indirect_make @ 0x1000003ce */
-void abi_indirect_make(struct S2 *a0, struct S1 *a1, int64_t a2) {
-    struct S2 *v1 = a0;
-    struct S1 *v2 = a1;
+void abi_indirect_make(struct S_abi_indirect_make_a0 *a0, struct S_abi_indirect_make_a1 *a1, int64_t a2) {
+    struct S_abi_indirect_make_a0 *v1 = a0;
+    struct S_abi_indirect_make_a1 *v2 = a1;
     uint64_t v4 = v2->f_0;
     v1->f_0 = v4 + a2;
     uint64_t v5 = v2->f_8;
@@ -121,13 +134,13 @@ void abi_indirect_make(struct S2 *a0, struct S1 *a1, int64_t a2) {
 == 0x1000003fb abi_exhaust_five_aligned
 -- decompile
 /* vlk pseudo-C: abi_exhaust_five_aligned @ 0x1000003fb */
-int64_t abi_exhaust_five_aligned(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, struct S1 *a5, uint64_t a6) {
+int64_t abi_exhaust_five_aligned(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, struct S_abi_exhaust_five_aligned_a5 *a5, uint64_t a6) {
     return a1 * 3 + a0 + a2 * 5 + a3 * 7 + a4 * 11 + a6 * 19 + a5->f_0 * 13 + a5->f_8 * 17;
 }
 
 == 0x100000430 abi_exhaust_seven_aligned
 -- decompile
 /* vlk pseudo-C: abi_exhaust_seven_aligned @ 0x100000430 */
-int64_t abi_exhaust_seven_aligned(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, struct S1 *a7, uint64_t a8) {
+int64_t abi_exhaust_seven_aligned(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, struct S_abi_exhaust_seven_aligned_a7 *a7, uint64_t a8) {
     return a1 * 3 + a0 + a2 * 5 + a3 * 7 + a4 * 11 + a5 * 13 + a6 * 17 + a8 * 29 + a7->f_0 * 19 + a7->f_8 * 23;
 }

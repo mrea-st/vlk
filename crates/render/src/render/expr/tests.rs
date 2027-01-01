@@ -1339,6 +1339,7 @@ fn a_test_of_a_byte_within_a_field_is_one_of_the_field() {
                 fields,
                 size: None,
                 elements: Vec::new(),
+                names: Default::default(),
             }];
             let text = crate::render::render(&ir, &[], &Default::default(), &[]);
             (ir, text)

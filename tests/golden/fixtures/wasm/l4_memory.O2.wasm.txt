@@ -7,7 +7,8 @@
 /* vlk prelude */
 #include <stdint.h>
 
-struct S1 { uint32_t f_0; uint32_t f_4; };
+struct S_point_dot_a0 { uint32_t f_0; uint32_t f_4; };
+struct S_point_dot_a1 { uint32_t f_0; uint32_t f_4; };
 
 extern uint32_t banner_1000c; /* address: 0x1000c */
 extern uint32_t g_counter_10010; /* address: 0x10010 */
@@ -22,7 +23,7 @@ void __wasm_call_ctors(void) {
 == 0x1000001d7 point_dot
 -- decompile
 /* vlk pseudo-C: point_dot @ 0x1000001d7 */
-int32_t point_dot(struct S1 *a0, struct S1 *a1) {
+int32_t point_dot(struct S_point_dot_a0 *a0, struct S_point_dot_a1 *a1) {
     return a1->f_4 * a0->f_4 + a1->f_0 * a0->f_0;
 }
 

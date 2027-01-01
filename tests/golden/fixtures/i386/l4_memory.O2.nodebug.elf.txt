@@ -6,7 +6,7 @@
 /* vlk prelude */
 #include <stdint.h>
 
-struct S1 { uint32_t f_0; uint32_t f_4; };
+struct S_point_dot_s1 { uint32_t f_0; uint32_t f_4; };
 struct vlk_vector { union { uint64_t u64; int64_t s64; uint32_t u32; int32_t s32; uint16_t u16; int16_t s16; uint8_t u8; int8_t s8; float f32; double f64; } low, high; };
 
 extern uint32_t banner; /* address: 0x402238 */
@@ -33,9 +33,9 @@ static inline uint64_t vlk_add_lanes32(uint64_t a, uint64_t b) {
 -- decompile
 /* vlk pseudo-C: point_dot @ 0x401160 */
 /* leaves a word in edx too, which may be the high one of a 64-bit result */
-int32_t point_dot(struct S1 *a0, struct S1 *a1) {
-    struct S1 *v1 = a0;
-    struct S1 *v2 = a1;
+int32_t point_dot(struct S_point_dot_s1 *a0, struct S_point_dot_s1 *a1) {
+    struct S_point_dot_s1 *v1 = a0;
+    struct S_point_dot_s1 *v2 = a1;
     return v2->f_4 * v1->f_4 + v2->f_0 * v1->f_0;
 }
 

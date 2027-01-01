@@ -7,7 +7,8 @@
 /* vlk prelude */
 #include <stdint.h>
 
-struct S1 { uint32_t f_0; uint32_t f_4; };
+struct S_dot_sum_a0 { uint32_t f_0; uint32_t f_4; };
+struct S_dot_sum_a1 { uint32_t f_0; uint32_t f_4; };
 /* end vlk prelude */
 
 == 0x0 total_area(Shape const* const*, int)
@@ -44,7 +45,7 @@ int64_t clamp_long(int64_t a0) {
 == 0xa0 dot_sum(Vec2 const&, Vec2 const&)
 -- decompile
 /* vlk pseudo-C: dot_sum(Vec2 const&, Vec2 const&) @ 0xa0 */
-int32_t dot_sum(struct S1 *a0, struct S1 *a1) {
+int32_t dot_sum(struct S_dot_sum_a0 *a0, struct S_dot_sum_a1 *a1) {
     return (a1->f_4 + a0->f_4) * (a1->f_0 + a0->f_0);
 }
 

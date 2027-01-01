@@ -5,6 +5,7 @@ use std::ops::Range;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use vlk_prototypes::prototypes::headers::{Declared, Platform, header};
+use vlk_types::types::is_numbered_member;
 
 use super::Symbols;
 use super::unit::{Alone, Unit, Variable};
@@ -66,7 +67,7 @@ pub enum Target {
     Address(u64),
     /// A variable of the function.
     Variable,
-    /// A member of a record that is named.
+    /// A member of a record that has a name of its own.
     Member,
 }
 
@@ -276,7 +277,7 @@ impl Words<'_> {
             return (Kind::Other, None);
         }
         if matches!(before, "." | "->") {
-            return if numbered(word) {
+            return if is_numbered_member(word) {
                 (Kind::Other, None)
             } else {
                 (Kind::Name, Some(Target::Member))
@@ -315,11 +316,6 @@ impl Words<'_> {
         }
         (Kind::Name, Some(Target::Variable))
     }
-}
-
-/// Whether a member is named for its place alone.
-fn numbered(member: &str) -> bool {
-    member.starts_with("f_") || member.starts_with("gap_")
 }
 
 /// Whether what comes after `struct` or `union` is a tag at most and then the members.
@@ -385,9 +381,10 @@ impl Reader {
                 Piece::Space | Piece::Sign => (Kind::Other, None),
             };
             let of_record = target == Some(Target::Variable) && self.record > 0;
-            let (kind, target) = match numbered(text) {
+            let (kind, target) = match is_numbered_member(text) {
                 _ if !of_record => (kind, target),
-                true => (Kind::Other, None),
+                true if text.starts_with("gap_") => (Kind::Other, None),
+                true => (Kind::Name, None),
                 false => (kind, Some(Target::Member)),
             };
             match text {
@@ -642,6 +639,7 @@ mod tests {
             [
                 token("union", Kind::Keyword, None),
                 token("int", Kind::Type, None),
+                token("f_0", Kind::Name, None),
                 token("int", Kind::Type, None),
                 token("whole", Kind::Name, Some(Target::Member)),
                 token("v2", Kind::Name, variable),

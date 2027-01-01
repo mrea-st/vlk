@@ -13,7 +13,7 @@
 /* vlk prelude */
 #include <stdint.h>
 
-struct S1 { uint64_t f_0; uint64_t f_8; uint64_t f_10; };
+struct S_abi_indirect_make_a0 { uint64_t f_0; uint64_t f_8; uint64_t f_10; };
 struct vlk_results2 { int64_t r0; int64_t r1; };
 /* end vlk prelude */
 
@@ -76,7 +76,7 @@ int64_t abi_exhaust_seven(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, ui
 == 0x100103e0 abi_indirect_make
 -- decompile
 /* vlk pseudo-C: abi_indirect_make @ 0x100103e0 */
-struct S1 *abi_indirect_make(struct S1 *a0, uint64_t a1, uint64_t a2, uint64_t a3) {
+struct S_abi_indirect_make_a0 *abi_indirect_make(struct S_abi_indirect_make_a0 *a0, uint64_t a1, uint64_t a2, uint64_t a3) {
     a0->f_0 = a1 + a3;
     a0->f_8 = a2 ^ a3;
     a0->f_10 = a1 - a2;

@@ -6,7 +6,7 @@
 /* vlk prelude */
 #include <stdint.h>
 
-struct S1 {
+struct S_2101bc_a0 {
     void *f_0;
     uint8_t *f_8;
     uint64_t f_10;
@@ -20,17 +20,17 @@ struct S1 {
     uint8_t gap_0x6c[0x4];
     uint64_t f_70;
 };
-struct S3 { uint8_t gap_0x0[0x10]; struct S1 *f_10; uint64_t f_18; };
+struct S_2103a0_a0 { uint8_t gap_0x0[0x10]; struct S_2101bc_a0 *f_10; uint64_t f_18; };
 
-int32_t sub_210200(struct S1 *a0, int32_t a1);
-int32_t sub_2102c0(struct S1 *a0, int32_t a1);
-void sub_2101bc(struct S1 *a0, int32_t a1);
+int32_t sub_210200(struct S_2101bc_a0 *a0, int32_t a1);
+int32_t sub_2102c0(struct S_2101bc_a0 *a0, int32_t a1);
+void sub_2101bc(struct S_2101bc_a0 *a0, int32_t a1);
 /* end vlk prelude */
 
 == 0x2101bc -
 -- decompile
 /* vlk pseudo-C: sub_2101bc @ 0x2101bc */
-void sub_2101bc(struct S1 *a0, int32_t a1) {
+void sub_2101bc(struct S_2101bc_a0 *a0, int32_t a1) {
     uint16_t *v1 = (uint16_t *)((uint8_t *)a0 + 0x24 + ((a1 & 0xf) << 2));
     ++*v1;
     ++a0->f_10;
@@ -39,7 +39,7 @@ void sub_2101bc(struct S1 *a0, int32_t a1) {
 == 0x210200 -
 -- decompile
 /* vlk pseudo-C: sub_210200 @ 0x210200 */
-int32_t sub_210200(struct S1 *a0, int32_t a1) {
+int32_t sub_210200(struct S_2101bc_a0 *a0, int32_t a1) {
     while (a0->f_1c < 4) {
         if (*(uint32_t *)((uint8_t *)a0->f_0 + 0x8) == 0) {
             return a1;
@@ -58,7 +58,7 @@ int32_t sub_210200(struct S1 *a0, int32_t a1) {
 == 0x2102c0 -
 -- decompile
 /* vlk pseudo-C: sub_2102c0 @ 0x2102c0 */
-int32_t sub_2102c0(struct S1 *a0, int32_t a1) {
+int32_t sub_2102c0(struct S_2101bc_a0 *a0, int32_t a1) {
     int32_t v1 = sub_210200(a0, a1);
     if (v1 != 0 || a0->f_1c == 0) {
         return -1;
@@ -76,8 +76,8 @@ int32_t sub_2102c0(struct S1 *a0, int32_t a1) {
 == 0x2103a0 -
 -- decompile
 /* vlk pseudo-C: sub_2103a0 @ 0x2103a0 */
-int32_t sub_2103a0(struct S3 *a0, int32_t a1) {
-    struct S1 *v1 = a0->f_10;
+int32_t sub_2103a0(struct S_2103a0_a0 *a0, int32_t a1) {
+    struct S_2101bc_a0 *v1 = a0->f_10;
     if (v1 == 0 || v1->f_0 != a0) {
         return -2;
     }

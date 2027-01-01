@@ -48,7 +48,7 @@ pub(crate) mod soft_float;
 mod sorted;
 mod stack_protector;
 mod startup;
-pub(crate) mod structures;
+pub mod structures;
 pub mod summary;
 mod table_offsets;
 mod tables;

@@ -465,6 +465,10 @@ fn printed_arm64_structure_accesses_preserve_lanes_and_writeback() {
                 }
             }
             ir = common::optimized(ir);
+            // All of them are at address 0.
+            vlk::analysis::structures::retag(&mut ir, &|tag| {
+                Some(tag.replace("S_0_", &format!("S_{name}_")))
+            });
             let rendered = functions.render(&ir, &[], &Default::default(), &[]);
             assert!(!rendered.contains("unsupported:"), "{rendered}");
             code.push_str(&rendered);

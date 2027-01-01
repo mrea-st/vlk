@@ -14,7 +14,7 @@
 #include <stdarg.h>
 #include <stdint.h>
 
-struct S1 { uint64_t f_0; uint64_t f_8; };
+struct S_sum_varargs_s1 { uint64_t f_0; uint64_t f_8; };
 struct vlk_vector { union { uint64_t u64; int64_t s64; uint32_t u32; int32_t s32; uint16_t u16; int16_t s16; uint8_t u8; int8_t s8; float f32; double f64; } low, high; };
 
 #ifndef VLK_ADD_LANES32
@@ -202,7 +202,7 @@ int sum_varargs(int count, ...) {
                 uint64_t v10 = (uint64_t)(uint32_t)v1 * 0x100000001;
                 v1 += 16U;
                 v24 -= 4;
-                struct S1 *v15 = (struct S1 *)vlk_add_lanes32(v10, 0);
+                struct S_sum_varargs_s1 *v15 = (struct S_sum_varargs_s1 *)vlk_add_lanes32(v10, 0);
                 struct vlk_vector vector_2 = { .low.u64 = v15->f_0, .high.u64 = v15->f_8 };
                 vector.low.u64 = vlk_add_lanes32(vector_2.low.u64 << 32 | vector_2.low.u64 >> 32, vector.low.u64);
                 vector.high.u64 = vlk_add_lanes32(vector_2.high.u64 << 32 | vector_2.high.u64 >> 32, vector.high.u64);

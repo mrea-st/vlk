@@ -4,7 +4,8 @@ import { showCallersHere } from "./about.js";
 import { isName } from "./engine.js";
 import { changeOf, commentAt, everyNote, typeOfTarget } from "./notes.js";
 import { setOpen } from "./panes.js";
-import { choose, commentPlace, commentsIn, go, kind, reader, sameLine, state, view } from "./state.js";
+import { choose, commentPlace, commentsIn, go, kind, kindOf } from "./state.js";
+import { reader, sameLine, state, view } from "./state.js";
 import { HIDDEN, count, element, folded, fullName, get, inParts, lineElement } from "./text.js";
 import { nameOf, textOf, tokenOf, typeInCode } from "./text.js";
 
@@ -377,13 +378,17 @@ function edit(box, value, label, check = () => "", accept) {
   return promise;
 }
 
+/** Its names are apart from those of variables and functions. */
+const isOfStructure = (ref) => ["structure", "member"].includes(kindOf(ref));
+
 function wrongName(ref, name) {
   if (name && !isName(name))
     return "Use letters, digits and _, a letter first, and no word of C or name like sub_12.";
+  if (isOfStructure(ref)) return "";
   const taken = drawn?.lines.some(([, , tokens]) =>
     tokens.some((token) => {
       const [, , target] = token;
-      return target && target !== ref && !target.startsWith(".") && textOf([token]) === name;
+      return target && target !== ref && !isOfStructure(target) && textOf([token]) === name;
     }),
   );
   return taken ? "Another name in this function is the same." : "";
@@ -397,7 +402,11 @@ const targetOf = (ref) => {
 /** Some words of C are no variables, and a few variables have nothing that a name could be kept for. */
 export const canType = () =>
   kind() === "global" || (kind() === "variable" && state.chosen.ref.startsWith("{"));
-export const canRename = () => ["open", "function"].includes(kind()) || canType();
+/** A member can be named where it is known of which structure it is. */
+export const canRename = () =>
+  ["open", "function", "structure"].includes(kind()) ||
+  canType() ||
+  (kind() === "member" && state.chosen.ref.startsWith("{"));
 
 /** Where the name was chosen: in the code, in the title, or at the right. */
 function chosenName() {
@@ -410,8 +419,12 @@ export async function rename() {
   const ref = state.chosen.ref ?? state.here.address;
   const box = chosenName();
   const name = nameOf(ref).own.replace(/\W+/g, "_");
-  const text = await edit(box, name, "New name", (name) => wrongName(ref, name));
-  return { target: targetOf(ref), field: "name", text, changed: ref };
+  const target = targetOf(ref);
+  const { program, here } = state;
+  const accept = (text) => program.against(everyNote([changeOf(target, "name", text)]), target, here.address);
+  const check = (name) => wrongName(ref, name);
+  const text = await edit(box, name, "New name", check, isOfStructure(ref) ? accept : undefined);
+  return { target, field: "name", text, changed: ref };
 }
 
 /** The field stands before the name, as the type does in a declaration. */

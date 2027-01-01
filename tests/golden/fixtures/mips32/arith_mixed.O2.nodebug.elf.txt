@@ -6,7 +6,7 @@
 /* vlk prelude */
 #include <stdint.h>
 
-struct S1 { uint32_t f_0; uint32_t f_4; };
+struct S_pair_sum_a0 { uint32_t f_0; uint32_t f_4; };
 /* end vlk prelude */
 
 == 0x20150 sum3
@@ -31,7 +31,7 @@ int32_t helper(int32_t a0) {
 == 0x201c0 pair_sum
 -- decompile
 /* vlk pseudo-C: pair_sum @ 0x201c0 */
-int32_t pair_sum(struct S1 *a0) {
+int32_t pair_sum(struct S_pair_sum_a0 *a0) {
     return a0->f_4 + a0->f_0;
 }
 

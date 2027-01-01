@@ -6,7 +6,7 @@
 /* vlk prelude */
 #include <stdint.h>
 
-struct S1 { uint32_t f_0; uint32_t f_4; };
+struct S_pair_sum_a0 { uint32_t f_0; uint32_t f_4; };
 struct vlk_vector { union { uint64_t u64; int64_t s64; uint32_t u32; int32_t s32; uint16_t u16; int16_t s16; uint8_t u8; int8_t s8; float f32; double f64; } low, high; };
 
 #ifndef VLK_ADD_LANES32
@@ -56,7 +56,7 @@ int32_t helper(int32_t a0) {
 == 0x50 _pair_sum
 -- decompile
 /* vlk pseudo-C: _pair_sum @ 0x50 */
-int32_t pair_sum(struct S1 *a0) {
+int32_t pair_sum(struct S_pair_sum_a0 *a0) {
     return a0->f_4 + a0->f_0;
 }
 

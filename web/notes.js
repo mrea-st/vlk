@@ -17,6 +17,8 @@ const FIELDS = [
   "offset",
   "block",
   "statement",
+  "place",
+  "element",
 ];
 /** What a note may say of its target. */
 const SAID = ["name", "c_type", "text"];

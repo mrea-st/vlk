@@ -175,6 +175,7 @@ fn compatible_pointer_arguments_keep_their_types() {
                     fields: vec![(0, CType::int(1, false))],
                     size: Some(1),
                     elements: vec![],
+                    names: Default::default(),
                 });
             }
             let value = Expr::load(Expr::reg(argument, 64), 1);
@@ -237,6 +238,7 @@ fn integer_addresses_passed_to_recovered_structures_keep_their_values() {
             fields: vec![(0, CType::int(1, false))],
             size: Some(1),
             elements: vec![],
+            names: Default::default(),
         });
         let (caller, code) = printed_with_callee(&ir, &callee);
         assert!(

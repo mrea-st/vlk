@@ -3,7 +3,7 @@
 /* vlk prelude */
 #include <stdint.h>
 
-struct S1 { uint32_t f_0; uint32_t f_4; };
+struct S_frame_bounds_s1 { uint32_t f_0; uint32_t f_4; };
 /* end vlk prelude */
 
 == 0x11118 frame_bounds
@@ -26,7 +26,7 @@ unsigned long long frame_bounds(unsigned long long seed) {
     local_2 = (uint8_t *)&values;
     do {
         int32_t v1 = local_1;
-        struct S1 *v2 = (struct S1 *)local_2;
+        struct S_frame_bounds_s1 *v2 = (struct S_frame_bounds_s1 *)local_2;
         v2->f_4 = local_0;
         v2->f_0 = v1;
         uint32_t v3 = local_1;
@@ -42,7 +42,7 @@ unsigned long long frame_bounds(unsigned long long seed) {
     local_5 = 0;
     local_2 = (uint8_t *)&values;
     do {
-        struct S1 *v9 = (struct S1 *)local_2;
+        struct S_frame_bounds_s1 *v9 = (struct S_frame_bounds_s1 *)local_2;
         v18 = v9->f_4;
         int32_t v11 = v9->f_0;
         v19 = local_4;

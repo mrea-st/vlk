@@ -7,7 +7,7 @@
 /* vlk prelude */
 #include <stdint.h>
 
-struct average_s1 { uint32_t f_0; uint32_t f_4; };
+struct S_average_s1 { uint32_t f_0; uint32_t f_4; };
 /* end vlk prelude */
 
 == 0x20104 average
@@ -15,7 +15,7 @@ struct average_s1 { uint32_t f_0; uint32_t f_4; };
 /* vlk pseudo-C: average @ 0x20104 */
 double average(const double *values, int n) {
     for (int32_t i = 0; i < n; i++) {
-        struct average_s1 *v1 = (struct average_s1 *)values;
+        struct S_average_s1 *v1 = (struct S_average_s1 *)values;
         int32_t v4 = v1[i].f_0;
         int32_t v5 = v1[i].f_4;
     }

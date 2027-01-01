@@ -10,16 +10,17 @@
 /* vlk prelude */
 #include <stdint.h>
 
-struct S1 { uint32_t f_0; uint32_t f_4; uint32_t f_8; uint32_t f_c; };
-struct S2 { uint32_t f_0; uint32_t f_4; };
+struct S_big_make_s1 { uint32_t f_0; uint32_t f_4; uint32_t f_8; uint32_t f_c; };
+struct S_point_add_s1 { uint32_t f_0; uint32_t f_4; };
+struct S_rect_area_s1 { uint32_t f_0; uint32_t f_4; uint32_t f_8; uint32_t f_c; };
 /* end vlk prelude */
 
 == 0x4011a0 rect_area
 -- decompile
 /* vlk pseudo-C: rect_area @ 0x4011a0 */
 /* leaves a word in edx too, which may be the high one of a 64-bit result */
-int32_t rect_area(struct S1 *a0) {
-    struct S1 *v1 = a0;
+int32_t rect_area(struct S_rect_area_s1 *a0) {
+    struct S_rect_area_s1 *v1 = a0;
     return (v1->f_c - v1->f_4) * (v1->f_8 - v1->f_0);
 }
 
@@ -64,8 +65,8 @@ int32_t record_total(uint32_t a0, int32_t a1) {
 == 0x401270 point_add
 -- decompile
 /* vlk pseudo-C: point_add @ 0x401270 */
-int32_t point_add(struct S2 *a0, uint32_t a1, uint32_t a2, uint32_t a3, uint32_t a4) {
-    struct S2 *v1 = a0;
+int32_t point_add(struct S_point_add_s1 *a0, uint32_t a1, uint32_t a2, uint32_t a3, uint32_t a4) {
+    struct S_point_add_s1 *v1 = a0;
     uint32_t v2 = a4;
     v1->f_0 = a3 + a1;
     v1->f_4 = v2 + a2;
@@ -75,8 +76,8 @@ int32_t point_add(struct S2 *a0, uint32_t a1, uint32_t a2, uint32_t a3, uint32_t
 == 0x401290 big_make
 -- decompile
 /* vlk pseudo-C: big_make @ 0x401290 */
-int32_t big_make(struct S1 *a0, uint32_t a1) {
-    struct S1 *v1 = a0;
+int32_t big_make(struct S_big_make_s1 *a0, uint32_t a1) {
+    struct S_big_make_s1 *v1 = a0;
     uint32_t v2 = a1;
     v1->f_0 = v2;
     v1->f_4 = v2 + 1;

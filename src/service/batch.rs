@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use super::spill::Spill;
+use super::structures::Structures;
 use super::{Binary, analyzed};
 use crate::analysis::shared_structures::{Sharing, Summary};
 use crate::analysis::sharing::{
@@ -77,7 +78,7 @@ struct Request<'a> {
     /// The analyses `original` gave last, the latest at the end.
     recent: Mutex<VecDeque<(u64, Arc<Analysis>)>>,
     spill: &'a Spill,
-    sharing: &'a Sharing,
+    structures: Structures<'a>,
     declared: &'a super::decompile::Declared,
     deadline: Option<Instant>,
 }
@@ -176,7 +177,7 @@ fn original(
         }
     };
     let analyzed = analyzed.map(|mut analysis| {
-        request.sharing.apply(&mut analysis.ir);
+        request.structures.apply(&mut analysis.ir);
         Arc::new(analysis)
     });
     passed(request.deadline)?;
@@ -395,10 +396,11 @@ impl Binary {
                 sharing
             }
         };
+        let given = self.given(deadline)?;
         let request = Request {
             recent: Mutex::default(),
             spill,
-            sharing: &sharing,
+            structures: self.printed_structures(&sharing, &given),
             declared,
             deadline,
         };

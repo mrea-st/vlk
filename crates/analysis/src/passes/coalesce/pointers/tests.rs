@@ -87,6 +87,7 @@ fn disjoint_pointers_share_structuring_names_and_print_separately() {
         fields: vec![(0, CType::U64)],
         size: Some(8),
         elements: vec![SECOND],
+        names: Default::default(),
     });
     // A recovered array type applies equally to both lifetimes.
     ir.types.structures[0].elements.push(FIRST);
@@ -137,6 +138,7 @@ fn different_structure_layouts_stay_separate() {
             fields: vec![(0, CType::U64)],
             size: Some(size),
             elements: vec![variable],
+            names: Default::default(),
         });
     }
     assert_separate(ir);
@@ -179,6 +181,7 @@ fn full_width_masks_and_merges_cannot_reuse_declared_structure_pointers() {
             fields: vec![(0, CType::U64)],
             size: Some(8),
             elements: Vec::new(),
+            names: Default::default(),
         });
         ir.types.value_types = [(FIRST, ty.clone()), (SECOND, ty)].into_iter().collect();
         let value = if mask == 0xffff_ffff {

@@ -21,7 +21,8 @@ export let isName;
  * @property {[from: number, to: number, name: string][]} folds
  * @property {Instruction[]} assembly
  * @property {[address: string, times: number][]} calls
- * @property {Map<string, string>} [targets] what the tokens of each variable refer to, by its name
+ * @property {Map<string, string>} [targets] what the tokens of variables, structures and members refer to
+ * @property {Map<string, string[]>} [usersOf] the functions that use each structure
  * @property {string} [names] the names and types it was written with
  * @property {boolean} [isWaiting] only the instructions are there so far
  */
@@ -68,13 +69,20 @@ async function hashOf(file) {
   return Array.from(new Uint8Array(hash), (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
-/** The tokens of variables refer to their targets, which stay where the variables get other names. */
+/** Tokens refer to targets, which stay where what they stand for gets another name. */
 function withTargets(body) {
   if (body.targets) return;
-  body.targets = new Map(Object.entries(body.variables).map(([name, target]) => [name, keyOf(target)]));
+  const { variables, structures, members, users } = body;
+  const all = Object.entries({ ...variables, ...structures, ...members });
+  body.targets = new Map(all.map(([name, target]) => [name, keyOf(target)]));
+  body.usersOf = new Map(Object.entries(users).map(([name, users]) => [body.targets.get(name), users]));
   for (const [, , tokens] of body.lines)
     for (const token of tokens) token[2] = body.targets.get(token[2]) ?? token[2];
 }
+
+/** @returns {[line: number, tokens: Token[]][]} */
+export const linesWith = (ref, { lines }) =>
+  lines.flatMap(([, , tokens], at) => (tokens.some(([, , target]) => target === ref) ? [[at + 1, tokens]] : []));
 
 /** The page shows the comments itself, each at its line. */
 const isShown = ({ target }) => target.kind !== "comment";
@@ -294,9 +302,12 @@ export class Program {
   }
 
   /** @returns {Promise<[line: number, tokens: Token[]][]>} the lines of a function that use it */
-  async places(address, user) {
+  async places(ref, user) {
     await this.#ready();
-    return this.#ask("places", [address, user]);
+    if (!ref.startsWith("{")) return this.#ask("places", [ref, user]);
+    const body = await this.#ask("body", [user], false, undefined, ref);
+    withTargets(body);
+    return linesWith(ref, body);
   }
 
   /** @param {string} address of any of its instructions */
@@ -308,12 +319,15 @@ export class Program {
     });
   }
 
-  /** An answer is kept, also one for notes that are tried; a question that failed is asked again. */
-  #ask(name, addresses, isUrgent, tried) {
+  /**
+   * An answer is kept, also one for notes that are tried; a question that failed is asked again. `about` is
+   * what it is asked for.
+   */
+  #ask(name, addresses, isUrgent, tried, about = addresses[0]) {
     const shown = tried ? JSON.stringify(tried) : this.#shown;
     const key = [name, ...addresses, shown].join();
     if (!this.#answers.has(key)) {
-      const isWanted = () => Boolean(tried) || (shown === this.#shown && this.isWanted(addresses[0]));
+      const isWanted = () => Boolean(tried) || (shown === this.#shown && [addresses[0], about].some(this.isWanted));
       const question = { name, args: addresses.map(BigInt), project: tried && this.#projectOf(tried) };
       const answer = this.#workers.ask(question, { isUrgent, isWanted }).then(JSON.parse);
       answer.catch(() => this.#answers.get(key) === answer && this.#answers.delete(key));

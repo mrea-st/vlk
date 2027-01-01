@@ -45,7 +45,7 @@
 #include <sys/types.h>
 #include <unistd.h>
 
-struct S1 { uint64_t f_0; uint64_t f_8; };
+struct S_elapsed_microseconds_a0 { uint64_t f_0; uint64_t f_8; };
 
 extern char *program_invocation_name; /* address: 0x4020 */
 extern uint64_t __cxa_finalize_3ff8; /* address: 0x3ff8 */
@@ -62,7 +62,7 @@ int wait_readable(int32_t a0, int64_t a1);
 int32_t current_year(void);
 int32_t same_file(int fd, const char *file);
 int64_t deregister_tm_clones(void);
-int64_t elapsed_microseconds(struct S1 *a0);
+int64_t elapsed_microseconds(struct S_elapsed_microseconds_a0 *a0);
 int64_t file_size(const char *file);
 int64_t register_tm_clones(void);
 long (__fdelt_chk)(long);
@@ -191,7 +191,7 @@ int main(int argc, char **argv) {
     v9 += (uint32_t)wait_readable(0, 0);
     v9 += (uint32_t)block_all(0);
     v9 += (uint32_t)current_year();
-    return (uint32_t)elapsed_microseconds((struct S1 *)(local_0)) + v9;
+    return (uint32_t)elapsed_microseconds((struct S_elapsed_microseconds_a0 *)(local_0)) + v9;
 }
 -- references
 0x200c "start"
@@ -378,7 +378,7 @@ int32_t current_year(void) {
 == 0x1760 elapsed_microseconds
 -- decompile
 /* vlk pseudo-C: elapsed_microseconds @ 0x1760 */
-int64_t elapsed_microseconds(struct S1 *a0) {
+int64_t elapsed_microseconds(struct S_elapsed_microseconds_a0 *a0) {
     _Alignas(16) struct __attribute__((packed)) { int64_t f_0; int64_t f_8; uint8_t gap_10[0x10]; } local_0; /* [sp-28] */
 
     gettimeofday((struct timeval *)(&local_0.f_0), 0);

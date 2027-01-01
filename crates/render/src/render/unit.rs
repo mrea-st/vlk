@@ -213,12 +213,13 @@ impl Unit {
     /// What it is printed as when it compiles on its own, without the comments before and
     /// after it and the addresses of its lines.
     pub(super) fn alone(&self) -> Alone {
-        let program = Program::of(&[self], codes(&[self]), None);
+        let mut program = Program::of(&[self], codes(&[self]), None);
+        let declarations = program.declarations();
         let settled = self.data.iter().map(|(global, _)| global);
         let own = program.globals.data.iter().map(|datum| &datum.global);
         Alone {
             code: program.globals.written(&self.globals, &program.closed[0]),
-            declarations: program.declarations(),
+            declarations,
             data: settled
                 .chain(own)
                 .map(|global| (global.name.clone(), global.address))
@@ -267,7 +268,7 @@ pub struct Joined {
 #[must_use]
 pub fn join<'u>(units: impl IntoIterator<Item = &'u Unit>) -> String {
     let units: Vec<&Unit> = units.into_iter().collect();
-    let program = Program::of(&units, codes(&units), None);
+    let mut program = Program::of(&units, codes(&units), None);
     let mut text = program.prelude();
     for (unit, code) in units.iter().zip(&program.closed) {
         text.push_str(&written(&program.globals, unit, code));
@@ -279,10 +280,11 @@ pub fn join<'u>(units: impl IntoIterator<Item = &'u Unit>) -> String {
 #[must_use]
 pub fn joined<'u>(units: impl IntoIterator<Item = &'u Unit>) -> Joined {
     let units: Vec<&Unit> = units.into_iter().collect();
-    let program = Program::of(&units, codes(&units), None);
+    let mut program = Program::of(&units, codes(&units), None);
+    let declarations = program.prelude();
     let functions = units.iter().zip(&program.closed);
     Joined {
-        declarations: program.prelude(),
+        declarations,
         functions: functions
             .map(|(unit, code)| written(&program.globals, unit, code))
             .collect(),
@@ -293,7 +295,7 @@ pub fn joined<'u>(units: impl IntoIterator<Item = &'u Unit>) -> Joined {
 /// a large program is never whole in memory.
 pub fn pieces(mut units: Vec<Unit>) -> impl Iterator<Item = String> {
     let codes = owned_codes(&mut units);
-    let program = Program::of(&units.iter().collect::<Vec<_>>(), codes, None);
+    let mut program = Program::of(&units.iter().collect::<Vec<_>>(), codes, None);
     let declarations = program.prelude();
     let Program {
         closed, globals, ..
@@ -406,13 +408,12 @@ impl<'u> Program<'u> {
         }
     }
 
-    fn declarations(&self) -> String {
-        let mut definitions = self.definitions.clone();
+    fn declarations(&mut self) -> String {
+        let mut definitions = std::mem::take(&mut self.definitions);
         for datum in &self.globals.data {
             definitions.insert(Arc::clone(&datum.declaration));
         }
         definitions.declare_as(&self.prototypes);
-        let texts = definitions.texts();
         let vectors =
             CType::VECTOR_SIZES.map(|bytes| (CType::vector(bytes), Definition::vector(bytes)));
         let types = [
@@ -421,20 +422,22 @@ impl<'u> Program<'u> {
         ];
         for (ty, definition) in types.into_iter().chain(vectors) {
             let ty = ty.to_string();
-            let mut codes = self.closed.iter().map(Cow::as_ref).chain([texts.as_str()]);
-            if codes.any(|code| super::function::code_mentions(code, &ty)) {
+            let mentions = |code: &str| super::function::code_mentions(code, &ty);
+            if self.closed.iter().any(|code| mentions(code)) || definitions.any_text(mentions) {
                 definitions.add(definition);
             }
         }
         definitions.print(self.platform)
     }
 
-    fn prelude(&self) -> String {
-        let declarations = self.declarations();
-        if declarations.is_empty() {
-            return declarations;
+    fn prelude(&mut self) -> String {
+        let mut declarations = self.declarations();
+        if !declarations.is_empty() {
+            declarations.reserve_exact(START.len() + END.len());
+            declarations.insert_str(0, START);
+            declarations.push_str(END);
         }
-        format!("{START}{declarations}{END}")
+        declarations
     }
 }
 

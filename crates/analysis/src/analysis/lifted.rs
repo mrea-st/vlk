@@ -9,7 +9,7 @@ use vlk_ir::ir::{Block, Call, Expr, FunctionIr, Operation, ResultRegister, Stmt,
 use vlk_loader::loader::{Function, Image};
 use vlk_program::program::{JumpTable, JumpTables, Program, Summary};
 use vlk_types::types::{
-    AbiLocation, CType, Convention, DebugLocal, Param, Passing, Precision, SignatureAbi,
+    AbiLocation, CType, Convention, DebugLocal, Origin, Param, Passing, Precision, SignatureAbi,
     StackParam, Structure, ValueAbi,
 };
 
@@ -728,15 +728,13 @@ fn stack_parameters(
     }
     if signature.stack_pair {
         let position = signature.params.len();
-        let name = format!(
-            "{}_a{position}",
-            super::structures::prefix(program, function.name.as_deref(), function.addr)
-        );
+        let name = Origin::Parameter(function.addr, position).tag();
         let structure = Structure {
             name: name.clone(),
             fields: vec![(0, CType::I64), (8, CType::I64)],
             size: None,
             elements: Vec::new(),
+            names: Default::default(),
         };
         let mut params = vec![StackParam {
             offset: 0,
@@ -759,10 +757,7 @@ fn stack_parameters(
     match (signature.aggregate, signature.stack.first()) {
         (true, Some(first)) => {
             let position = signature.params.len();
-            let name = format!(
-                "{}_a{position}",
-                super::structures::prefix(program, function.name.as_deref(), function.addr)
-            );
+            let name = Origin::Parameter(function.addr, position).tag();
             let structure = Structure {
                 name: name.clone(),
                 fields: signature
@@ -772,6 +767,7 @@ fn stack_parameters(
                     .collect(),
                 size: None,
                 elements: Vec::new(),
+                names: Default::default(),
             };
             let stack_param = StackParam {
                 offset: *first,

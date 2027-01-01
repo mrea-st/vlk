@@ -6,7 +6,8 @@
 /* vlk prelude */
 #include <stdint.h>
 
-struct S1 { uint32_t f_0; uint32_t f_4; };
+struct S_point_dot_a0 { uint32_t f_0; uint32_t f_4; };
+struct S_point_dot_a1 { uint32_t f_0; uint32_t f_4; };
 
 extern uint32_t g_counter; /* address: 0x68 */
 extern uint64_t banner; /* address: 0x78 */
@@ -15,7 +16,7 @@ extern uint64_t banner; /* address: 0x78 */
 == 0x0 point_dot
 -- decompile
 /* vlk pseudo-C: point_dot @ 0x0 */
-int32_t point_dot(struct S1 *a0, struct S1 *a1) {
+int32_t point_dot(struct S_point_dot_a0 *a0, struct S_point_dot_a1 *a1) {
     return a1->f_4 * a0->f_4 + a1->f_0 * a0->f_0;
 }
 

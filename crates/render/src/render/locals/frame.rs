@@ -284,18 +284,19 @@ fn parameter_variable(
         .iter()
         .find(|structure| param.ty.structure() == Some(structure.name.as_str()))
         .and_then(|structure| {
-            structure.fields.iter().find(|(offset, ty)| {
+            let field = structure.fields.iter().find(|(offset, ty)| {
                 i64::try_from(*offset).is_ok_and(|offset| offset == within)
                     && ty
                         .integer()
                         .is_some_and(|(bits, _)| bits == u32::from(width) * 8)
-            })
+            });
+            field.map(|(offset, ty)| (structure.member(*offset), ty))
         });
     // A pointer to a structure is a scalar; a `long double` is read by its words, as a
     // structure is.
     let aggregate = param.ty.record().is_some() || param.ty.is_long_double();
-    let (name, ty) = if let Some((offset, ty)) = field {
-        (format!("{}.f_{offset:x}", param.name), ty.clone())
+    let (name, ty) = if let Some((member, ty)) = field {
+        (format!("{}.{member}", param.name), ty.clone())
     } else if aggregate && width == 1 {
         let name = format!("*((uint8_t *)&{} + 0x{within:x})", param.name);
         (name, CType::int(width, false))

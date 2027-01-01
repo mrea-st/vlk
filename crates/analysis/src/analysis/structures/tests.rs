@@ -11,8 +11,7 @@ use vlk_types::types::{CType, Param};
 const TABLE: u64 = 0x40_2000;
 
 fn recover(ir: &mut FunctionIr) {
-    let prefix = vlk_types::types::structure_prefix(ir.name.as_deref(), ir.addr);
-    super::recover(ir, &prefix, &|at| at == TABLE);
+    super::recover(ir, &|at| at == TABLE);
 }
 
 fn store(offset: u64, width: u8) -> Stmt {
@@ -160,7 +159,7 @@ fn overlapping_atomic_fields_refuse_structure_layout() {
 fn fields_at_fixed_offsets_make_a_structure() {
     let mut ir = pointer_function(vec![store(0, 4), store(8, 8)]);
     recover(&mut ir);
-    assert_eq!(ir.declaration.params[0].ty.to_string(), "struct sub_0_a0 *");
+    assert_eq!(ir.declaration.params[0].ty.to_string(), "struct S_0_a0 *");
     assert_eq!(
         ir.types.structures[0].fields,
         vec![(0, CType::U32), (8, CType::U64)]
@@ -191,7 +190,7 @@ fn fields_at_a_scaled_index_make_an_array_of_structures() {
         )),
     ]);
     recover(&mut ir);
-    assert_eq!(ir.declaration.params[0].ty.to_string(), "struct sub_0_a0 *");
+    assert_eq!(ir.declaration.params[0].ty.to_string(), "struct S_0_a0 *");
     let structure = &ir.types.structures[0];
     assert_eq!(structure.size, Some(0x10));
     assert_eq!(
@@ -480,7 +479,7 @@ fn an_integer_only_offset_points_into_an_array() {
     ]);
     ir.declaration.params[0].ty = CType::I64;
     recover(&mut ir);
-    assert_eq!(ir.declaration.params[0].ty.to_string(), "struct sub_0_a0 *");
+    assert_eq!(ir.declaration.params[0].ty.to_string(), "struct S_0_a0 *");
     assert_eq!(ir.types.structures[0].size, Some(0xc));
     assert_eq!(ir.types.structures[0].elements, vec![element]);
 }
@@ -576,7 +575,7 @@ fn a_parameter_kept_on_the_stack_points_at_a_structure_through_its_slot() {
         put(at(kept(), 0x1730), 2),
     ]);
     recover(&mut ir);
-    assert_eq!(ir.declaration.params[0].ty.to_string(), "struct sub_0_a0 *");
+    assert_eq!(ir.declaration.params[0].ty.to_string(), "struct S_0_a0 *");
     assert_eq!(
         ir.types.structures[0].fields,
         vec![
@@ -597,7 +596,7 @@ fn a_slot_copy_of_the_parameter_is_the_same_pointer() {
         put(at(load(frame_slot(0x10), 8, false), 8), 8),
     ]);
     recover(&mut ir);
-    assert_eq!(ir.declaration.params[0].ty.to_string(), "struct sub_0_a0 *");
+    assert_eq!(ir.declaration.params[0].ty.to_string(), "struct S_0_a0 *");
     assert_eq!(ir.types.structures[0].fields.len(), 2);
 }
 

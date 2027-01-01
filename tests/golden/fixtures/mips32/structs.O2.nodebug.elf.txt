@@ -10,22 +10,23 @@
 /* vlk prelude */
 #include <stdint.h>
 
-struct S1 { uint32_t f_0; uint32_t f_4; uint32_t f_8; uint32_t f_c; };
-struct S2 { uint8_t gap_0x0[0x4]; uint32_t f_4; int16_t f_8; uint8_t gap_0xa[0x2]; };
-struct S3 { uint32_t f_0; uint32_t f_4; };
+struct S_big_make_a0 { uint32_t f_0; uint32_t f_4; uint32_t f_8; uint32_t f_c; };
+struct S_point_add_a0 { uint32_t f_0; uint32_t f_4; };
+struct S_record_total_a0 { uint8_t gap_0x0[0x4]; uint32_t f_4; int16_t f_8; uint8_t gap_0xa[0x2]; };
+struct S_rect_area_a0 { uint32_t f_0; uint32_t f_4; uint32_t f_8; uint32_t f_c; };
 /* end vlk prelude */
 
 == 0x20150 rect_area
 -- decompile
 /* vlk pseudo-C: rect_area @ 0x20150 */
-int32_t rect_area(struct S1 *a0) {
+int32_t rect_area(struct S_rect_area_a0 *a0) {
     return (a0->f_c - a0->f_4) * (a0->f_8 - a0->f_0);
 }
 
 == 0x20170 record_total
 -- decompile
 /* vlk pseudo-C: record_total @ 0x20170 */
-int32_t record_total(struct S2 *a0, int32_t a1) {
+int32_t record_total(struct S_record_total_a0 *a0, int32_t a1) {
     if (a1 <= 0) {
         return 0;
     }
@@ -43,7 +44,7 @@ int32_t record_total(struct S2 *a0, int32_t a1) {
 == 0x201b8 point_add
 -- decompile
 /* vlk pseudo-C: point_add @ 0x201b8 */
-struct S3 *point_add(struct S3 *a0, uint32_t a1, uint32_t a2, uint32_t a3, uint32_t a4) {
+struct S_point_add_a0 *point_add(struct S_point_add_a0 *a0, uint32_t a1, uint32_t a2, uint32_t a3, uint32_t a4) {
     a0->f_4 = a4 + a2;
     a0->f_0 = a3 + a1;
     return a0;
@@ -52,7 +53,7 @@ struct S3 *point_add(struct S3 *a0, uint32_t a1, uint32_t a2, uint32_t a3, uint3
 == 0x201d4 big_make
 -- decompile
 /* vlk pseudo-C: big_make @ 0x201d4 */
-struct S1 *big_make(struct S1 *a0, uint32_t a1) {
+struct S_big_make_a0 *big_make(struct S_big_make_a0 *a0, uint32_t a1) {
     uint32_t v1 = a1 << 1;
     a0->f_8 = v1;
     a0->f_4 = a1 + 1;

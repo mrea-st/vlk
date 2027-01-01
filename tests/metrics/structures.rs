@@ -357,6 +357,7 @@ fn layout_scores_distinguish_missing_extra_and_wrong_fields() {
         size: Some(24),
         elements: Vec::new(),
         fields: vec![(0, CType::U32), (4, CType::I32)],
+        names: Default::default(),
     };
     let mut scores = Default::default();
     compare(&expected, Some(&got), &mut scores);

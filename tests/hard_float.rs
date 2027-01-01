@@ -496,7 +496,7 @@ fn a_function_that_returns_two_floats_takes_the_pointer_it_reads_through() {
     }
     let code = program.joined(&code);
     assert!(
-        code.contains("struct vlk_floats2 both(struct S1 *a0, float a1) {"),
+        code.contains("struct vlk_floats2 both(struct S_both_a0 *a0, float a1) {"),
         "{code}"
     );
     common::compiler::compiles("float-pair-pointer", &code);

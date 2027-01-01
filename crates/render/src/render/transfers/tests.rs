@@ -353,6 +353,7 @@ fn a_copy_within_a_structure_of_data_is_one_statement() {
             fields: [0, 8, 0x10, 0x18].map(|at| (at, CType::U64)).to_vec(),
             size: None,
             elements: Vec::new(),
+            names: Default::default(),
         }];
         ir.types.data = vec![(0x1000, CType::Named("struct S1".to_owned()), known)];
         crate::render::render(&ir, &[], &Symbols::default(), &[(0x1000, 0x100)])

@@ -445,10 +445,10 @@ fn array_member(addr: &Expr, width: u8, ctx: &Ctx<'_>) -> Option<Place> {
         indexes.push((value, scale));
     }
     let (base, structure) = base?;
-    let (start, element) = ctx.array_members[&structure]
+    let (start, name, element) = ctx.array_members[&structure]
         .iter()
-        .filter(|(start, _)| *start <= constant)
-        .max_by_key(|(start, _)| *start)?;
+        .filter(|(start, ..)| *start <= constant)
+        .max_by_key(|(start, ..)| *start)?;
     let stride = match element.structure() {
         Some(name) => ctx.arrays.get(name)?.size,
         None => u64::from(element.integer()?.0 / 8),
@@ -494,8 +494,8 @@ fn array_member(addr: &Expr, width: u8, ctx: &Ctx<'_>) -> Option<Place> {
         }
     };
     let member = match object(&pointer) {
-        Some(object) => format!("{object}.f_{start:x}"),
-        None => format!("{pointer}->f_{start:x}"),
+        Some(object) => format!("{object}.{name}"),
+        None => format!("{pointer}->{name}"),
     };
     let array = format!(
         "{member}[{}]",

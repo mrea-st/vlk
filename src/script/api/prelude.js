@@ -78,6 +78,7 @@
     }
     decompile(functions, { addresses = false } = {}) { return call("decompileMany", { bin: this.#id, targets: functions?.map(f => f.addr), addresses }); }
     classes() { return call("classes", { bin: this.#id }); }
+    structures() { return call("structures", { bin: this.#id }); }
     libraryType(name) { return call("libraryType", { bin: this.#id, name }); }
     emulate(start, options = {}) {
       if (typeof start === "number" && (!Number.isSafeInteger(start) || start < 0)) throw new RangeError("use a decimal or hex string for a 64-bit address");

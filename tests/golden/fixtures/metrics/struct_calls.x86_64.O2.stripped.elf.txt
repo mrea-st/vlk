@@ -6,22 +6,22 @@
 /* vlk prelude */
 #include <stdint.h>
 
-struct S1_e24 { uint16_t f_0; uint8_t gap_0x2[0x2]; };
-struct S1 {
-    struct sub_2011d0_s1 *f_0;
+struct S_2011c0_a0_e24 { uint16_t f_0; uint8_t gap_0x2[0x2]; };
+struct S_2011c0_a0 {
+    struct S_2011d0_s1 *f_0;
     uint8_t *f_8;
     uint64_t f_10;
     uint32_t f_18;
     uint32_t f_1c;
     uint32_t f_20;
-    struct S1_e24 f_24[16];
+    struct S_2011c0_a0_e24 f_24[16];
     union { uint32_t as_u32; uint16_t as_u16; } f_64;
     uint32_t f_68;
     uint8_t gap_0x6c[0x4];
     int64_t f_70;
 };
-struct S2 { uint8_t gap_0x0[0x10]; struct S1 *f_10; uint64_t f_18; };
-struct sub_2011d0_s1 { uint8_t *f_0; uint32_t f_8; };
+struct S_2011d0_s1 { uint8_t *f_0; uint32_t f_8; };
+struct S_2012a0_a0 { uint8_t gap_0x0[0x10]; struct S_2011c0_a0 *f_10; uint64_t f_18; };
 
 #ifndef VLK_ADD_LANES32
 #define VLK_ADD_LANES32
@@ -37,15 +37,15 @@ static inline uint64_t vlk_add_lanes32(uint64_t a, uint64_t b) {
     return out;
 }
 #endif
-int32_t sub_2011d0(struct S1 *a0, int32_t a1);
-int32_t sub_201230(struct S1 *a0, int64_t a1);
-void sub_2011c0(struct S1 *a0, int32_t a1);
+int32_t sub_2011d0(struct S_2011c0_a0 *a0, int32_t a1);
+int32_t sub_201230(struct S_2011c0_a0 *a0, int64_t a1);
+void sub_2011c0(struct S_2011c0_a0 *a0, int32_t a1);
 /* end vlk prelude */
 
 == 0x2011c0 -
 -- decompile
 /* vlk pseudo-C: sub_2011c0 @ 0x2011c0 */
-void sub_2011c0(struct S1 *a0, int32_t a1) {
+void sub_2011c0(struct S_2011c0_a0 *a0, int32_t a1) {
     uint8_t v1 = a1 & 0xf;
     ++a0->f_24[v1].f_0;
     ++a0->f_10;
@@ -54,12 +54,12 @@ void sub_2011c0(struct S1 *a0, int32_t a1) {
 == 0x2011d0 -
 -- decompile
 /* vlk pseudo-C: sub_2011d0 @ 0x2011d0 */
-int32_t sub_2011d0(struct S1 *a0, int32_t a1) {
+int32_t sub_2011d0(struct S_2011c0_a0 *a0, int32_t a1) {
     uint32_t v1 = a0->f_1c;
     if (v1 > 3) {
         return 0;
     }
-    struct sub_2011d0_s1 *v2 = a0->f_0;
+    struct S_2011d0_s1 *v2 = a0->f_0;
     int32_t v3 = v2->f_8;
     while (v1 < 4) {
         if (v3 == 0) {
@@ -80,7 +80,7 @@ int32_t sub_2011d0(struct S1 *a0, int32_t a1) {
 == 0x201230 -
 -- decompile
 /* vlk pseudo-C: sub_201230 @ 0x201230 */
-int32_t sub_201230(struct S1 *a0, int64_t a1) {
+int32_t sub_201230(struct S_2011c0_a0 *a0, int64_t a1) {
     int32_t v2 = sub_2011d0(a0, a1);
     if (v2 != 0 || a0->f_1c == 0) {
         return -1;
@@ -98,8 +98,8 @@ int32_t sub_201230(struct S1 *a0, int64_t a1) {
 == 0x2012a0 -
 -- decompile
 /* vlk pseudo-C: sub_2012a0 @ 0x2012a0 */
-int32_t sub_2012a0(struct S2 *a0, int64_t a1) {
-    struct S1 *v1 = a0->f_10;
+int32_t sub_2012a0(struct S_2012a0_a0 *a0, int64_t a1) {
+    struct S_2011c0_a0 *v1 = a0->f_10;
     if (v1 == 0 || v1->f_0 != a0) {
         return -2;
     }

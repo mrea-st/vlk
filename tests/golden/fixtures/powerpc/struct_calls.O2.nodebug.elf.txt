@@ -6,8 +6,9 @@
 /* vlk prelude */
 #include <stdint.h>
 
-struct S1 {
-    uint32_t f_0; /* struct state_fill_s1 * */
+struct S_state_fill_s1 { uint32_t f_0; uint32_t f_4; };
+struct S_state_tally_a0 {
+    uint32_t f_0; /* struct S_state_fill_s1 * */
     uint32_t f_4;
     uint32_t f_8;
     uint32_t f_c;
@@ -19,18 +20,21 @@ struct S1 {
     uint32_t f_5c;
     int32_t f_60;
 };
-struct S2 { uint8_t gap_0x0[0x8]; uint32_t f_8; /* struct S1 * */ uint32_t f_c; };
-struct state_fill_s1 { uint32_t f_0; uint32_t f_4; };
+struct S_stream_run_a0 {
+    uint8_t gap_0x0[0x8];
+    uint32_t f_8; /* struct S_state_tally_a0 * */
+    uint32_t f_c;
+};
 
-int32_t state_fill(struct S1 *a0, int32_t a1);
-int32_t state_step(struct S1 *a0, int32_t a1);
-void state_tally(struct S1 *a0, uint32_t a1);
+int32_t state_fill(struct S_state_tally_a0 *a0, int32_t a1);
+int32_t state_step(struct S_state_tally_a0 *a0, int32_t a1);
+void state_tally(struct S_state_tally_a0 *a0, uint32_t a1);
 /* end vlk prelude */
 
 == 0x1001014c state_tally
 -- decompile
 /* vlk pseudo-C: state_tally @ 0x1001014c */
-void state_tally(struct S1 *a0, uint32_t a1) {
+void state_tally(struct S_state_tally_a0 *a0, uint32_t a1) {
     uintptr_t v1 = (uintptr_t)((uint8_t *)a0 + (a1 << 2 & 0x3c));
     uint32_t v2 = a0->f_8;
     ++*(uint16_t *)(v1 + 0x18);
@@ -40,13 +44,13 @@ void state_tally(struct S1 *a0, uint32_t a1) {
 == 0x10010170 state_fill
 -- decompile
 /* vlk pseudo-C: state_fill @ 0x10010170 */
-int32_t state_fill(struct S1 *a0, int32_t a1) {
+int32_t state_fill(struct S_state_tally_a0 *a0, int32_t a1) {
     uint32_t v1 = a0->f_10;
-    struct S1 *v2 = a0;
+    struct S_state_tally_a0 *v2 = a0;
     if (v1 > 3) {
         return 0;
     }
-    struct state_fill_s1 *v3 = (struct state_fill_s1 *)(uintptr_t)v2->f_0;
+    struct S_state_fill_s1 *v3 = (struct S_state_fill_s1 *)(uintptr_t)v2->f_0;
     uint32_t v4 = v3->f_4;
     while (v1 < 4) {
         if (v4 == 0) {
@@ -55,7 +59,7 @@ int32_t state_fill(struct S1 *a0, int32_t a1) {
         uintptr_t v5 = v3->f_0;
         v3->f_0 = v5 + 1;
         *(uint8_t *)(uintptr_t)(v2->f_4 + v2->f_14 + v1) = *(uint8_t *)v5;
-        v3 = (struct state_fill_s1 *)(uintptr_t)v2->f_0;
+        v3 = (struct S_state_fill_s1 *)(uintptr_t)v2->f_0;
         v1 = v2->f_10 + 1;
         v4 = v3->f_4 - 1;
         v3->f_4 = v4;
@@ -67,8 +71,8 @@ int32_t state_fill(struct S1 *a0, int32_t a1) {
 == 0x100101e4 state_step
 -- decompile
 /* vlk pseudo-C: state_step @ 0x100101e4 */
-int32_t state_step(struct S1 *a0, int32_t a1) {
-    struct S1 *v1 = a0;
+int32_t state_step(struct S_state_tally_a0 *a0, int32_t a1) {
+    struct S_state_tally_a0 *v1 = a0;
     int32_t v2 = state_fill(a0, a1);
     int32_t v4 = -1;
     if (v2 != 0 || v1->f_10 == 0) {
@@ -88,9 +92,9 @@ int32_t state_step(struct S1 *a0, int32_t a1) {
 == 0x10010278 stream_run
 -- decompile
 /* vlk pseudo-C: stream_run @ 0x10010278 */
-int32_t stream_run(struct S2 *a0, int32_t a1) {
-    struct S2 *v1 = a0;
-    struct S1 *v2 = (struct S1 *)(uintptr_t)a0->f_8;
+int32_t stream_run(struct S_stream_run_a0 *a0, int32_t a1) {
+    struct S_stream_run_a0 *v1 = a0;
+    struct S_state_tally_a0 *v2 = (struct S_state_tally_a0 *)(uintptr_t)a0->f_8;
     int32_t v3 = -2;
     if (v2 != 0 && v2->f_0 == (uint32_t)(uintptr_t)v1) {
         v3 = state_step(v2, a1);

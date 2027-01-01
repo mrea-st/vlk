@@ -65,15 +65,27 @@
 #include <stdint.h>
 #include <string.h>
 
-struct S1 { uint8_t gap_0x0[0x10]; uint64_t f_10; uint64_t f_18; uint64_t f_20; };
-struct S2 { uint8_t gap_0x0[0x10]; uint64_t f_10; uint64_t f_18; };
-struct S3 { uint8_t gap_0x0[0x20]; uint8_t f_20; uint8_t gap_0x21[0x7]; uint64_t f_28; };
-struct S4 { uint64_t f_0; uint64_t f_8; };
-struct S5 { uint32_t f_0; uint8_t gap_0x4[0xc]; uint8_t f_10; };
-struct S6 { uint64_t f_0; uint64_t f_8; uint8_t f_10; };
-struct S7 { uint64_t f_0; uint8_t f_8; };
-struct S8 { uint32_t f_0; uint8_t gap_0x4[0x4]; uint8_t f_8; uint8_t f_9; };
-struct S9 { uint64_t f_0; uint8_t f_8; uint8_t f_9; };
+struct S_1010_a0 { uint64_t f_0; uint8_t f_8; uint8_t f_9; };
+struct S_e34_a3 { uint8_t gap_0x0[0x10]; uint64_t f_10; uint64_t f_18; };
+struct S_f4c_a0 { uint64_t f_0; uint64_t f_8; };
+struct S_f4c_a1 { uint64_t f_0; uint64_t f_8; };
+struct S_f5c_a0 { uint32_t f_0; uint8_t gap_0x4[0xc]; uint8_t f_10; };
+struct S_f7c_a0 { uint64_t f_0; uint64_t f_8; uint8_t f_10; };
+struct S_fb4_a0 { uint64_t f_0; uint8_t f_8; };
+struct S_fb4_a1 { uint64_t f_0; uint8_t f_8; };
+struct S_fc8_a0 { uint32_t f_0; uint8_t gap_0x4[0x4]; uint8_t f_8; uint8_t f_9; };
+struct S_shapes_Counter___allocating_init_____shapes_Counter_s1 {
+    uint8_t gap_0x0[0x10];
+    uint64_t f_10;
+    uint64_t f_18;
+    uint64_t f_20;
+};
+struct S_shapes_record_Swift_Int8__Swift_Int____Swift_Int_s2 {
+    uint8_t gap_0x0[0x20];
+    uint8_t f_20;
+    uint8_t gap_0x21[0x7];
+    uint64_t f_28;
+};
 struct vlk_results2 { int64_t r0; int64_t r1; };
 
 extern uint64_t _swiftEmptyArrayStorage_41d8; /* address: 0x41d8 */
@@ -87,13 +99,13 @@ extern uint8_t g_4178; /* address: 0x4178 */
 extern uint8_t g_8278; /* address: 0x8278 */
 extern uint8_t g_82d8; /* address: 0x82d8 */
 
-int32_t sub_f5c(struct S5 *a0, int32_t a1);
+int32_t sub_f5c(struct S_f5c_a0 *a0, int32_t a1);
 int64_t shapes_Point_x_getter___Swift_Int(int64_t a0);
 int64_t shapes_Point_y_setter___Swift_Int(int64_t a0);
 int64_t sub_10c4(uint64_t *a0, uint64_t *a1);
 int64_t sub_cec(int64_t a0);
-int64_t sub_e34(int32_t a0, int64_t a1, int32_t a2, struct S2 *a3);
-struct S6 *sub_f7c(struct S6 *a0, uint32_t a1, int32_t a2);
+int64_t sub_e34(int32_t a0, int64_t a1, int32_t a2, struct S_e34_a3 *a3);
+struct S_f7c_a0 *sub_f7c(struct S_f7c_a0 *a0, uint32_t a1, int32_t a2);
 uint64_t malloc_size();
 uint64_t objc_opt_self();
 uint64_t swift_allocObject();
@@ -248,7 +260,7 @@ struct vlk_results2 shapes_Counter_label_modify___Swift_String(int64_t a0) {
 int64_t shapes_Counter___allocating_init_____shapes_Counter(void) {
     uint64_t v3; /* x20 on entry */
 
-    struct S1 *v1 = (struct S1 *)swift_allocObject(v3, 40, 7);
+    struct S_shapes_Counter___allocating_init_____shapes_Counter_s1 *v1 = (struct S_shapes_Counter___allocating_init_____shapes_Counter_s1 *)swift_allocObject(v3, 40, 7);
     __builtin_memset((uint8_t *)v1 + 0x10, 0x0, 16);
     v1->f_20 = 0xe000000000000000;
     return (uintptr_t)v1;
@@ -430,15 +442,15 @@ int64_t shapes_record_Swift_Int8__Swift_Int____Swift_Int(int32_t a0, int64_t a1)
     int64_t v3 = _swiftEmptyArrayStorage_41d8;
     local_0.f_0 = (void *)v3;
     /* unknown call arguments */ swift_beginAccess(&local_0.f_0, local_1, 33, 0);
-    struct S2 *v4 = (struct S2 *)sub_e34(0, 1, 1, (void *)v3);
+    struct S_e34_a3 *v4 = (struct S_e34_a3 *)sub_e34(0, 1, 1, (void *)v3);
     uint64_t v5 = v4->f_10;
     uint64_t v6 = v4->f_18;
     int64_t v13 = v5 + 1;
     if (v5 >= v6 >> 1) {
-        v4 = (struct S2 *)sub_e34(v6 > 1, v13, 1, v4);
+        v4 = (struct S_e34_a3 *)sub_e34(v6 > 1, v13, 1, v4);
     }
     v4->f_10 = v13;
-    struct S3 *v8 = (struct S3 *)((uint8_t *)v4 + (v5 << 4));
+    struct S_shapes_record_Swift_Int8__Swift_Int____Swift_Int_s2 *v8 = (struct S_shapes_record_Swift_Int8__Swift_Int____Swift_Int_s2 *)((uint8_t *)v4 + (v5 << 4));
     v8->f_20 = v2;
     v8->f_28 = a1;
     swift_endAccess(local_1);
@@ -455,9 +467,9 @@ int64_t shapes_record_Swift_Int8__Swift_Int____Swift_Int(int32_t a0, int64_t a1)
 /* ref: 0x11f0 __const */
 /* ref: 0x41d8 __got */
 /* ref: 0x82d8 __data */
-int64_t sub_e34(int32_t a0, int64_t a1, int32_t a2, struct S2 *a3) {
+int64_t sub_e34(int32_t a0, int64_t a1, int32_t a2, struct S_e34_a3 *a3) {
     int64_t v4;
-    struct S2 *v12;
+    struct S_e34_a3 *v12;
 
     if ((a2 & 0x1) == 0) {
         v4 = a1;
@@ -475,14 +487,14 @@ int64_t sub_e34(int32_t a0, int64_t a1, int32_t a2, struct S2 *a3) {
     uint64_t v6 = a3->f_10;
     uint64_t v18 = (v4 > (int64_t)v6 ? v4 : v6);
     if (v18 == 0) {
-        v12 = (struct S2 *)_swiftEmptyArrayStorage_41d8;
+        v12 = (struct S_e34_a3 *)_swiftEmptyArrayStorage_41d8;
     } else {
         uint64_t v19 = v18 << 4;
         if (v18 >> 60 != 0 || v19 >= -32) {
             __builtin_trap();
         }
         int64_t v11 = sub_10c4((uint64_t *)&g_82d8, (uint64_t *)&g_11f0);
-        v12 = (struct S2 *)swift_allocObject(v11, v19 + 32, 7);
+        v12 = (struct S_e34_a3 *)swift_allocObject(v11, v19 + 32, 7);
         int64_t v20 = /* unknown call arguments */ malloc_size();
         v12->f_10 = v6;
         v12->f_18 = (uint64_t)((v20 < 32 ? (int64_t)((uint64_t)v20 - 17) : (int64_t)((uint64_t)v20 - 32)) >> 4) << 1;
@@ -508,7 +520,7 @@ int64_t sub_e34(int32_t a0, int64_t a1, int32_t a2, struct S2 *a3) {
 == 0xf4c -
 -- decompile
 /* vlk pseudo-C: sub_f4c @ 0xf4c */
-struct S4 *sub_f4c(struct S4 *a0, struct S4 *a1) {
+struct S_f4c_a0 *sub_f4c(struct S_f4c_a0 *a0, struct S_f4c_a1 *a1) {
     __builtin_memmove(a0, a1, 16);
     return a0;
 }
@@ -523,7 +535,7 @@ int64_t sub_f58(int64_t a0) {
 == 0xf5c -
 -- decompile
 /* vlk pseudo-C: sub_f5c @ 0xf5c */
-int32_t sub_f5c(struct S5 *a0, int32_t a1) {
+int32_t sub_f5c(struct S_f5c_a0 *a0, int32_t a1) {
     if (a1 == 0 || a0->f_10 == 0) {
         return 0;
     }
@@ -533,7 +545,7 @@ int32_t sub_f5c(struct S5 *a0, int32_t a1) {
 == 0xf7c -
 -- decompile
 /* vlk pseudo-C: sub_f7c @ 0xf7c */
-struct S6 *sub_f7c(struct S6 *a0, uint32_t a1, int32_t a2) {
+struct S_f7c_a0 *sub_f7c(struct S_f7c_a0 *a0, uint32_t a1, int32_t a2) {
     if (a1 == 0) {
         if (a2 != 0) {
             uint8_t v1 = 0;
@@ -563,7 +575,7 @@ struct vlk_results2 type_metadata_accessor_for_shapes_Point(void) {
 == 0xfb4 -
 -- decompile
 /* vlk pseudo-C: sub_fb4 @ 0xfb4 */
-struct S7 *sub_fb4(struct S7 *a0, struct S7 *a1) {
+struct S_fb4_a0 *sub_fb4(struct S_fb4_a0 *a0, struct S_fb4_a1 *a1) {
     int64_t v1 = a1->f_0;
     a0->f_8 = a1->f_8;
     a0->f_0 = v1;
@@ -573,7 +585,7 @@ struct S7 *sub_fb4(struct S7 *a0, struct S7 *a1) {
 == 0xfc8 -
 -- decompile
 /* vlk pseudo-C: sub_fc8 @ 0xfc8 */
-uint32_t sub_fc8(struct S8 *a0, uint32_t a1) {
+uint32_t sub_fc8(struct S_fc8_a0 *a0, uint32_t a1) {
     if (a1 == 0) {
         return 0;
     }
@@ -587,7 +599,7 @@ uint32_t sub_fc8(struct S8 *a0, uint32_t a1) {
 == 0x1010 -
 -- decompile
 /* vlk pseudo-C: sub_1010 @ 0x1010 */
-struct S9 *sub_1010(struct S9 *a0, uint32_t a1, uint32_t a2) {
+struct S_1010_a0 *sub_1010(struct S_1010_a0 *a0, uint32_t a1, uint32_t a2) {
     if (a1 > 254) {
         a0->f_8 = 0;
         a0->f_0 = (uint64_t)a1 - 255;
@@ -694,7 +706,7 @@ int64_t sub_1118(int64_t a0) {
 == 0x111c -
 -- decompile
 /* vlk pseudo-C: sub_111c @ 0x111c */
-struct S6 *sub_111c(struct S6 *a0, int64_t a1, int64_t a2) {
+struct S_f7c_a0 *sub_111c(struct S_f7c_a0 *a0, int64_t a1, int64_t a2) {
     sub_f7c(a0, a1, a2);
     return a0;
 }
@@ -702,7 +714,7 @@ struct S6 *sub_111c(struct S6 *a0, int64_t a1, int64_t a2) {
 == 0x1120 -
 -- decompile
 /* vlk pseudo-C: sub_1120 @ 0x1120 */
-int32_t sub_1120(struct S5 *a0, int64_t a1) {
+int32_t sub_1120(struct S_f5c_a0 *a0, int64_t a1) {
     return sub_f5c(a0, a1);
 }
 

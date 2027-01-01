@@ -6,7 +6,8 @@
 /* vlk prelude */
 #include <stdint.h>
 
-struct S1 { uint32_t f_0; uint32_t f_4; };
+struct S_180001000_a0 { uint32_t f_0; uint32_t f_4; };
+struct S_180001000_a1 { uint32_t f_0; uint32_t f_4; };
 struct vlk_vector { union { uint64_t u64; int64_t s64; uint32_t u32; int32_t s32; uint16_t u16; int16_t s16; uint8_t u8; int8_t s8; float f32; double f64; } low, high; };
 
 extern uint32_t g_180003008; /* address: 0x180003008 */
@@ -31,7 +32,7 @@ static inline uint64_t vlk_add_lanes32(uint64_t a, uint64_t b) {
 == 0x180001000 -
 -- decompile
 /* vlk pseudo-C: sub_180001000 @ 0x180001000 */
-int32_t sub_180001000(struct S1 *a0, struct S1 *a1) {
+int32_t sub_180001000(struct S_180001000_a0 *a0, struct S_180001000_a1 *a1) {
     return a1->f_4 * a0->f_4 + a1->f_0 * a0->f_0;
 }
 

@@ -7,11 +7,15 @@ use vlk_arch::arch::RegisterIndex;
 
 use vlk_ir::ir::cfg::Cfg;
 use vlk_ir::ir::{Call, Expr, FunctionIr, Stmt, StmtKind};
-use vlk_types::types::{CType, CallKind, Structure};
+use vlk_types::types::{
+    CType, CallKind, Origin, Structure, is_recovered_tag, split_element, vacant,
+};
 
 use super::data_accesses::{DataAccesses, Own, accessed};
 use super::refs::Reference;
-use super::structures::{Accesses, Copies, Layout, Settings, Strides, constant_of, element_name};
+use super::structures::{
+    Accesses, Copies, Layout, Settings, Strides, constant_of, element_name, positions,
+};
 use crate::types::declared_pointers::{FrameSlots, holds_pointer};
 use crate::types::variables::{Held, held};
 
@@ -162,12 +166,15 @@ pub struct Summary {
     seeds: Box<[(Node, Seed)]>,
     /// What its nodes show, in their order.
     facts: Box<[(Node, Facts)]>,
-    /// The parameters a call's pointer arguments can reach.
-    pointer_params: BTreeSet<RegisterIndex>,
+    /// The parameters a call's pointer arguments can reach, each with its position.
+    pointer_params: BTreeMap<RegisterIndex, usize>,
     returns_pointer: bool,
-    /// The tags its definitions name and those of the structures it declares.
+    /// The tags its definitions name that a recovered structure may have.
     definitions: Vec<String>,
-    structures: Vec<(String, Option<u64>, Option<Layout>)>,
+    /// Whether the debug information defines types for it.
+    is_declared: bool,
+    /// Those of the structures it recovers, without those of the elements of their arrays.
+    structures: Vec<String>,
     /// What it shows of the fields of its structures that may hold pointers, by the
     /// tags it gave them.
     fields: crate::types::variables::FieldPointers,
@@ -403,15 +410,13 @@ impl Summary {
                 _ => {}
             }
         }
-        let pointer_params: BTreeSet<RegisterIndex> = ir
-            .declaration
-            .params
-            .iter()
-            .filter(|param| stable(param.index) && param.ty.is_pointer())
-            .map(|param| param.index)
+        let params = ir.declaration.params.iter().zip(positions(ir));
+        let pointer_params: BTreeMap<RegisterIndex, usize> = params
+            .filter(|(param, _)| stable(param.index) && param.ty.is_pointer())
+            .map(|(param, position)| (param.index, position))
             .collect();
         let mut asked: BTreeSet<Node> = pointer_params
-            .iter()
+            .keys()
             .map(|register| Node::Register(0, *register))
             .collect();
         for edge in &edges {
@@ -464,20 +469,15 @@ impl Summary {
                 .definitions
                 .iter()
                 .filter_map(|definition| definition.name.split_whitespace().next_back())
+                .filter(|tag| is_recovered_tag(tag))
                 .map(str::to_owned)
                 .collect(),
+            is_declared: !ir.types.definitions.is_empty(),
             fields,
-            structures: ir
-                .types
-                .structures
-                .iter()
-                .map(|known| {
-                    (
-                        known.name.clone(),
-                        known.size,
-                        Layout::of(known, &ir.types.structures),
-                    )
-                })
+            structures: (ir.types.structures.iter())
+                .map(|known| &known.name)
+                .filter(|tag| split_element(tag).1.is_empty())
+                .cloned()
                 .collect(),
         }
     }
@@ -815,7 +815,7 @@ fn flow<'s>(summaries: &[&'s Summary]) -> Flow<'s> {
                 Edge::Flow(a, b) => edges.push((a.of(i), b.of(i))),
                 Edge::Argument(from, target, register) => {
                     if let Some(&callee) = positions.get(target)
-                        && summaries[callee].pointer_params.contains(register)
+                        && summaries[callee].pointer_params.contains_key(register)
                     {
                         calls.push((from.of(i), Node::Register(callee, *register), true));
                     }
@@ -1418,9 +1418,6 @@ fn unify(flow: &Flow<'_>, summaries: &[&Summary]) -> Vec<Class> {
     classes.map(Rc::unwrap_or_clone).collect()
 }
 
-/// The size and layout of a structure a function declares under some tag.
-type Declared<'s> = (Option<u64>, Option<&'s Layout>);
-
 /// A structure shared along the pointer flow, with the nodes that point at it, each
 /// with the tag of the layout its function recovered for it, if any.
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -1496,6 +1493,13 @@ pub struct Sharing {
     /// What the functions name, by address: with how many bytes there and by which of them.
     named: Vec<(u64, u8, u32)>,
     data: Arc<DataAccesses>,
+    /// The tags of those that a function has for itself.
+    unshared: Vec<String>,
+    /// The tags of structures that the debug information declares under such names as the
+    /// recovered ones have.
+    defined: BTreeSet<String>,
+    /// The functions it defines types for, in order.
+    declared: Vec<u64>,
     /// The data that are structures, in order: the address, the type, how many bytes are known
     /// of each and which of the shared ones it is.
     objects: Vec<(u64, CType, u64, usize)>,
@@ -1584,17 +1588,8 @@ impl Sharing {
         let (data, starts) = data::structured(&mut classes, &flow, &summaries, &mut accesses);
         let structured: BTreeSet<usize> = data.iter().map(|datum| datum.class).collect();
         let mut places: FxHashMap<usize, usize> = FxHashMap::default();
-        let mut defined: BTreeSet<&str> = BTreeSet::new();
-        let mut declared: BTreeMap<&str, Vec<Declared<'_>>> = BTreeMap::new();
-        for summary in &summaries {
-            defined.extend(summary.definitions.iter().map(String::as_str));
-            for (name, size, layout) in &summary.structures {
-                declared
-                    .entry(name.as_str())
-                    .or_default()
-                    .push((*size, layout.as_ref()));
-            }
-        }
+        let definitions = summaries.iter().flat_map(|summary| &summary.definitions);
+        let defined: BTreeSet<String> = definitions.cloned().collect();
         let mut layouts: Vec<(Rc<Layout>, Option<u64>)> = Vec::new();
         let mut shared: Vec<Shared> = Vec::new();
         let mut by_function: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
@@ -1634,34 +1629,14 @@ impl Sharing {
             shared.push(Shared::named("", &class.layout, class.size, nodes));
             layouts.push((class.layout, class.size));
         }
-        // Structures have one name only where they are declared alike.
         let pointers = field_pointers_of(&shared, &summaries);
-        let groups = declared_alike(&shared, &pointers);
-        let mut names: Vec<String> = Vec::new();
-        let mut serial = 1;
-        for (group, (layout, size)) in groups.iter().zip(&layouts) {
-            if *group < names.len() {
-                continue;
-            }
-            names.push(loop {
-                let name = format!("S{serial}");
-                serial += 1;
-                let conflicts = defined.contains(name.as_str())
-                    || declared.get(name.as_str()).is_some_and(|known| {
-                        known.iter().any(|(known_size, known)| {
-                            known_size != size
-                                || !known.is_some_and(|known| known.declares_as(layout))
-                        })
-                    })
-                    || layout.arrays.iter().any(|array| {
-                        declared.contains_key(element_name(&name, array.offset).as_str())
-                    });
-                if !conflicts {
-                    break name;
-                }
-            });
+        let mut starting: BTreeMap<usize, u64> = BTreeMap::new();
+        for datum in &data {
+            let start = starting.entry(places[&datum.class]).or_insert(datum.start);
+            *start = datum.start.min(*start);
         }
-        let name = |at: usize| names[groups[at]].as_str();
+        let names = tags(&shared, &summaries, &starting, &defined);
+        let name = |at: usize| names[at].as_str();
         for (at, (one, (layout, size))) in shared.iter_mut().zip(&layouts).enumerate() {
             *one = Shared::named(name(at), layout, *size, std::mem::take(&mut one.nodes));
             for field in &pointers[at] {
@@ -1683,6 +1658,15 @@ impl Sharing {
                 structure.fields[field.at].1 = ty;
             }
         }
+        let replaced: FxHashSet<&str> = (shared.iter())
+            .flat_map(|one| one.nodes.iter().filter_map(|(_, own)| own.as_deref()))
+            .collect();
+        let own = summaries.iter().flat_map(|summary| &summary.structures);
+        let unshared = own.filter(|own| !replaced.contains(own.as_str()));
+        let unshared = unshared.cloned().collect();
+        let declared = summaries.iter().filter(|summary| summary.is_declared);
+        let mut declared: Vec<u64> = declared.map(|summary| summary.addr).collect();
+        declared.sort_unstable();
         let mut named: Vec<(u64, u8, u32)> = (summaries.iter().zip(0..))
             .flat_map(|(summary, function)| {
                 let own = summary.named.iter();
@@ -1726,6 +1710,9 @@ impl Sharing {
         }
         Sharing {
             data: accesses.into(),
+            unshared,
+            defined,
+            declared,
             objects,
             named_objects,
             named_extents,
@@ -1740,6 +1727,58 @@ impl Sharing {
     /// What the functions do with data at known addresses.
     pub fn data(&self) -> &Arc<DataAccesses> {
         &self.data
+    }
+
+    /// The structure that is at `address`, or that the data there or the address itself
+    /// point to, and those of the elements of its arrays.
+    pub fn at(&self, address: u64) -> Option<impl Iterator<Item = &Structure>> {
+        let first = (self.objects).partition_point(|(start, _, size, _)| start + size <= address);
+        let object = self.objects.get(first);
+        let object = object.filter(|(start, ..)| *start <= address);
+        let shown = |one: &&Shared| {
+            let mut nodes = one.nodes.iter();
+            nodes.any(|(node, _)| [Node::Global(address), Node::Address(address)].contains(node))
+        };
+        let named = Origin::Data(address).tag();
+        let named = self.shared.iter().find(|one| one.name == named);
+        let one = named
+            .or_else(|| object.map(|(.., at)| &self.shared[*at]))
+            .or_else(|| self.shared.iter().find(shown))?;
+        Some(one.structures())
+    }
+
+    /// The tag of each recovered structure, with the functions that have a pointer to it or
+    /// name it.
+    pub fn users(&self) -> impl Iterator<Item = (&str, Vec<u64>)> {
+        let mut named = vec![BTreeSet::new(); self.shared.len()];
+        for (function, objects) in &self.named_objects {
+            for object in objects {
+                named[self.objects[*object].3].insert(*function);
+            }
+        }
+        let shared = self.shared.iter().zip(named).map(|(one, mut users)| {
+            users.extend(one.nodes.iter().filter_map(|(node, _)| match node {
+                Node::Register(i, _) | Node::Return(i) | Node::Slot(i, _) => Some(*i),
+                _ => None,
+            }));
+            let users = users.into_iter().map(|i| self.addresses[i]);
+            (one.name.as_str(), users.collect())
+        });
+        shared.chain(self.unshared.iter().map(|tag| {
+            let function = Origin::read(tag).map(|(origin, _)| origin.address());
+            (tag.as_str(), Vec::from_iter(function))
+        }))
+    }
+
+    /// Whether the debug information defines types for the function at `address`.
+    pub fn is_declared(&self, address: u64) -> bool {
+        self.declared.binary_search(&address).is_ok()
+    }
+
+    /// Whether the debug information declares a structure as `tag`, which has the form of
+    /// those of recovered ones.
+    pub fn is_defined(&self, tag: &str) -> bool {
+        self.defined.contains(tag)
     }
 
     /// The functions that call what is in `range`, or name data there.
@@ -1822,18 +1861,12 @@ fn tag(name: &str, part: Part) -> String {
 }
 
 /// The type of a field.
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy)]
 enum FieldType<'s> {
     /// One that a function shows.
     Own(&'s CType),
     /// A pointer to a structure that functions share.
     Shared(usize, Part),
-}
-
-impl FieldType<'_> {
-    fn is_any(&self) -> bool {
-        matches!(self, FieldType::Own(ty) if vlk_prototypes::prototypes::void_pointer(ty))
-    }
 }
 
 /// What all the functions that share a structure show together of a field that may hold
@@ -1894,55 +1927,58 @@ fn field_pointers_of<'s>(shared: &[Shared], summaries: &[&'s Summary]) -> Vec<Ve
     shared.iter().map(of_one).collect()
 }
 
-type Fields<'s> = Vec<(u64, FieldType<'s>)>;
-
-fn field_types(structure: &Structure) -> Fields<'_> {
-    let fields = structure.fields.iter();
-    fields
-        .map(|(offset, ty)| (*offset, FieldType::Own(ty)))
-        .collect()
-}
-
-/// A number for each of `shared`, the same for those that are declared alike down to what
-/// their fields point to. Each round takes those apart that the numbers of the round before
-/// still tell from one another.
-fn declared_alike(shared: &[Shared], pointers: &[Vec<SeenField<'_>>]) -> Vec<usize> {
-    let any = CType::pointer_to(CType::Void);
-    // Every field of each, and the bytes of the structures they are in.
-    let declared: Vec<(Vec<Option<u64>>, Vec<Fields<'_>>)> = (shared.iter())
-        .map(|one| {
-            let sizes = one.structures().map(|structure| structure.size);
-            (sizes.collect(), one.structures().map(field_types).collect())
-        })
-        .collect();
-    let mut groups = vec![0; shared.len()];
-    let mut count = 0;
-    loop {
-        let mut known = FxHashMap::default();
-        let next = (declared.iter().zip(pointers).zip(&groups))
-            .map(|(((sizes, fields), pointers), group)| {
-                let mut fields = fields.clone();
-                for field in pointers {
-                    let seen = field.seen.iter().map(|seen| match *seen {
-                        FieldType::Shared(at, part) => FieldType::Shared(groups[at], part),
-                        own @ FieldType::Own(_) => own,
-                    });
-                    fields[field.of][field.at].1 = match held(seen, FieldType::is_any) {
-                        Held::Nothing => continue,
-                        Held::Any => FieldType::Own(&any),
-                        Held::To(one) => one,
-                    };
-                }
-                let next = known.len();
-                *known.entry((*group, sizes, fields)).or_insert(next)
-            })
-            .collect();
-        groups = next;
-        if known.len() == count {
-            return groups;
-        }
-        count = known.len();
+/// The tags of `shared`: each that of the first place where its functions show it, else of
+/// what data show it, among which `starts` has where some of them start. One that neither
+/// gives a place is a further variable of the first function with one for it.
+fn tags(
+    shared: &[Shared],
+    summaries: &[&Summary],
+    starts: &BTreeMap<usize, u64>,
+    defined: &BTreeSet<String>,
+) -> Vec<String> {
+    let mut variables: BTreeMap<usize, usize> = BTreeMap::new();
+    let mut taken: BTreeSet<String> = BTreeSet::new();
+    let mut tags = Vec::new();
+    for (at, one) in shared.iter().enumerate() {
+        let shown = |(node, own): &(Node, Option<String>)| {
+            let summary = node.function().map(|i| summaries[i]);
+            let shown = match (*node, summary) {
+                (Node::Register(_, register), Some(summary)) => (summary.pointer_params)
+                    .get(&register)
+                    .map(|position| Origin::Parameter(summary.addr, *position)),
+                (Node::Return(_), Some(summary)) => Some(Origin::Result(summary.addr)),
+                (Node::Global(address) | Node::Address(address), _) => Some(Origin::Data(address)),
+                _ => None,
+            };
+            let own = own.as_deref().and_then(Origin::read);
+            own.map(|(origin, _)| origin).into_iter().chain(shown).min()
+        };
+        let start = starts.get(&at).map(|start| Origin::Data(*start));
+        let first = one.nodes.iter().filter_map(shown).chain(start).min();
+        let origin = first.unwrap_or_else(|| {
+            let functions = one.nodes.iter().filter_map(|(node, _)| node.function());
+            let i = functions.min().expect("a function points to it");
+            let number = variables.entry(i).or_insert_with(|| {
+                let own = summaries[i].structures.iter();
+                let numbers = own.filter_map(|own| match Origin::read(own)?.0 {
+                    Origin::Variable(_, number) => Some(number),
+                    _ => None,
+                });
+                numbers.max().unwrap_or_default()
+            });
+            *number += 1;
+            Origin::Variable(summaries[i].addr, *number)
+        });
+        let tag = vacant(&origin.tag(), |tag| {
+            taken.contains(tag)
+                || one
+                    .parts()
+                    .any(|part| defined.contains(&self::tag(tag, part)))
+        });
+        taken.insert(tag.clone());
+        tags.push(tag);
     }
+    tags
 }
 
 /// Gives everything in `ir` typed as a pointer to a structure `of` accepts the type `ty`.

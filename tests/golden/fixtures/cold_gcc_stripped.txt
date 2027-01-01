@@ -20,7 +20,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 
-struct S1 { uint32_t f_0; uint32_t f_4; uint8_t gap_0x8[0x10]; };
+struct S_1290_a0 { uint32_t f_0; uint32_t f_4; uint8_t gap_0x8[0x10]; };
 
 extern uint64_t __cxa_finalize_3ff8; /* address: 0x3ff8 */
 extern uint64_t __gmon_start___3fe8; /* address: 0x3fe8 */
@@ -31,7 +31,7 @@ int (__fprintf_chk)(FILE *, int, const char *, ...);
 int (__libc_start_main)(int (*)(int, char **, char **), int, char **, void (*)(void), void (*)(void), void (*)(void), void *);
 int (__snprintf_chk)(char *, size_t, int, size_t, const char *, ...);
 int main(int argc, char **argv);
-int32_t sub_1290(struct S1 *a0, int a1, int a2);
+int32_t sub_1290(struct S_1290_a0 *a0, int a1, int a2);
 int64_t sub_11d0(void);
 int64_t sub_1200(void);
 uint64_t __gmon_start__();
@@ -96,7 +96,7 @@ int main(int argc, char **argv) {
     local_0.f_20 = 0x6f7774;
     local_0.f_18 = 0x1400000002;
     local_0.f_28 = 0;
-    return sub_1290((struct S1 *)(&local_0.f_0), 2, argc);
+    return sub_1290((struct S_1290_a0 *)(&local_0.f_0), 2, argc);
 }
 
 == 0x11a0 -
@@ -163,20 +163,20 @@ int64_t sub_1280(void) {
 /* ref: 0x2004 "missing key %d among %d" */
 /* ref: 0x201c "  %s=%d\n" */
 /* ref: 0x4020 .bss */
-int32_t sub_1290(struct S1 *a0, int a1, int a2) {
+int32_t sub_1290(struct S_1290_a0 *a0, int a1, int a2) {
     int64_t local_0; /* [sp-78] */
     _Alignas(16) uint8_t local_1[0x50]; /* [sp-68] */
 
-    struct S1 *v2 = a0;
+    struct S_1290_a0 *v2 = a0;
     if (a1 <= 0) {
         local_0 = a1;
         __snprintf_chk((char *)(local_1), 64, 2, 64, "missing key %d among %d", a2, a1);
         fputs((const char *)(local_1), stderr);
         abort();
     }
-    struct S1 *v1 = v2;
+    struct S_1290_a0 *v1 = v2;
     uint64_t v3 = (int64_t)a1 * 24;
-    struct S1 *v4 = v2 + (int64_t)v3 / 24;
+    struct S_1290_a0 *v4 = v2 + (int64_t)v3 / 24;
     do {
         if (v2->f_0 == a2) {
             return v2->f_4;

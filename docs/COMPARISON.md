@@ -38,7 +38,8 @@ Ambiguous functions remain unmatched. Only `name` matches across architectures.
 function names and function-entry comments to matching functions. Signatures and variable
 annotations require the same architecture and equal inferred calling conventions, parameter
 storage and types, where recovered structures are equal if their own members are, whatever
-their tags; local annotations also require identical function bytes. Instruction
+their tags; local annotations also require identical function bytes. The names of structures
+and members are copied where the place that they are known by is. Instruction
 comments are copied by byte offset only for identical function bytes on the same architecture.
 Code and data classifications are skipped. Declarations are copied by name, and conflicting
 destination declarations block types that would change meaning.

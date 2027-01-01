@@ -14,24 +14,26 @@ fn decompiled(fixture: &str, address: u64) -> String {
         .expect("the function's code")
 }
 
-/// Whether `code` has `prototype`, where `struct S_` stands for the tag the
-/// structures of the whole binary number, and declares that structure as the frame
+/// Whether `code` has `prototype`, where `struct S_` stands for the tag of a structure of
+/// the whole binary, and declares that structure as the frame
 /// Go hands a trampoline: the count, the base and the factor.
 fn has_frame_prototype(code: &str, prototype: &str) -> bool {
     let (before, after) = prototype
         .split_once("struct S_")
         .expect("a frame parameter");
+    let words: Vec<&str> = code.split_whitespace().collect();
+    let words = words.join(" ");
     code.lines().any(|line| {
         let Some(tag) = line
             .strip_prefix(before)
             .and_then(|rest| rest.strip_suffix(after))
-            .and_then(|rest| rest.strip_prefix("struct S"))
-            .filter(|tag| !tag.is_empty() && tag.chars().all(|c| c.is_ascii_digit()))
+            .and_then(|rest| rest.strip_prefix("struct S_"))
+            .filter(|tag| tag.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'))
         else {
             return false;
         };
-        code.contains(&format!(
-            "struct S{tag} {{ uint32_t f_0; uint8_t gap_0x4[0x4]; uint64_t f_8; uint64_t f_10; }};"
+        words.contains(&format!(
+            "struct S_{tag} {{ uint32_t f_0; uint8_t gap_0x4[0x4]; uint64_t f_8; uint64_t f_10; }};"
         ))
     })
 }

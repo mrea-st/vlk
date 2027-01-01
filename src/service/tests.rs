@@ -425,6 +425,7 @@ fn what_is_around_a_function_changes_its_parameters_only_where_it_may() {
     ] {
         let mut binary = fixture(name);
         let sharing = binary.sharing(None).unwrap();
+        let given = binary.given(None).unwrap();
         for addr in binary.code_functions() {
             let Ok(shared) = binary.analysis(addr, None) else {
                 continue;
@@ -433,7 +434,7 @@ fn what_is_around_a_function_changes_its_parameters_only_where_it_may() {
             let mut made = binary.derived.analyses[&addr].as_ref().unwrap().ir.clone();
             if declared_alone(&made) {
                 alone += 1;
-                sharing.apply(&mut made);
+                binary.printed_structures(&sharing, &given).apply(&mut made);
                 let [made, shared] = [&made, &shared].map(|ir| definition(&binary.program, ir));
                 assert_eq!(made, shared, "{name} {addr:x}");
             }
@@ -1200,4 +1201,142 @@ fn a_request_for_several_functions_takes_the_saved_analyses() {
     assert!(addresses.iter().all(|addr| spill.load(*addr).is_some()));
     drop(binary);
     std::fs::remove_dir_all(&directory).unwrap();
+}
+
+fn in_memory(name: &str) -> Binary {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures")
+        .join(name);
+    let bytes = std::fs::read(path).unwrap();
+    Binary::from_bytes(name, bytes, &OpenOptions::default()).unwrap()
+}
+
+fn annotation(target: serde_json::Value, name: &str) -> crate::project::Annotation {
+    serde_json::from_value(serde_json::json!({ "target": target, "name": name })).unwrap()
+}
+
+/// All functions, each printed alone and with the others.
+fn printed(binary: &mut Binary) -> String {
+    let functions = binary.code_functions();
+    let whole = binary.decompile_many(&functions, None).unwrap();
+    let whole = whole.into_iter().map(|unit| unit.unwrap().code());
+    let whole: Vec<String> = whole.collect();
+    let alone = functions.iter();
+    let alone = alone.map(|addr| binary.decompile(*addr, None).unwrap());
+    assert_eq!(alone.collect::<Vec<_>>(), whole);
+    whole.concat()
+}
+
+#[test]
+fn a_structure_and_its_members_are_called_what_the_project_says() {
+    let mut binary = in_memory("metrics/structs.x86_64.O0.stripped.elf");
+    let parameter = |function: &str| {
+        serde_json::json!({
+            "kind": "parameter", "function": function,
+            "storage": {"kind": "register", "register": 7}
+        })
+    };
+    let structure = |place| serde_json::json!({ "kind": "structure", "place": place });
+    let member =
+        |place, offset| serde_json::json!({ "kind": "member", "place": place, "offset": offset });
+    let returned = serde_json::json!({ "kind": "result", "function": "0x201310" });
+    for annotation in [
+        annotation(structure(parameter("0x201240")), "rectangle"),
+        annotation(member(parameter("0x201240"), "0x0"), "left"),
+        annotation(member(parameter("0x201240"), "0x8"), "right"),
+        annotation(member(parameter("0x201240"), "0xc"), "right"),
+        annotation(member(parameter("0x201240"), "0x10"), "beyond"),
+        annotation(structure(returned.clone()), "rectangle"),
+        annotation(structure(parameter("0x201310")), "other"),
+        annotation(structure(parameter("0x201370")), "nothing"),
+    ] {
+        binary.annotate(annotation).unwrap();
+    }
+    let code = printed(&mut binary);
+    for expected in [
+        "struct rectangle { uint32_t left; uint32_t f_4; uint32_t right; uint32_t f_c; };",
+        "int32_t sub_201240(struct rectangle *a0) {",
+        "return (a0->right - a0->left) * (a0->f_c - a0->f_4);",
+        "`right` is not applied: another member is called `right`",
+        "`beyond` is not applied: no member is at 0x10 in it",
+        "struct rectangle_2 *sub_201310(struct rectangle_2 *result, uint64_t a1) {",
+        "`other` is not applied: the structure is called `rectangle_2`",
+        "`nothing` is not applied: no recovered structure is there",
+    ] {
+        assert!(code.contains(expected), "{expected}\n{code}");
+    }
+    let structures = binary.structures(None).unwrap();
+    let named = structures.iter().find(|one| one.name == "rectangle");
+    assert_eq!(named.unwrap().functions, [0x201240]);
+    assert!(
+        binary
+            .unannotate(&serde_json::from_value(structure(returned)).unwrap())
+            .unwrap()
+    );
+    let code = printed(&mut binary);
+    assert!(
+        code.contains("struct other *sub_201310(struct other *result"),
+        "{code}"
+    );
+
+    for (target, name) in [
+        (structure(parameter("0x201240")), "S_201240_a0"),
+        (structure(parameter("0x201240")), "S_job_run_s1_e8"),
+        (structure(parameter("0x201240")), "S_18340"),
+        (member(parameter("0x201240"), "0x4"), "f_8"),
+        (member(parameter("0x201240"), "0x4"), "gap_0x8"),
+    ] {
+        let error = binary.annotate(annotation(target, name)).unwrap_err();
+        assert!(error.to_string().contains("reserved_name"), "{error}");
+    }
+    let declared = serde_json::json!({
+        "target": {"kind": "declaration", "name": "struct S_18340"},
+        "text": "struct S_18340 { int32_t value; };"
+    });
+    let error = binary.annotate(serde_json::from_value(declared).unwrap());
+    assert!(error.unwrap_err().to_string().contains("reserved_name"));
+}
+
+#[test]
+fn every_place_that_is_listed_names_its_structure() {
+    for name in [
+        "metrics/struct_arrays.x86_64.O2.stripped.elf",
+        "metrics/struct_arrays.aarch64.O0.stripped.elf",
+        "metrics/aggregate_abi.x86_64.O2.stripped.elf",
+        "metrics/struct_calls.win64.O2.stripped.dll",
+        "arm32/struct_arrays.thumb.O2.elf",
+        "i386/struct_arrays.O2.nodebug.elf",
+    ] {
+        let mut binary = in_memory(name);
+        let mut expected = printed(&mut binary);
+        let listed = binary.structures(None).unwrap();
+        assert!(!listed.is_empty(), "{name}");
+        for (number, structure) in listed.iter().enumerate() {
+            let place = structure.place.as_ref();
+            let place = place.unwrap_or_else(|| panic!("{name}: {structure:?}"));
+            let target = serde_json::json!({ "kind": "structure", "place": place });
+            let given = format!("given_{number}_");
+            binary.annotate(annotation(target, &given)).unwrap();
+            for tail in [" ", "_e", "*"] {
+                let tag = format!("struct {}{tail}", structure.name);
+                expected = expected.replace(&tag, &format!("struct {given}{tail}"));
+            }
+        }
+        assert_eq!(printed(&mut binary), expected, "{name}");
+    }
+}
+
+#[test]
+fn a_tag_follows_the_name_of_its_function() {
+    let mut binary = in_memory("metrics/structs.x86_64.O0.stripped.elf");
+    let before = printed(&mut binary);
+    let head = "int32_t sub_201240(struct S_201240_a0 *a0)";
+    assert!(before.contains(head), "{before}");
+    let function = serde_json::json!({ "kind": "function", "address": "0x201240" });
+    binary.annotate(annotation(function, "job_run")).unwrap();
+    let after = printed(&mut binary);
+    let head = "int32_t job_run(struct S_job_run_a0 *a0)";
+    assert!(after.contains(head), "{after}");
+    let renamed = before.replace("S_201240_a0", "S_job_run_a0");
+    assert_eq!(after, renamed.replace("sub_201240", "job_run"));
 }

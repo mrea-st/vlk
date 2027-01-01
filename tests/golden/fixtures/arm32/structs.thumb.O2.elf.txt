@@ -10,7 +10,7 @@
 /* vlk prelude */
 #include <stdint.h>
 
-struct S1 {
+struct S_record_total_s1 {
     uint8_t gap_0x0[0x4];
     uint32_t f_4;
     int16_t f_8;
@@ -67,7 +67,7 @@ int32_t record_total(struct record *items, int n) {
         }
         v5 = -v5;
     }
-    struct S1 *v12 = (struct S1 *)(v1 + ((uint64_t)(int32_t)(v5 * 3) << 2));
+    struct S_record_total_s1 *v12 = (struct S_record_total_s1 *)(v1 + ((uint64_t)(int32_t)(v5 * 3) << 2));
     int32_t v14 = v3 + v12->f_4 * v12->f_8;
     if (v2 == 1) {
         return v14;

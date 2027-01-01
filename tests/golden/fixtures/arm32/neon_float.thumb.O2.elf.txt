@@ -13,7 +13,7 @@
 #include <math.h>
 #include <stdint.h>
 
-struct S1 { uint64_t f_0; uint64_t f_8; };
+struct S_saturated_sum_s1 { uint64_t f_0; uint64_t f_8; };
 struct vlk_vector { union { uint64_t u64; int64_t s64; uint32_t u32; int32_t s32; uint16_t u16; int16_t s16; uint8_t u8; int8_t s8; float f32; double f64; } low, high; };
 
 #ifndef VLK_ADD_LANES8
@@ -602,13 +602,13 @@ int saturated_sum(signed char *out, const signed char *a, const signed char *b, 
         return 0;
     }
     do {
-        struct S1 *v3 = (struct S1 *)(b + v1);
+        struct S_saturated_sum_s1 *v3 = (struct S_saturated_sum_s1 *)(b + v1);
         uint64_t v4 = v3->f_0;
         uint64_t v5 = v3->f_8;
-        struct S1 *v6 = (struct S1 *)(a + v1);
+        struct S_saturated_sum_s1 *v6 = (struct S_saturated_sum_s1 *)(a + v1);
         uint64_t v7 = v6->f_0;
         uint64_t v8 = v6->f_8;
-        struct S1 *v9 = (struct S1 *)(out + v1);
+        struct S_saturated_sum_s1 *v9 = (struct S_saturated_sum_s1 *)(out + v1);
         v2 |= (vlk_add_saturating_lanes8(v7, v4) ^ vlk_add_lanes8(v7, v4) | vlk_add_saturating_lanes8(v8, v5) ^ vlk_add_lanes8(v8, v5)) != 0;
         v9->f_0 = vlk_add_saturating_lanes8(v7, v4);
         v9->f_8 = vlk_add_saturating_lanes8(v8, v5);

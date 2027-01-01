@@ -39,6 +39,7 @@ fn printed_partial_record_transfers_keep_members_without_extra_casts() {
         fields: (0..4).map(|part| (part * 8, CType::U64)).collect(),
         size: Some(32),
         elements: arguments[..2].to_vec(),
+        names: Default::default(),
     });
     let candidate = printed_candidate(
         ir,
@@ -277,6 +278,7 @@ fn printed_record_transfers_snapshot_overlapping_ranges() {
                     fields: (0..size / 8).map(|part| (part * 8, CType::I64)).collect(),
                     size: Some(size),
                     elements: arguments[..2].to_vec(),
+                    names: Default::default(),
                 });
             }
             let inputs = [(0, 64), (64, 0), (0, 0), (1, 0), (0, 1), (8, 0), (0, 8)]
@@ -392,6 +394,7 @@ fn printed_indexed_and_vector_record_moves_preserve_bytes() {
                     ],
                     size: Some(16),
                     elements: vec![arguments[0]],
+                    names: Default::default(),
                 });
                 let mut body = std::mem::take(&mut ir.code.blocks[0].stmts);
                 let exit = body.pop().expect("return statement");
