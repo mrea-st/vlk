@@ -514,13 +514,12 @@ def declaring_headers(primary, portable):
 
 
 def listed_declarations(path):
-    """The names each header declares, as the headers table of the data file
-    at `path` lists them, in the form `header_declarations` returns."""
+    """The names each header declares, as the table of declaring headers at `path` lists them,
+    in the form `header_declarations` returns."""
     found = {}
-    for names in json.loads(path.read_text())["headers"].values():
-        for name, (shared, other) in names.items():
-            for header in shared + other:
-                found.setdefault(header, {"names": {}})["names"][name] = None
+    for entry, (shared, other) in json.loads(path.read_text()).items():
+        for header in shared + other:
+            found.setdefault(header, {"names": {}})["names"][entry.split(" ", 1)[1]] = None
     return found
 
 
@@ -573,8 +572,7 @@ def header_guids(clang, target, headers):
         return guid_constants(nodes), dependencies
 
 
-def default_output(platform):
-    return Path(__file__).resolve().parents[1] / "crates/prototypes/src/prototypes" / f"{platform}.json"
+PROTOTYPES = Path(__file__).resolve().parents[1] / "crates/prototypes/src/prototypes"
 
 
 def main():
@@ -582,9 +580,8 @@ def main():
     parser.add_argument("--platform", choices=["macos", "windows", "linux"], default="macos")
     parser.add_argument("--sdk", type=Path)
     parser.add_argument("--clang", default="clang")
-    parser.add_argument("--output", type=Path, help="default: the platform's data file of the prototypes crate")
+    parser.add_argument("--output", type=Path, default=PROTOTYPES, help="the directory of the tables")
     args = parser.parse_args()
-    args.output = args.output or default_output(args.platform)
     if args.platform != "macos":
         generate_platform(args)
         return
@@ -621,8 +618,8 @@ def main():
     # declare a name on Linux too, as its dataset lists them, first.
     common = STANDARD_HEADERS + ["stdarg.h", "sys/types.h"]
     macos = header_declarations(args.clang, sdk, "arm64-apple-macos", sorted(set(HEADERS + common)))
-    headers = declaring_headers(macos, listed_declarations(default_output("linux")))
-    write_targets(args.output, {"source": source, "targets": {"macos": data}, "headers": headers})
+    headers = declaring_headers(macos, listed_declarations(PROTOTYPES / "linux-headers.json"))
+    write_tables(args.output, "macos", {"source": source, "targets": {"macos": data}, "headers": headers})
     print({kind: len(data[kind]) for kind in arm})
 
 
@@ -708,12 +705,57 @@ def verify_target(clang, target, headers, data, sdk=None):
         run(compiler_args(clang, sdk, target) + ["-std=gnu11", "-fsyntax-only", str(check)])
 
 
-def write_targets(output, result):
+# The kinds of entries vlk reads, and how it asks for them. Of the typedefs it asks for one.
+READ = {"records": "record", "variables": "variable", "imports": "import"}
+READ_TYPEDEFS = {"time_t"}
+
+
+def write_tables(directory, platform, result):
+    """Writes a table of what vlk reads for each target and of the declaring headers to
+    `directory`, and the rest, which tells what they were made from, beside them."""
+    rest = {}
+    for target, data in result["targets"].items():
+        names = data["parameter_names"]
+        entries = {
+            "function " + name: [text, *names.get(name, [])] for name, text in data["functions"].items()
+        }
+        for kind, key in READ.items():
+            entries.update({f"{key} {name}": value for name, value in data.get(kind, {}).items()})
+        entries.update({f"typedef {name}": data["typedefs"][name] for name in READ_TYPEDEFS & data["typedefs"].keys()})
+        for name, value in sorted(data["guids"].items()):
+            entries.setdefault("guid " + bytes(value).hex(), []).append(name)
+        if target.startswith("i686"):
+            entries.update({"convention " + name: value for name, value in data["conventions"].items()})
+        write_table(directory / f"{table_name(platform, target)}.json", entries)
+        read = {"functions", "parameter_names", "guids", *READ}
+        rest[target] = {kind: value for kind, value in data.items() if kind not in read}
+    if "headers" in result:
+        write_table(directory / f"{platform}-headers.json", {
+            f"{kind.removesuffix('s')} {name}": found
+            for kind, names in result["headers"].items() for name, found in names.items()
+        })
+    source = '{\n"source":' + encode(result["source"]) + ',\n"targets":' + targets_text(rest)
+    (directory / f"{platform}.source.json").write_text(source + "\n}\n")
+
+
+def table_name(platform, target):
+    return platform if platform == target else f"{platform}-{target.split('-')[0]}"
+
+
+def write_table(path, entries):
+    # One entry on each line in the order of the names, which vlk searches without reading the rest.
+    lines = [encode(name) + ":" + encode(value) for name, value in sorted(entries.items())]
+    path.write_text("{\n" + ",\n".join(lines) + "\n}\n")
+
+
+def encode(value):
+    return json.dumps(value, separators=(",", ":"), sort_keys=True)
+
+
+def targets_text(targets):
     # One entry per line keeps generated diffs reviewable.
-    encode = lambda value: json.dumps(value, separators=(",", ":"), sort_keys=True)
-    text = '{\n"version":2,\n"source":' + encode(result["source"]) + ',\n"targets":{\n'
-    targets = []
-    for target, data in sorted(result["targets"].items()):
+    texts = []
+    for target, data in sorted(targets.items()):
         sections = []
         for kind, value in sorted(data.items()):
             if isinstance(value, dict):
@@ -722,20 +764,8 @@ def write_targets(output, result):
             else:
                 value_text = encode(value)
             sections.append(encode(kind) + ":" + value_text)
-        targets.append(encode(target) + ":{\n" + ",\n".join(sections) + "\n}")
-    text += ",\n".join(targets) + "\n}"
-    if "headers" in result:
-        text += headers_text(result["headers"])
-    output.write_text(text + "\n}\n")
-
-
-def headers_text(headers):
-    encode = lambda value: json.dumps(value, separators=(",", ":"), sort_keys=True)
-    sections = [
-        encode(kind) + ":{\n" + ",\n".join(encode(name) + ":" + encode(found) for name, found in sorted(names.items())) + "\n}"
-        for kind, names in sorted(headers.items())
-    ]
-    return ',\n"headers":{\n' + ",\n".join(sections) + "\n}"
+        texts.append(encode(target) + ":{\n" + ",\n".join(sections) + "\n}")
+    return "{\n" + ",\n".join(texts) + "\n}"
 
 
 def generate_platform(args):
@@ -822,7 +852,7 @@ def generate_platform(args):
         data["variables"] = header_variables(args.clang, None, target, headers)
         datasets[target] = data
         print(target, {kind: len(data[kind]) for kind in ["functions", "records", "typedefs"]})
-    result = {"version": 2, "source": {"compiler": run([args.clang, "--version"]).splitlines()[0],
+    result = {"source": {"compiler": run([args.clang, "--version"]).splitlines()[0],
               "headers": headers, "guid_header": "initguid.h" if windows else None, "header_sha256": header_hashes}, "targets": datasets}
     if not windows:
         # The headers printed code includes, compiled with the default feature
@@ -846,7 +876,7 @@ def generate_platform(args):
             left = default_declarations(args.clang, target, headers, data["functions"])
             print(target, "declared as with the default feature macros:", sorted(functions),
                   "otherwise:", sorted(left))
-    write_targets(args.output, result)
+    write_tables(args.output, args.platform, result)
 
 
 if __name__ == "__main__":

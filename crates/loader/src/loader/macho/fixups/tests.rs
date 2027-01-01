@@ -68,10 +68,11 @@ fn decode(bytes: &[u8]) -> Result<(Vec<u8>, Bindings), String> {
 
 fn decode_partly(bytes: &[u8]) -> (Vec<u8>, Bindings, Unread) {
     let file = object::File::parse(bytes).unwrap();
-    let mut patched = std::borrow::Cow::Borrowed(bytes);
+    let mut patched = bytes.to_vec();
     let mut unread = Unread::default();
-    let (bindings, _) = apply(&file, &mut patched, &mut unread);
-    (patched.into_owned(), bindings, unread)
+    let resolved = resolve(&file, &mut unread);
+    resolved.write(&mut patched);
+    (patched, resolved.bindings, unread)
 }
 
 fn pointer(bytes: &[u8], offset: usize) -> u64 {

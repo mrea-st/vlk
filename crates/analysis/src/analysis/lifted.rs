@@ -55,7 +55,7 @@ pub fn absorb_jump_table_cases(
             // Function extents are still settling, so no callee is summarized yet.
             let summaries = &|_| Summary::default();
             let starts = FxHashSet::default();
-            let lifted = lift::lift_unpaired(program, addr, size, &starts, summaries);
+            let lifted = super::lifts::lift_unpaired(program, addr, size, &starts, summaries);
             let Some(mut blocks) = lifted
                 .ok()
                 .filter(|blocks| blocks.iter().any(jump_table::ends_in_jump))
@@ -259,7 +259,7 @@ pub(crate) fn lift_unpaired(
         unpaired: true,
     };
     let lift = |starts: &_, summaries: lift::Summaries<'_>| {
-        lift::lift_unpaired(program, addr, size, starts, summaries)
+        super::lifts::lift_unpaired(program, addr, size, starts, summaries)
     };
     let (mut blocks, tables) = lift_with_tables(program, searched, summaries, &lift)?;
     jump_table::drop_data(&mut blocks, &tables.found, &[]);
@@ -974,6 +974,9 @@ pub(super) fn lift_function(program: &Program, function: &Function) -> Result<Li
             crate::analysis::lifts::lift_knowing(program, function.addr, size, starts, summaries)
         },
     )?;
+    if function.size.is_some() && searched.starts.is_empty() && tables.starts.is_empty() {
+        crate::analysis::lifts::note_repeats(program, function.addr, &blocks);
+    }
     let go = image.go_code(function.addr);
     if go {
         drop_stack_growth_check(&mut blocks, image);

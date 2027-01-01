@@ -643,27 +643,34 @@ fn unfitted(value: &Expr, ctx: &Ctx<'_>, bits: u32, usage: ConstantUse) -> Print
             // for the quotient of the least value by -1.
             let narrower = matches!(rhs.as_ref(), Expr::Const(divisor, _)
                 if vlk_ir::ir::semantics::sign_extend(*divisor, width) != -1);
-            let side = |side: &Expr| match side {
-                Expr::Const(value, _) => signed_constant(*value, width),
+            let side = |side: &Expr, narrower: bool| match side {
+                Expr::Const(value, _) => {
+                    let printed = signed_constant(*value, width);
+                    let bits = printed.signed_bits();
+                    (printed, bits)
+                }
                 _ => {
                     let printed = integral(side, ctx, width);
-                    if printed.ty.signed
-                        && (printed.ty.bits == width || (narrower && printed.ty.bits < width))
-                        && printed.exact >= width
-                    {
-                        printed
+                    let exact = printed.exact >= width;
+                    let bits = if exact { printed.signed_bits() } else { width };
+                    let fits = printed.ty.bits == width || narrower && printed.ty.bits < width;
+                    if printed.ty.signed && fits && exact {
+                        (printed, bits)
                     } else {
-                        printed.cast(width, true, width)
+                        (printed.cast(width, true, width), bits)
                     }
                 }
             };
-            let (dividend, divisor) = (side(lhs), side(rhs));
+            let (dividend, dividend_bits) = side(lhs, narrower);
+            // The least value of a narrower type does not overflow in a wider division.
+            let widened = dividend_bits < width && dividend.ty.bits == width;
+            let (divisor, _) = side(rhs, narrower || widened);
             if !narrower && width < 32 && *op == BinOp::DivS {
                 let ty = dividend.ty.common(divisor.ty);
                 return Printed::binary("/", (dividend, divisor), ty, width, 11)
                     .cast(width, true, width);
             }
-            if !narrower && width >= 32 && dividend.signed_bits() >= width {
+            if !narrower && width >= 32 && dividend_bits >= width {
                 // The IR wraps MIN / -1; C needs a wider operation even
                 // for remainder, whose mathematical result is zero.
                 let wide = if width == 64 { "__int128" } else { "int64_t" };

@@ -3,8 +3,8 @@
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Instant;
 use vlk_arch::arch::RegisterIndex;
 
@@ -87,27 +87,9 @@ pub fn parameter_kinds(program: &Program, addr: u64) -> ParameterKinds {
 /// Settles the summaries of `roots` and of all they call. Those settled when the
 /// deadline passes are kept: each part depends only on parts settled before it.
 fn summarize(program: &Program, roots: &[u64], deadline: Option<Instant>) -> Result<()> {
-    let mut runtime = FxHashMap::default();
-    let (edges, recursive) = call_graph(program, roots, &mut runtime, deadline)?;
+    let (edges, recursive) = call_graph(program, roots, deadline)?;
     let parts = strongly_connected_components(roots, &edges);
-    let settled = settle_parts(program, &parts, &recursive, &edges, &runtime, deadline);
-    let complete = settled.len() == parts.iter().map(Vec::len).sum::<usize>();
-    // Whoever finds a summary finds the kinds that go with it.
-    let facts = program.facts();
-    facts
-        .parameter_kinds
-        .extend(settled.iter().map(|(addr, (_, kinds))| (*addr, *kinds)));
-    facts.summaries.extend(runtime);
-    facts.summaries.extend(
-        settled
-            .into_iter()
-            .map(|(addr, (summary, _))| (addr, summary)),
-    );
-    if complete {
-        Ok(())
-    } else {
-        Err(Error::TimedOut)
-    }
+    settle_parts(program, &parts, &recursive, &edges, deadline)
 }
 
 /// Settles the summaries the analysis of the function at `addr` asks for.
@@ -264,7 +246,7 @@ pub fn read_bodies(program: &Program, functions: &[u64]) {
 /// comes first.
 pub fn divide(program: &Program, functions: &[u64], share: u64) -> Result<Vec<Divided>> {
     let image = program.image();
-    let (edges, _) = call_graph(program, functions, &mut FxHashMap::default(), None)?;
+    let (edges, _) = call_graph(program, functions, None)?;
     let components = strongly_connected_components(functions, &edges);
     let size = |addr: &u64| {
         let function = image.functions.get(addr);
@@ -357,29 +339,42 @@ pub fn divide(program: &Program, functions: &[u64], share: u64) -> Result<Vec<Di
 /// different threads.
 pub fn prepare(program: &Program, deadline: Option<Instant>) -> Result<()> {
     let functions: Vec<u64> = program.image().functions.keys().copied().collect();
+    read_all(program, &functions, deadline)?;
     prepare_some(program, &functions, deadline)
+}
+
+/// Reads the bodies of `functions`, the whole program, side by side: a summary asks for those
+/// of its function's callers one after another, and once for all of them. No lift is
+/// kept for what follows: those of all take much more room than what they show.
+fn read_all(program: &Program, functions: &[u64], deadline: Option<Instant>) -> Result<()> {
+    let facts = program.facts();
+    let unread = functions.iter().copied().filter(|addr| {
+        !facts.summaries.contains(*addr) && known_runtime_summary(program, *addr).is_none()
+    });
+    let unread: Vec<u64> = unread.collect();
+    let read = vlk_base::parallel::map(&unread, |addr| {
+        passed(deadline)?;
+        body_shown::of(program, *addr);
+        facts.lifts.forget_function(*addr);
+        Ok(())
+    });
+    read.into_iter().collect()
 }
 
 /// Settles the summaries of `functions` and of those they reach.
 pub fn prepare_some(program: &Program, functions: &[u64], deadline: Option<Instant>) -> Result<()> {
-    const TOGETHER: usize = 512;
     let summaries = &program.facts().summaries;
-    for chunk in functions.chunks(TOGETHER) {
-        passed(deadline)?;
-        let mut roots = Vec::new();
-        for &addr in chunk {
-            if summaries.contains(addr) {
-                continue;
-            }
-            match known_runtime_summary(program, addr) {
-                Some(known) => summaries.insert(addr, known),
-                None => roots.push(addr),
-            }
+    let mut roots = Vec::new();
+    for &addr in functions {
+        if summaries.contains(addr) {
+            continue;
         }
-        if !roots.is_empty() {
-            summarize(program, &roots, deadline)?;
+        match known_runtime_summary(program, addr) {
+            Some(known) => summaries.insert(addr, known),
+            None => roots.push(addr),
         }
     }
+    summarize(program, &roots, deadline)?;
     passed(deadline)
 }
 
@@ -485,12 +480,8 @@ pub(super) fn lifted_as(image: &Image, addr: u64) -> Option<(u64, FxHashSet<u64>
 /// The callees of each function, and the functions that call themselves.
 type CallGraph = (FxHashMap<u64, Vec<u64>>, FxHashSet<u64>);
 
-fn call_graph(
-    program: &Program,
-    roots: &[u64],
-    runtime: &mut FxHashMap<u64, Summary>,
-    deadline: Option<Instant>,
-) -> Result<CallGraph> {
+/// Those summaries that are known without what other functions show are settled on the way.
+fn call_graph(program: &Program, roots: &[u64], deadline: Option<Instant>) -> Result<CallGraph> {
     let known = &program.facts().summaries;
     vlk_base::timing::scope!("summary::call_graph");
     let mut edges = FxHashMap::default();
@@ -510,22 +501,22 @@ fn call_graph(
             // A call into the middle of a function is summarized here as on its own,
             // whatever asked for it before.
             for &entry in &found.interior {
-                if !known.contains(entry) && !runtime.contains_key(&entry) {
-                    runtime.insert(entry, summary_for_interior_entry(program, entry));
+                if !known.contains(entry) {
+                    known.insert(entry, summary_for_interior_entry(program, entry));
                 }
             }
-            for callee in found.asked() {
-                if !known.contains(callee)
-                    && !runtime.contains_key(&callee)
-                    && let Some(summary) = known_runtime_summary(program, callee)
-                {
-                    runtime.insert(callee, summary);
+            let unknown = |callee: &u64| {
+                if known.contains(*callee) {
+                    return false;
                 }
-            }
-            let callees: Vec<u64> = found
-                .asked()
-                .filter(|callee| !known.contains(*callee) && !runtime.contains_key(callee))
-                .collect();
+                let summary = known_runtime_summary(program, *callee);
+                let unknown = summary.is_none();
+                if let Some(summary) = summary {
+                    known.insert(*callee, summary);
+                }
+                unknown
+            };
+            let callees: Vec<u64> = found.asked().filter(unknown).collect();
             next.extend(&callees);
             edges.insert(addr, callees);
         }
@@ -609,16 +600,21 @@ fn strongly_connected_components(roots: &[u64], edges: &FxHashMap<u64, Vec<u64>>
     parts
 }
 
+/// How many parts are settled between drops of the lifts kept of settled functions.
+const LIFTS_DROPPED_EVERY: usize = 512;
+
+/// How many functions not yet settled stay lifted past such a drop.
+const LIFTED: usize = 16384;
+
 /// A part reads only its callees' summaries, final by then, so the order the parts go
-/// in changes nothing.
+/// in changes nothing. Each is known to all as soon as it is settled.
 fn settle_parts(
     program: &Program,
     parts: &[Vec<u64>],
     recursive: &FxHashSet<u64>,
     edges: &FxHashMap<u64, Vec<u64>>,
-    runtime: &FxHashMap<u64, Summary>,
     deadline: Option<Instant>,
-) -> FxHashMap<u64, (Summary, ParameterKinds)> {
+) -> Result<()> {
     vlk_base::timing::scope!("summary::settle_parts");
     let part_of: FxHashMap<u64, usize> = parts
         .iter()
@@ -641,32 +637,24 @@ fn settle_parts(
             dependents[callee].push(index);
         }
     }
-    let settled: FxHashMap<u64, OnceLock<(Summary, ParameterKinds)>> = part_of
-        .keys()
-        .map(|addr| (*addr, OnceLock::new()))
-        .collect();
-    let outside = |target: u64| {
-        settled
-            .get(&target)
-            .and_then(OnceLock::get)
-            .map(|(summary, _)| summary.clone())
-            .or_else(|| program.facts().summaries.get(target))
-            .or_else(|| runtime.get(&target).cloned())
-            .or_else(|| of_slot(program, target))
-    };
+    // The callers of a part given up on are given up on too.
+    let given_up = AtomicBool::new(false);
+    let started = AtomicUsize::new(0);
     let work = |index: usize| {
-        let part = &parts[index];
-        // The callers of a part given up on are given up on too.
-        let Ok(found) = settle(program, part, recursive, edges, &outside, deadline) else {
-            return;
-        };
-        for (addr, summary) in found {
-            settled[&addr].set(summary).expect("settled once");
+        // What others ask of a function after it is settled lifts it again.
+        if started.fetch_add(1, Ordering::Relaxed) % LIFTS_DROPPED_EVERY == LIFTS_DROPPED_EVERY - 1
+        {
+            let facts = program.facts();
+            facts
+                .lifts
+                .forget_all(|addr| facts.summaries.contains(addr));
+            // Callers of a function often called are lifted long before they are settled.
+            if facts.lifts.functions() > LIFTED {
+                facts.lifts.clear();
+            }
         }
-        // The summaries are what is kept of a settled part: a body lifted
-        // with them is needed again only to decompile the function itself.
-        for &addr in part {
-            program.facts().lifts.forget_function(addr);
+        if settle_part(program, &parts[index], recursive, edges, deadline).is_err() {
+            given_up.store(true, Ordering::Relaxed);
         }
     };
     let pool = if parts.len() <= 1 {
@@ -698,10 +686,37 @@ fn settle_parts(
             }
         }
     }
-    settled
-        .into_iter()
-        .filter_map(|(addr, summary)| Some((addr, summary.into_inner()?)))
-        .collect()
+    if given_up.into_inner() {
+        return Err(Error::TimedOut);
+    }
+    Ok(())
+}
+
+fn settle_part(
+    program: &Program,
+    part: &[u64],
+    recursive: &FxHashSet<u64>,
+    edges: &FxHashMap<u64, Vec<u64>>,
+    deadline: Option<Instant>,
+) -> Result<()> {
+    let facts = program.facts();
+    let outside = |target: u64| {
+        let known = facts.summaries.get(target);
+        known.or_else(|| of_slot(program, target))
+    };
+    let found = settle(program, part, recursive, edges, &outside, deadline)?;
+    // Whoever finds a summary finds the kinds that go with it.
+    for (addr, (summary, kinds)) in found {
+        facts.parameter_kinds.insert(addr, kinds);
+        facts.summaries.insert(addr, summary);
+    }
+    // The summaries are what is kept of a settled part: a body lifted
+    // with them is needed again only to decompile the function itself.
+    for &addr in part {
+        facts.lifts.forget_function(addr);
+        facts.lifts.forget_call_states(addr);
+    }
+    Ok(())
 }
 
 struct PendingParts<F> {

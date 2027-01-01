@@ -363,6 +363,27 @@ fn extend_divide_bitfield_and_vfp_match_printed_c() {
     }
 }
 
+/// A 64-bit division of two 32-bit values never overflows, and needs no type a 32-bit target
+/// lacks.
+#[test]
+fn divisions_of_words_divide_in_64_bits() {
+    let source = "int over(int a, int b) { return a / b; }\n";
+    let flags = ["--target=thumbv7em-none-eabihf", "-mcpu=cortex-m4", "-O2"];
+    let Some(mut binary) = common::compiler::object("word-division", &flags, source) else {
+        return;
+    };
+    let code = common::printed(&mut binary, "over");
+    assert!(code.contains("(int64_t)a0 / "), "{code}");
+    assert!(!code.contains("__int128"), "{code}");
+    common::compiler::run_c(
+        "word-division",
+        &format!(
+            "{code}int main(void) {{ return over(INT32_MIN, -1) != INT32_MIN || over(-7, 2) != -3 \
+             || over(5, 0) != 0; }}\n"
+        ),
+    );
+}
+
 #[test]
 fn windows_and_ios_thumb_code_decompiles_like_the_elf_build() {
     for (fixture, prefix) in [

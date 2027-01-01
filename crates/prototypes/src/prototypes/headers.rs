@@ -3,10 +3,10 @@
 //! compiled: those that declare it on the other platform too, then the
 //! rest, each preferred first.
 
-use rustc_hash::FxHashMap;
-
 use serde::Deserialize;
 use vlk_types::types::CType;
+
+use super::lines::{Asked, Lines, parsed};
 
 /// The C library whose headers printed code is compiled with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -49,33 +49,41 @@ struct Declaring<'a>(
     #[serde(borrow)] Box<[&'a str]>,
 );
 
-type Table<'a> = FxHashMap<&'a str, Declaring<'a>>;
-
-#[derive(Deserialize)]
-pub(super) struct Headers<'a> {
-    #[serde(borrow)]
-    functions: Table<'a>,
-    #[serde(borrow)]
-    variables: Table<'a>,
-    #[serde(borrow)]
-    types: Table<'a>,
-    #[serde(borrow)]
-    records: Table<'a>,
+/// The headers of one platform that declare each name, under what they declare it as.
+struct Headers {
+    lines: Lines,
+    asked: Asked<Declaring<'static>>,
 }
+
+impl Headers {
+    const fn of(text: &'static str) -> Self {
+        Self {
+            lines: Lines::of(text),
+            asked: Asked::nothing(),
+        }
+    }
+}
+
+static LINUX: Headers = Headers::of(include_str!("linux-headers.json"));
+static MACOS: Headers = Headers::of(include_str!("macos-headers.json"));
 
 fn declaring(
     platform: Platform,
     kind: Declared,
     name: &str,
 ) -> Option<&'static Declaring<'static>> {
-    let headers = super::generated::headers(platform);
-    match kind {
-        Declared::Function => &headers.functions,
-        Declared::Variable => &headers.variables,
-        Declared::Type => &headers.types,
-        Declared::Record => &headers.records,
-    }
-    .get(name)
+    let headers = match platform {
+        Platform::Linux => &LINUX,
+        Platform::MacOs => &MACOS,
+    };
+    let kind = match kind {
+        Declared::Function => "function",
+        Declared::Variable => "variable",
+        Declared::Type => "type",
+        Declared::Record => "record",
+    };
+    let found = headers.lines.get(kind, name)?;
+    Some(headers.asked.get(found, parsed))
 }
 
 /// The headers to choose from for `name`: those that declare it on both

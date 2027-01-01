@@ -879,7 +879,7 @@ impl Image {
         if let Some(section) = self.uncompressed.get(name) {
             return section.data(&self.bytes);
         }
-        let section = self.sections.iter().find(|section| section.name == name)?;
+        let section = self.sections.named(name)?;
         self.read(section.file_offset?, self.section_file_size(section))
     }
 

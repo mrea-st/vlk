@@ -95,3 +95,56 @@ fn few_lifts_of_a_function_are_kept_and_the_one_without_summaries_among_them() {
     assert!(found(Some(4)).is_some());
     assert!(found(Some(2)).is_none());
 }
+
+fn constants(count: u64) -> Vec<Block> {
+    vec![Block {
+        start: 0x1000,
+        stmts: (0..count)
+            .map(|at| vlk_ir::ir::Stmt::branch(u64::MAX - at))
+            .collect(),
+    }]
+}
+
+#[test]
+fn a_packed_lift_is_found_while_nothing_is_known_of_its_callees() {
+    let packed = PackedLifts::default();
+    let none = targets(&[]);
+    let unknown = Answers::from_iter([(0x2000, Summary::default())]);
+    packed.keep(0x1000, 0x40, &none, &unknown, &constants(3));
+    let found = packed.find(0x1000, 0x40, &none, |callee| callee == 0x2000);
+    let stmts = |blocks: Vec<Block>| blocks.into_iter().flat_map(|block| block.stmts);
+    assert!(found.is_some_and(|found| stmts(found).eq(stmts(constants(3)))));
+    assert!(packed.find(0x1000, 0x40, &none, |_| false).is_none());
+    assert!(packed.find(0x1000, 0x48, &none, |_| true).is_none());
+    assert!(
+        packed
+            .find(0x1000, 0x40, &targets(&[0x1010]), |_| true)
+            .is_none()
+    );
+
+    let noreturn = Summary {
+        noreturn: true,
+        ..Summary::default()
+    };
+    let known = Answers::from_iter([(0x2000, noreturn)]);
+    packed.keep(0x3000, 0x40, &none, &known, &constants(3));
+    assert!(packed.find(0x3000, 0x40, &none, |_| true).is_none());
+}
+
+#[test]
+fn packed_lifts_not_asked_for_make_room() {
+    let packed = PackedLifts::default();
+    let none = targets(&[]);
+    // At 12 bytes a statement, three of them fit into the room and four do not.
+    let large = constants(25_000);
+    let keep = |addr| packed.keep(addr, 0x40, &none, &Answers::default(), &large);
+    let kept = |addr| packed.find(addr, 0x40, &none, |_| true).is_some();
+    for addr in [1, 2, 3] {
+        keep(addr);
+    }
+    assert!(kept(1));
+    keep(4);
+    assert_eq!([1, 2, 3, 4].map(kept), [true, false, true, true]);
+    packed.keep(5, 0x40, &none, &Answers::default(), &constants(200_000));
+    assert_eq!([1, 2, 3, 4, 5].map(kept), [true, false, true, true, false]);
+}

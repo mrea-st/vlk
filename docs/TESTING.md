@@ -235,7 +235,7 @@ the code includes, which it could conflict with. The macOS order needs a copy of
 
 ```sh
 docker compose run --rm fixtures uv run tools/generate_type_library.py --platform linux \
-    --clang clang-18 --sdk target/sdk --output crates/prototypes/src/prototypes/linux.json
+    --clang clang-18 --sdk target/sdk
 ```
 
 The script API returns these layouts as data, including method parameters, result types and

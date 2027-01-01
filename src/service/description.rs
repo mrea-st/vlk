@@ -269,7 +269,7 @@ impl Binary {
 
     fn signature_of(&self, ir: &FunctionIr) -> Signature {
         let mut signature = signature(ir);
-        if self.symbols.variadic_functions.get(&ir.addr) == Some(&signature.parameter_count) {
+        if self.symbols().variadic_functions.get(&ir.addr) == Some(&signature.parameter_count) {
             signature.variadic = true;
         }
         signature

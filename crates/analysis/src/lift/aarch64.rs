@@ -1186,6 +1186,10 @@ impl Machine for Lifter<'_> {
         self.target_of(instruction, pc)
     }
 
+    fn jump_target(&self, instruction: &Instruction, pc: u64) -> Option<u64> {
+        (self.target_of(instruction, pc)).filter(|_| instruction.opcode != a64::Opcode::BL)
+    }
+
     fn step(&mut self, instruction: &Instruction, pc: u64) -> bool {
         if undecodable(instruction) {
             self.out.stmts.push(super::undecodable(pc));

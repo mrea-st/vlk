@@ -60,6 +60,15 @@ impl<K: Copy + Eq + Hash, V: Clone> Memo<K, V> {
         self.0.write().expect("memo lock").insert(key, value);
     }
 
+    pub fn remove(&self, key: K) {
+        self.0.write().expect("memo lock").remove(&key);
+    }
+
+    pub fn retain(&self, kept: impl Fn(&K) -> bool) {
+        let mut answers = self.0.write().expect("memo lock");
+        answers.retain(|key, _| kept(key));
+    }
+
     /// Lets go of every answer; one asked for again is computed again.
     pub fn clear(&self) {
         *self.0.write().expect("memo lock") = FxHashMap::default();

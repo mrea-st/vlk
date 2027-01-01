@@ -100,7 +100,7 @@ fn sites_to(blocks: Vec<Vec<Stmt>>, targets: &[u64]) -> Vec<Site> {
         &image(),
         &blocks,
         Convention::Aapcs64,
-        &targets.iter().copied().collect(),
+        &|target| targets.contains(&target),
         &Default::default(),
         &|_| vlk_program::program::FloatLeft::Float,
         &|| false,

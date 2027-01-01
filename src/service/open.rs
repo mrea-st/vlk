@@ -236,7 +236,7 @@ impl Binary {
                 string_decoding: true,
                 instruction_addresses: false,
             },
-            symbols: render::Symbols::default(),
+            symbols: OnceLock::new(),
             data_ranges: Vec::new(),
             program,
             unpacking,
@@ -283,7 +283,7 @@ impl Binary {
         {
             self.apply_signatures(&Signatures::bundled(isa), deadline, MatchScope::Unnamed)?;
         }
-        self.symbols = render::callee_names(&self.program);
+        self.symbols = OnceLock::new();
         self.data_ranges = render::data_ranges(self.program.image());
         self.cache = self.opening.take().and_then(|opening| opening.cache);
         if let Some(cache) = &mut self.cache

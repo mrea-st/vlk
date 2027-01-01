@@ -52,7 +52,7 @@ pub fn step(stmt: &Stmt, bits: u32) -> Option<(RegisterIndex, i64)> {
 }
 
 /// `expr` without the masks and extensions around it that keep its low `bits`.
-fn low(expr: &Expr, bits: u32) -> &Expr {
+pub(super) fn low(expr: &Expr, bits: u32) -> &Expr {
     match unmasked(expr, bits) {
         Expr::SignExtend { value, width } if u32::from(*width) * 8 >= bits => low(value, bits),
         expr => expr,
@@ -233,7 +233,7 @@ impl<'a> Step<'a> {
         let ranges = &self.values.ranges;
         let before = self.kept(&self.before);
         self.fits(&before, ranges.eval(&before, self.block, MAX_GUARD_DEPTH))
-            || self.tested(&self.before, self.values.edges_above(None, self.block))
+            || self.tested(&self.before, None, self.block)
             || self.header().is_some_and(|(header, args)| {
                 self.fits_from_everywhere(header, args) || self.stops_at_a_bound(header, args)
             })
@@ -258,36 +258,30 @@ impl<'a> Step<'a> {
             .is_some_and(|sum| sign_extend(sum as u64 & mask(self.bits), self.bits) == sum)
     }
 
-    /// Whether a branch on one of `edges` is taken only where `value`, on the side it is
-    /// stepped to, is within a number that can be stepped.
-    fn tested(&self, value: &Expr, mut edges: impl Iterator<Item = (usize, usize)>) -> bool {
-        edges.any(|(from, to)| {
-            self.values.compared_on(from, to).into_iter().any(|test| {
-                let width = u32::from(test.width);
-                let whole = width == self.bits
-                    || matches!(&test.lhs, Expr::SignExtend { width: extended, .. }
+    /// Whether the branch on `edge`, or one every way to `block` passes, is taken only where
+    /// `value`, on the side it is stepped to, is within a number that can be stepped.
+    fn tested(&self, value: &Expr, edge: Option<(usize, usize)>, block: usize) -> bool {
+        let compared = self.values.compared_above(value, self.bits, edge, block);
+        compared.iter().any(|((from, _), test)| {
+            let width = u32::from(test.width);
+            let whole = width == self.bits
+                || matches!(&test.lhs, Expr::SignExtend { width: extended, .. }
                             if width > self.bits && u32::from(*extended) * 8 == self.bits);
-                if !whole
-                    || self
-                        .values
-                        .source(low(&test.lhs, self.bits), self.bits as u8)
-                        != *value
-                {
-                    return false;
-                }
-                let Some(limit) = self.values.ranges.eval(&test.rhs, from, MAX_GUARD_DEPTH) else {
-                    return false;
-                };
-                let (least, most) = self.values.ranges.signed_bounds(&test.rhs, limit, width);
-                let last = match (test.cond, self.by > 0) {
-                    (Cond::Lt, true) => most.checked_sub(1),
-                    (Cond::Le, true) => Some(most),
-                    (Cond::Gt, false) => least.checked_add(1),
-                    (Cond::Ge, false) => Some(least),
-                    _ => None,
-                };
-                last.is_some_and(|last| self.stays(last))
-            })
+            if !whole {
+                return false;
+            }
+            let Some(limit) = self.values.ranges.eval(&test.rhs, *from, MAX_GUARD_DEPTH) else {
+                return false;
+            };
+            let (least, most) = self.values.ranges.signed_bounds(&test.rhs, limit, width);
+            let last = match (test.cond, self.by > 0) {
+                (Cond::Lt, true) => most.checked_sub(1),
+                (Cond::Le, true) => Some(most),
+                (Cond::Gt, false) => least.checked_add(1),
+                (Cond::Ge, false) => Some(least),
+                _ => None,
+            };
+            last.is_some_and(|last| self.stays(last))
         })
     }
 
@@ -325,7 +319,7 @@ impl<'a> Step<'a> {
             value == self.before
                 || from != ENTRY
                     && (self.fits(&kept, self.values.ranges.eval_on(&kept, from, header))
-                        || self.tested(&value, self.values.edges_above(Some((from, header)), from)))
+                        || self.tested(&value, Some((from, header)), from))
         })
     }
 
@@ -346,9 +340,10 @@ impl<'a> Step<'a> {
             return false;
         }
         let bounds = |value: &Expr, edge, block| -> Vec<Expr> {
-            (values.edges_above(edge, block))
-                .filter(|(from, _)| body.contains(from))
-                .flat_map(|edge| self.unequal(value, edge, &body))
+            (values.compared_above(value, self.bits, edge, block))
+                .chunk_by(|(one, _), (other, _)| one == other)
+                .filter(|tests| body.contains(&tests[0].0.0))
+                .filter_map(|tests| self.unequal(tests, &body))
                 .collect()
         };
         let (up_to, below) = if self.by > 0 {
@@ -376,28 +371,28 @@ impl<'a> Step<'a> {
         common.iter().any(|bound| starts(below, bound))
     }
 
-    /// What `value` is not equal to where `edge` is taken, if it is the same in every pass of
-    /// the loop `body`.
-    fn unequal(&self, value: &Expr, edge: (usize, usize), body: &FxHashSet<usize>) -> Option<Expr> {
+    /// What a value is not equal to by `tests`, its comparisons on one edge, if it is the same
+    /// in every pass of the loop `body`.
+    fn unequal(&self, tests: &[((usize, usize), Test)], body: &FxHashSet<usize>) -> Option<Expr> {
         let values = self.values;
+        let from = tests.first()?.0.0;
         // Two such numbers are the same when their low bits are.
         let unsigned = |expr: &Expr| {
-            (values.ranges.eval(expr, edge.0, MAX_GUARD_DEPTH))
+            (values.ranges.eval(expr, from, MAX_GUARD_DEPTH))
                 .is_some_and(|fact| fact.hi <= mask(self.bits))
         };
         let signed = |expr: &Expr| {
-            (values.ranges.eval(expr, edge.0, MAX_GUARD_DEPTH)).is_some_and(|fact| {
+            (values.ranges.eval(expr, from, MAX_GUARD_DEPTH)).is_some_and(|fact| {
                 let (least, most) = values.ranges.signed_bounds(expr, fact, 64);
                 let end = (mask(self.bits) >> 1) as i64;
                 -end - 1 <= least && most <= end
             })
         };
         let source = |expr: &Expr| values.source(low(expr, self.bits), self.bits as u8);
-        (values.compared_on(edge.0, edge.1).into_iter())
+        (tests.iter().map(|(_, test)| test))
             .filter(|test| {
                 let width = u32::from(test.width);
                 test.cond == Cond::Ne
-                    && source(&test.lhs) == *value
                     && (width == self.bits
                         || width == 64
                             && (unsigned(&test.lhs) && unsigned(&test.rhs)

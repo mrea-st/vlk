@@ -111,7 +111,7 @@ pub(super) struct Own {
     reaches: Reaches,
     /// The addresses of elements it computes, each by its number in the pointer flow: from
     /// where, and how many bytes apart.
-    elements: Box<[(usize, (u64, u64))]>,
+    elements: Box<[(u32, (u64, u64))]>,
     distances: Box<[Distance]>,
     /// The tables of constants it reads.
     tables: Box<[ConstantTable]>,
@@ -639,7 +639,7 @@ impl Own {
         ir: &FunctionIr,
         data_ranges: &[(u64, u64)],
         is_data: &dyn Fn(u64) -> bool,
-        computed: &FxHashMap<&Expr, usize>,
+        computed: &FxHashMap<&Expr, u32>,
         given: &dyn Fn(&Stmt) -> Vec<(usize, u64)>,
     ) -> Self {
         let returned = ir.held_result();
@@ -880,7 +880,7 @@ impl Own {
 impl Own {
     /// From where the address numbered `number` in the pointer flow leads to elements, and how
     /// many bytes apart they are.
-    pub(super) fn elements(&self, number: usize) -> Option<(u64, u64)> {
+    pub(super) fn elements(&self, number: u32) -> Option<(u64, u64)> {
         let at = self.elements.binary_search_by_key(&number, |(at, _)| *at);
         Some(self.elements[at.ok()?].1)
     }
@@ -971,20 +971,24 @@ impl DataAccesses {
 
     /// Adds what pointers to data show of the values there.
     pub(super) fn point(&mut self, values: impl Iterator<Item = Access>) {
+        let mut added: BTreeMap<(u64, u8), Access> = BTreeMap::new();
         for value in values {
-            let from = (self.accesses).partition_point(|known| known.address < value.address);
-            let to = (self.accesses).partition_point(|known| known.address <= value.address);
-            let mut there = self.accesses[from..to].iter_mut();
-            if let Some(known) = there.find(|known| known.form.width() == value.form.width()) {
+            let (address, width) = (value.address, value.form.width());
+            let from = (self.accesses).partition_point(|known| known.address < address);
+            let known = (self.accesses[from..].iter_mut())
+                .take_while(|known| known.address == address)
+                .chain(added.get_mut(&(address, width)))
+                .find(|known| known.form.width() == width);
+            if let Some(known) = known {
                 known.array = known.array.max(value.array);
                 known.step = gcd(known.step, value.step);
             } else {
-                let key = value.form.key();
-                let before =
-                    self.accesses[from..to].partition_point(|known| known.form.key() < key);
-                self.accesses.insert(from + before, value);
+                added.insert((address, width), value);
             }
         }
+        self.accesses.extend(added.into_values());
+        self.accesses
+            .sort_by_key(|access| (access.address, access.form.key()));
     }
 
     /// Adds how far the copies and fills of all `functions` reach outside the structures. A fill

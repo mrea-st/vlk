@@ -9,11 +9,11 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use vlk_base::error::LiftError;
 use vlk_base::target::Isa;
 use vlk_ir::ir::Block;
-use vlk_program::program::{Answers, Program};
+use vlk_program::program::{Answers, Program, Summary};
 
 use super::{composites, word_calls};
 use crate::lift::{
-    Summaries, call_summary, called, clobber_wide_registers, drop_stack_probes, lift_unpaired,
+    self, Summaries, call_summary, called, clobber_wide_registers, drop_stack_probes,
 };
 
 /// `extra_targets` adds block starts the branches alone do not show, such as jump-table
@@ -37,10 +37,8 @@ pub(super) fn lift_knowing(
     extra_targets: &FxHashSet<u64>,
     summaries: Summaries<'_>,
 ) -> Result<Vec<Block>, LiftError> {
-    if extra_targets.is_empty() {
-        return lift_shared(program, addr, size, summaries).map(Arc::unwrap_or_clone);
-    }
-    lift_with(program, addr, size, extra_targets, summaries)
+    lift_shared_with_targets(program, addr, size, extra_targets, summaries)
+        .map(Arc::unwrap_or_clone)
 }
 
 /// `lift_with` and no extra block starts, sharing the lift with every other
@@ -89,6 +87,25 @@ pub(crate) fn lift_shared_with_targets(
     lifts.record(addr, size, extra_targets, answers, blocks)
 }
 
+/// Whether the code of the function at `addr` repeats, by what is known of its callees.
+pub fn repeats(program: &Program, addr: u64, size: u64) -> bool {
+    program.facts().loops.get_or(addr, || {
+        let summaries = |callee| super::summary(program, callee);
+        lift_with(program, addr, size, &FxHashSet::default(), &summaries)
+            .is_ok_and(|blocks| holds_loop(&blocks))
+    })
+}
+
+/// Remembers the answer of [`repeats`] from the same lift, made for something else.
+pub(super) fn note_repeats(program: &Program, addr: u64, blocks: &[Block]) {
+    program.facts().loops.get_or(addr, || holds_loop(blocks));
+}
+
+fn holds_loop(blocks: &[Block]) -> bool {
+    let cfg = vlk_ir::ir::cfg::Cfg::normal(blocks);
+    cfg.loops().iter().any(Option::is_some)
+}
+
 /// What `lift` finds with `summaries`, and what each callee answered it.
 pub(super) fn answered<T>(
     isa: Isa,
@@ -118,6 +135,34 @@ pub fn lift_with(
     complete_calls(program, addr, &mut blocks, summaries);
     super::stack_protector::forget_compared(program.image(), addr, &mut blocks);
     Ok(blocks)
+}
+
+/// The code of a function before its calls are completed. Only where 64-bit values are in pairs
+/// of registers do questions begin from it, and share it here; others share the completed code.
+pub(super) fn lift_unpaired(
+    program: &Program,
+    addr: u64,
+    size: u64,
+    extra_targets: &FxHashSet<u64>,
+    summaries: Summaries<'_>,
+) -> Result<Vec<Block>, LiftError> {
+    let isa = program.image().isa;
+    let lift = |summaries: Summaries<'_>| {
+        lift::lift_unpaired(program, addr, size, extra_targets, summaries)
+    };
+    if !vlk_arch::arch::register_pairs(isa) {
+        return lift(summaries);
+    }
+    let packed = &program.facts().lifts.packed;
+    let unknown = |callee| call_summary(isa, summaries(callee)) == Summary::default();
+    if let Some(blocks) = packed.find(addr, size, extra_targets, unknown) {
+        return Ok(blocks);
+    }
+    let (blocks, answers) = answered(isa, summaries, lift);
+    if let Ok(blocks) = &blocks {
+        packed.keep(addr, size, extra_targets, &answers, blocks);
+    }
+    blocks
 }
 
 /// Completes the calls in `blocks`, the code of the function at `addr`, by what is known of

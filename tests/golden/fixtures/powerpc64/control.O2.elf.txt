@@ -185,7 +185,7 @@ int cleanup_on_error(int a, int b, int *out) {
     if (a < 0 || b == 0) {
         return -1;
     }
-    *out = (__int128)(int64_t)a / (int64_t)b;
+    *out = (int64_t)a / b;
     return 0;
 }
 

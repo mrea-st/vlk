@@ -27,6 +27,7 @@ cpp_demangle = "0.6.0"
 ferrosys-lzfse = "0.10.0"
 flate2 = "1.1.11"
 gimli = { version = "0.34.1", features = ["read"] }
+hashbrown = { version = "0.17.2", default-features = false }
 iced-x86 = "1.22.0"
 indexmap = { version = "2.15.0", features = ["serde"] }
 libc = "0.2"

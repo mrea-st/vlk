@@ -2,6 +2,8 @@
 //! arguments of a call: those it loads again, and those at or above an address in
 //! the frame that something may reach them by.
 
+use std::collections::hash_map::Entry;
+
 use rustc_hash::{FxHashMap, FxHashSet};
 use vlk_arch::arch::RegisterIndex;
 
@@ -38,15 +40,28 @@ pub(super) struct Access {
     pub(super) stores: bool,
 }
 
+/// A block, with the argument registers set on the way to it.
+type Entered = (usize, u16);
+
+/// What the walks of the code after a pop have shown, by the register and whether the pop only
+/// drops a word: whether anything reads the register from a block on.
+type Walked = FxHashMap<(RegisterIndex, bool), FxHashMap<Entered, bool>>;
+
 /// Whether the load at `at` only takes a word off the stack: a pop into a register that
 /// nothing reads after.
-fn releases(code: &Code<'_>, at: Place) -> bool {
+fn releases(code: &Code<'_>, at: Place, walked: &mut Walked) -> bool {
     let stmts = &code.blocks[at.block].stmts;
     let StmtKind::Assign { dest, .. } = &stmts[at.position].kind else {
         return false;
     };
     pops(code.isa, stmts, at.position)
-        && unread_after(code, at, dest.index, drops(code.isa, stmts, at.position))
+        && unread_after(
+            code,
+            at,
+            dest.index,
+            drops(code.isa, stmts, at.position),
+            walked,
+        )
 }
 
 /// Whether the instruction of the statement at `position` moves the stack pointer after it.
@@ -82,7 +97,13 @@ pub(in crate::analysis) fn drops(isa: Isa, stmts: &[Stmt], position: usize) -> b
 /// reads a register that calls keep. The second result register is one only beside the first,
 /// and an argument register passes something only with those before it, and nothing where the
 /// statement only `drops` a word.
-fn unread_after(code: &Code<'_>, at: Place, register: RegisterIndex, drops: bool) -> bool {
+fn unread_after(
+    code: &Code<'_>,
+    at: Place,
+    register: RegisterIndex,
+    drops: bool,
+    walked: &mut Walked,
+) -> bool {
     let (arguments, results) = (code.convention.arguments(), code.convention.results());
     let kept = !code.convention.clobbers_register(None, register);
     let position = arguments.iter().position(|argument| *argument == register);
@@ -100,9 +121,11 @@ fn unread_after(code: &Code<'_>, at: Place, register: RegisterIndex, drops: bool
         }
         set(&mut before, stmt);
     }
-    let mut seen = FxHashSet::default();
-    let mut left = vec![(at.block, at.position + 1, before)];
-    while let Some((block, from, mut written)) = left.pop() {
+    let walked = walked.entry((register, drops)).or_default();
+    // Each with the one before it on the way there.
+    let mut seen: FxHashMap<Entered, Option<Entered>> = FxHashMap::default();
+    let mut left = vec![(at.block, at.position + 1, before, None)];
+    while let Some((block, from, mut written, entered)) = left.pop() {
         let stmts = &code.blocks[block].stmts;
         let first_loaded = || {
             let first = results.first()?;
@@ -143,6 +166,7 @@ fn unread_after(code: &Code<'_>, at: Place, register: RegisterIndex, drops: bool
                     _ => vlk_ir::ir::visit::unsupported_reads(stmt, register) == Some(true),
                 };
             if reads {
+                mark_read(walked, &seen, entered);
                 return false;
             }
             if !kept && matches!(stmt.kind, StmtKind::Call(_))
@@ -154,12 +178,38 @@ fn unread_after(code: &Code<'_>, at: Place, register: RegisterIndex, drops: bool
             set(&mut written, stmt);
         }
         if goes_on {
-            let nexts = code.cfg.successors[block].iter();
-            let new = nexts.filter(|next| seen.insert((**next, written)));
-            left.extend(new.map(|next| (*next, 0, written)));
+            for &next in &code.cfg.successors[block] {
+                let next = (next, written);
+                match walked.get(&next) {
+                    Some(true) => {
+                        mark_read(walked, &seen, entered);
+                        return false;
+                    }
+                    Some(false) => {}
+                    None => {
+                        if let Entry::Vacant(new) = seen.entry(next) {
+                            new.insert(entered);
+                            left.push((next.0, 0, written, Some(next)));
+                        }
+                    }
+                }
+            }
         }
     }
+    walked.extend(seen.into_keys().map(|entered| (entered, false)));
     true
+}
+
+/// Notes that the blocks on the way to `entered` lead to a read.
+fn mark_read(
+    walked: &mut FxHashMap<Entered, bool>,
+    seen: &FxHashMap<Entered, Option<Entered>>,
+    mut entered: Option<Entered>,
+) {
+    while let Some(block) = entered {
+        walked.insert(block, true);
+        entered = seen[&block];
+    }
 }
 
 /// The stores that save an argument register, as the function was entered with it, by an
@@ -336,8 +386,9 @@ impl Own {
         // The lowest address from each base tells of those above it.
         own.addressed.sort_unstable();
         own.addressed.dedup_by_key(|address| address.base);
+        let mut walked = Walked::default();
         own.accesses
-            .retain(|access| access.stores || !releases(code, access.at));
+            .retain(|access| access.stores || !releases(code, access.at, &mut walked));
         own.loaded = loaded(&own.accesses, code.cfg);
         own.unoptimized = homes.iter().any(|home| own.loaded.contains(home));
         own

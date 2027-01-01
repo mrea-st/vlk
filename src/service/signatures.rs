@@ -124,7 +124,7 @@ impl Binary {
             .program
             .rename(|image| name_functions(image, signatures, deadline, scope));
         if renamed {
-            self.symbols = render::callee_names(&self.program);
+            self.symbols = std::sync::OnceLock::new();
             self.data_ranges = render::data_ranges(self.program.image());
             self.derived = Derived::default();
         }

@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use vlk_base::error::LiftError;
@@ -178,8 +180,23 @@ pub(super) fn lift_continuing<M: Machine>(
     let mut pulled = exits::ContinuedCode::new();
     let mut targets = request.extra_targets.clone();
     loop {
-        let (decoded, stop) =
-            decode_with_fragments(image, &machine(), addr, bytes, decode, &pulled);
+        let decoder = machine();
+        let (mut decoded, mut stop, outside) =
+            decode_with_fragments(image, &decoder, addr, bytes, decode, &pulled);
+        if !outside.is_empty()
+            && follow_jumps(
+                image,
+                &decoder,
+                addr,
+                &decoded,
+                outside,
+                decode,
+                &mut pulled,
+            )
+        {
+            (decoded, stop, _) =
+                decode_with_fragments(image, &decoder, addr, bytes, decode, &pulled);
+        }
         let known_targets = Request {
             extra_targets: &targets,
             ..request
@@ -200,7 +217,7 @@ pub(super) fn lift_continuing<M: Machine>(
 
 /// The function's instructions, followed by those of the code `pulled`
 /// names and of every fragment split off it, such as a cold part, that its
-/// branches reach.
+/// branches reach, and where its jumps lead outside all of these but to no function's start.
 fn decode_with_fragments<M: Machine>(
     image: &Image,
     machine: &M,
@@ -208,8 +225,9 @@ fn decode_with_fragments<M: Machine>(
     bytes: &[u8],
     decode: Decoder<'_, M::Instruction>,
     pulled: &exits::ContinuedCode,
-) -> (Vec<Decoded<M::Instruction>>, Option<String>) {
+) -> (Vec<Decoded<M::Instruction>>, Option<String>, BTreeSet<u64>) {
     let (mut decoded, stop) = decode(bytes, addr);
+    let own = addr..addr.saturating_add(bytes.len() as u64);
     // Several branches into one body each pull the rest of it.
     let mut known: FxHashSet<u64> = FxHashSet::default();
     if !pulled.is_empty() {
@@ -225,13 +243,20 @@ fn decode_with_fragments<M: Machine>(
         }
     }
     let mut included = FxHashSet::default();
+    let mut outside = BTreeSet::new();
     let mut scanned = 0;
     while scanned < decoded.len() {
         let reached: Vec<(u64, u64)> = decoded[scanned..]
             .iter()
-            .filter_map(|d| machine.branch_target(&d.instruction, d.pc))
-            .filter(|target| !image.functions.contains_key(target))
-            .filter_map(|target| image.fragment_at(target))
+            .filter_map(|d| Some((d, machine.branch_target(&d.instruction, d.pc)?)))
+            .filter(|(_, target)| !image.functions.contains_key(target))
+            .filter_map(|(d, target)| {
+                let fragment = image.fragment_at(target);
+                if fragment.is_none() && !own.contains(&target) {
+                    outside.extend(machine.jump_target(&d.instruction, d.pc));
+                }
+                fragment
+            })
             .filter(|(start, _)| included.insert(*start))
             .collect();
         scanned = decoded.len();
@@ -241,7 +266,51 @@ fn decode_with_fragments<M: Machine>(
             }
         }
     }
-    (decoded, stop)
+    if !outside.is_empty() && !pulled.is_empty() {
+        known.extend(decoded.iter().map(|d| d.pc));
+        outside.retain(|target| !known.contains(target));
+    }
+    (decoded, stop, outside)
+}
+
+/// Adds to `pulled` the code in the bodies of other functions that the jumps of the function at
+/// `function`, which is `decoded`, lead to from `pending` on, one through another. A jump to
+/// the start of a function depends on the stack and is left to the lift. Says whether any was
+/// added.
+fn follow_jumps<M: Machine>(
+    image: &Image,
+    machine: &M,
+    function: u64,
+    decoded: &[Decoded<M::Instruction>],
+    mut pending: BTreeSet<u64>,
+    decode: Decoder<'_, M::Instruction>,
+    pulled: &mut exits::ContinuedCode,
+) -> bool {
+    let before = pulled.len();
+    let mut known: FxHashSet<u64> = decoded.iter().map(|d| d.pc).collect();
+    while let Some(target) = pending.pop_first() {
+        if known.contains(&target) || image.functions.contains_key(&target) {
+            continue;
+        }
+        let fragment = image.fragment_at(target);
+        let code = fragment.or_else(|| exits::continued(image, function, target));
+        let Some((start, size)) = code else {
+            continue;
+        };
+        // From a later place in the same body on, the code is known.
+        let mut later = pulled.range(start + 1..start.saturating_add(size));
+        let unknown = later.next().map_or(size, |(next, _)| next - start);
+        if fragment.is_none() {
+            pulled.insert(start, size);
+        }
+        let bytes = image.read_vaddr(start, unknown).unwrap_or_default();
+        for d in decode(bytes, start).0 {
+            if known.insert(d.pc) {
+                pending.extend(machine.jump_target(&d.instruction, d.pc));
+            }
+        }
+    }
+    pulled.len() > before
 }
 
 /// Lifts once to find the blocks that read unknown flags, the constants registers hold

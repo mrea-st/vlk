@@ -1489,24 +1489,39 @@ enum Place {
     Comment,
 }
 
+/// Which bytes an identifier may hold.
+const WORD: [bool; 256] = {
+    let mut word = [false; 256];
+    let mut byte = 0;
+    while byte < word.len() {
+        word[byte] = (byte as u8).is_ascii_alphanumeric() || byte as u8 == b'_';
+        byte += 1;
+    }
+    word
+};
+
 /// The identifiers of `text` outside literals.
 fn identifiers(text: &str) -> impl Iterator<Item = (Place, &str)> {
     let bytes = text.as_bytes();
-    let word = |at: usize| {
-        let length = bytes[at..]
-            .iter()
-            .take_while(|byte| byte.is_ascii_alphanumeric() || **byte == b'_')
-            .count();
-        at + length
+    let word = |from: usize| {
+        let mut at = from + 1;
+        while bytes.get(at).is_some_and(|byte| WORD[usize::from(*byte)]) {
+            at += 1;
+        }
+        at
     };
     let mut at = 0;
     let mut member = false;
     let mut comment = 0;
     std::iter::from_fn(move || {
-        while at < bytes.len() {
+        while let Some(&byte) = bytes.get(at) {
+            if byte == b' ' {
+                at += 1;
+                continue;
+            }
             let start = at;
             let next = bytes.get(at + 1).copied();
-            match bytes[at] {
+            match byte {
                 b'a'..=b'z' | b'A'..=b'Z' | b'_' => {
                     at = word(at);
                     let place = if start < comment {

@@ -368,6 +368,7 @@ impl Binary {
         if addresses.is_empty() {
             return Ok(Vec::new());
         }
+        self.symbols();
         let declared = self.declared_signatures(deadline)?;
         self.prepare_summaries(deadline)?;
         // The analyses a cache holds come with the structures.
@@ -445,6 +446,7 @@ impl Binary {
     /// the pointer flow between all of them, so that a function prints them
     /// alike whatever else a request asks for.
     pub(super) fn sharing(&mut self, deadline: Option<Instant>) -> Result<Arc<Sharing>> {
+        self.symbols();
         if let Some(sharing) = self.held_sharing() {
             return Ok(sharing);
         }

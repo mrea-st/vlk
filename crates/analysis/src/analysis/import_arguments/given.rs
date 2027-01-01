@@ -59,73 +59,110 @@ fn left_within(program: &Program, stmt: &Stmt, passes: u8) -> FloatLeft {
     left.get_or((target, passes), || left_by(program, target, passes))
 }
 
-/// `site`, a call in `blocks`, with the registers that another call left changed told apart
-/// from those it may have returned a value in. Where `shown`, an import that nothing declares
-/// returns a second word only if a caller reads one, and pairs of registers are left alone:
-/// they are inferred from what this finds.
-pub(super) fn holding_results(
-    program: &Program,
+/// The registers of a function's calls in which another call may have returned a value, whose
+/// declaration or code does not tell otherwise.
+pub(super) struct Results<'a> {
+    program: &'a Program,
     convention: Convention,
-    blocks: &[Block],
-    cfg: &LazyCell<Cfg, impl FnOnce() -> Cfg>,
-    shown: bool,
-    mut site: Site,
-) -> Site {
-    for (at, register) in convention.arguments().iter().enumerate() {
-        if matches!(site.integers.get(at), Some(Register::Lost | Register::Held))
-            && convention.integer_results().contains(register)
-            && may_return_in(program, (blocks, cfg), &site, *register, shown)
-        {
-            site.integers[at] = Register::Given;
-        }
-    }
-    site
+    blocks: &'a [Block],
+    cfg: Lazy<'a, Cfg>,
+    /// Where the calls of each address are, for every way the code is laid out.
+    calls: Lazy<'a, FxHashMap<Option<u64>, Vec<At>>>,
 }
 
-/// Whether what `register` holds at `site`, a call in `blocks`, may be a result of another
-/// call, whose declaration or code does not tell otherwise.
-fn may_return_in(
-    program: &Program,
-    (blocks, cfg): (&[Block], &Cfg),
-    site: &Site,
-    register: RegisterIndex,
-    shown: bool,
-) -> bool {
-    let image = program.image();
-    let is_site = |stmt: &Stmt| stmt.call().is_some() && stmt.at == site.at;
-    let mut pending: Vec<At> = (blocks.iter().enumerate())
-        .filter_map(|(index, block)| Some((index, block.stmts.iter().position(is_site)?)))
-        .collect();
-    let mut seen = FxHashSet::default();
-    while let Some((index, end)) = pending.pop() {
-        let changes = |stmt: &&Stmt| {
-            let mut changed = false;
-            for_each_source(image, &[register], stmt, (0, 0), |_, _| changed = true);
-            changed
-        };
-        let before = &blocks[index].stmts[..end];
-        if let Some(stmt) = before.iter().rev().find(changes) {
-            if let Some(call) = stmt.call() {
-                let results = call.convention.integer_results();
-                let place = results.iter().position(|result| *result == register);
-                let returned = |place| match returned_words(program, stmt) {
-                    Some(words) => place < words,
-                    None => place != 1 || leaves_second(program, stmt, shown),
-                };
-                if place.is_some_and(returned) {
-                    return true;
+type Lazy<'a, T> = LazyCell<T, Box<dyn FnOnce() -> T + 'a>>;
+
+impl<'a> Results<'a> {
+    pub(super) fn of(program: &'a Program, convention: Convention, blocks: &'a [Block]) -> Self {
+        let calls = || {
+            let mut calls: FxHashMap<Option<u64>, Vec<At>> = FxHashMap::default();
+            for (index, block) in blocks.iter().enumerate() {
+                for (position, stmt) in block.stmts.iter().enumerate() {
+                    if stmt.call().is_some() {
+                        let places = calls.entry(stmt.at).or_default();
+                        if places.last().is_none_or(|(last, _)| *last != index) {
+                            places.push((index, position));
+                        }
+                    }
                 }
             }
-            continue;
+            calls
+        };
+        Self {
+            program,
+            convention,
+            blocks,
+            cfg: LazyCell::new(Box::new(|| Cfg::normal(blocks))),
+            calls: LazyCell::new(Box::new(calls)),
         }
-        let before = cfg.predecessors[index].iter().copied();
-        pending.extend(
-            before
-                .filter(|index| seen.insert(*index))
-                .map(|index| (index, blocks[index].stmts.len())),
-        );
     }
-    false
+
+    /// The registers for integers that another call left changed before `site` but may have
+    /// returned a value in, by their place from the lowest bit. Where `shown`, an import that
+    /// nothing declares returns a second word only if a caller reads one, and pairs of
+    /// registers are left alone: they are inferred from what this finds.
+    pub(super) fn at(&self, site: &Site, shown: bool) -> u16 {
+        let registers = self.convention.arguments().iter().zip(&site.integers);
+        registers
+            .enumerate()
+            .filter(|(_, (register, state))| {
+                matches!(state, Register::Lost | Register::Held)
+                    && self.convention.integer_results().contains(register)
+                    && self.may_return_in(site, **register, shown)
+            })
+            .fold(0, |found, (place, _)| found | 1 << place)
+    }
+
+    /// `site` with those registers told apart from what is only left there.
+    pub(super) fn holding(&self, mut site: Site, shown: bool) -> Site {
+        let found = self.at(&site, shown);
+        // Only the first registers return anything.
+        for (place, state) in site.integers.iter_mut().take(16).enumerate() {
+            if found >> place & 1 != 0 {
+                *state = Register::Given;
+            }
+        }
+        site
+    }
+
+    /// Whether what `register` holds at `site` may be a result of another call.
+    fn may_return_in(&self, site: &Site, register: RegisterIndex, shown: bool) -> bool {
+        let Self {
+            program, blocks, ..
+        } = *self;
+        let image = program.image();
+        let mut pending = self.calls.get(&site.at).cloned().unwrap_or_default();
+        let mut seen = FxHashSet::default();
+        while let Some((index, end)) = pending.pop() {
+            let changes = |stmt: &&Stmt| {
+                let mut changed = false;
+                for_each_source(image, &[register], stmt, (0, 0), |_, _| changed = true);
+                changed
+            };
+            let before = &blocks[index].stmts[..end];
+            if let Some(stmt) = before.iter().rev().find(changes) {
+                if let Some(call) = stmt.call() {
+                    let results = call.convention.integer_results();
+                    let place = results.iter().position(|result| *result == register);
+                    let returned = |place| match returned_words(program, stmt) {
+                        Some(words) => place < words,
+                        None => place != 1 || leaves_second(program, stmt, shown),
+                    };
+                    if place.is_some_and(returned) {
+                        return true;
+                    }
+                }
+                continue;
+            }
+            let before = self.cfg.predecessors[index].iter().copied();
+            pending.extend(
+                before
+                    .filter(|index| seen.insert(*index))
+                    .map(|index| (index, blocks[index].stmts.len())),
+            );
+        }
+        false
+    }
 }
 
 /// Whether the function that `stmt` calls may leave a second integer result, as far as its

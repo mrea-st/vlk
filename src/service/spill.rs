@@ -1,26 +1,143 @@
 use rustc_hash::FxHashMap;
 use std::fs::File;
-use std::io::{Cursor, Read, Seek, SeekFrom, Write};
+use std::io::Write;
 use std::path::PathBuf;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::cache::Analyses;
 use crate::analysis::Analysis;
 use crate::error::{Error, LiftError, Result};
 
+/// How many bytes are copied at once.
+const COPIED: u64 = 1 << 20;
+
 /// Analyses kept out of memory until they are asked for, one after the other in a file.
 pub(super) struct Spill {
-    /// The file, removed with this.
-    path: Option<PathBuf>,
-    file: Mutex<Box<dyn Bytes>>,
+    bytes: Bytes,
     stored: Mutex<FxHashMap<u64, Stored>>,
     /// Those an earlier process made.
     saved: Vec<Analyses>,
 }
 
-trait Bytes: Read + Write + Seek + Send {}
+enum Bytes {
+    /// Written and read by any number of threads at once, each at a place of its own.
+    File {
+        /// It is removed with this.
+        path: PathBuf,
+        file: File,
+        length: AtomicU64,
+    },
+    Memory(Mutex<Vec<u8>>),
+}
 
-impl<T: Read + Write + Seek + Send> Bytes for T {}
+impl Bytes {
+    /// In a new file, or in memory where none can be made.
+    fn new() -> Self {
+        // A browser has no files, and the standard library panics where it is asked for the
+        // directory of temporary ones.
+        let made = (!cfg!(target_family = "wasm")).then(|| {
+            let stem = std::env::temp_dir().join("vlk");
+            crate::replace::unused(stem.as_os_str(), |path| File::create_new(path))
+        });
+        match made {
+            Some(Ok((path, file))) => Self::File {
+                path,
+                file,
+                length: AtomicU64::new(0),
+            },
+            _ => Self::Memory(Mutex::default()),
+        }
+    }
+
+    fn length(&self) -> u64 {
+        match self {
+            Self::File { length, .. } => length.load(Ordering::Relaxed),
+            Self::Memory(bytes) => bytes.lock().expect("spill lock").len() as u64,
+        }
+    }
+
+    /// Adds `bytes` at the end and gives where they start.
+    fn append(&self, bytes: &[u8]) -> std::io::Result<u64> {
+        match self {
+            Self::File { file, length, .. } => {
+                let start = length.fetch_add(bytes.len() as u64, Ordering::Relaxed);
+                write_at(file, bytes, start)?;
+                Ok(start)
+            }
+            Self::Memory(held) => {
+                let mut held = held.lock().expect("spill lock");
+                let start = held.len() as u64;
+                held.extend(bytes);
+                Ok(start)
+            }
+        }
+    }
+
+    fn read(&self, start: u64, len: usize) -> std::io::Result<Vec<u8>> {
+        match self {
+            Self::File { file, .. } => {
+                let mut bytes = vec![0; len];
+                read_at(file, &mut bytes, start)?;
+                Ok(bytes)
+            }
+            Self::Memory(held) => {
+                let held = held.lock().expect("spill lock");
+                let start = start as usize;
+                let bytes = held.get(start..start.saturating_add(len));
+                bytes
+                    .map(<[u8]>::to_vec)
+                    .ok_or_else(|| std::io::ErrorKind::UnexpectedEof.into())
+            }
+        }
+    }
+}
+
+#[cfg(unix)]
+fn write_at(file: &File, bytes: &[u8], start: u64) -> std::io::Result<()> {
+    std::os::unix::fs::FileExt::write_all_at(file, bytes, start)
+}
+
+#[cfg(unix)]
+fn read_at(file: &File, bytes: &mut [u8], start: u64) -> std::io::Result<()> {
+    std::os::unix::fs::FileExt::read_exact_at(file, bytes, start)
+}
+
+#[cfg(not(any(unix, windows)))]
+fn write_at(_: &File, _: &[u8], _: u64) -> std::io::Result<()> {
+    Err(std::io::ErrorKind::Unsupported.into())
+}
+
+#[cfg(not(any(unix, windows)))]
+fn read_at(_: &File, _: &mut [u8], _: u64) -> std::io::Result<()> {
+    Err(std::io::ErrorKind::Unsupported.into())
+}
+
+#[cfg(windows)]
+fn write_at(file: &File, mut bytes: &[u8], mut start: u64) -> std::io::Result<()> {
+    while !bytes.is_empty() {
+        let written = std::os::windows::fs::FileExt::seek_write(file, bytes, start)?;
+        if written == 0 {
+            return Err(std::io::ErrorKind::WriteZero.into());
+        }
+        bytes = &bytes[written..];
+        start += written as u64;
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn read_at(file: &File, mut bytes: &mut [u8], mut start: u64) -> std::io::Result<()> {
+    while !bytes.is_empty() {
+        let read = std::os::windows::fs::FileExt::seek_read(file, bytes, start)?;
+        if read == 0 {
+            return Err(std::io::ErrorKind::UnexpectedEof.into());
+        }
+        bytes = &mut bytes[read..];
+        start += read as u64;
+    }
+    Ok(())
+}
 
 #[derive(Clone)]
 enum Stored {
@@ -31,19 +148,8 @@ enum Stored {
 impl Spill {
     /// One in a new file, or in memory where none can be made.
     pub(super) fn new() -> Self {
-        // A browser has no files, and the standard library panics where it is asked for the
-        // directory of temporary ones.
-        let made = (!cfg!(target_family = "wasm")).then(|| {
-            let stem = std::env::temp_dir().join("vlk");
-            crate::replace::unused(stem.as_os_str(), |path| File::create_new(path))
-        });
-        let (path, file): (_, Box<dyn Bytes>) = match made {
-            Some(Ok((path, file))) => (Some(path), Box::new(file)),
-            _ => (None, Box::new(Cursor::new(Vec::new()))),
-        };
         Self {
-            path,
-            file: Mutex::new(file),
+            bytes: Bytes::new(),
             stored: Mutex::default(),
             saved: Vec::new(),
         }
@@ -71,16 +177,17 @@ impl Spill {
     }
 
     /// The bytes [`Self::copy`] writes.
-    pub(super) fn length(&self) -> std::io::Result<u64> {
-        let mut file = self.file.lock().expect("spill file lock");
-        file.seek(SeekFrom::End(0))
+    pub(super) fn length(&self) -> u64 {
+        self.bytes.length()
     }
 
     /// Writes every analysis made here to `to`.
     pub(super) fn copy(&self, to: &mut File) -> std::io::Result<()> {
-        let mut file = self.file.lock().expect("spill file lock");
-        file.seek(SeekFrom::Start(0))?;
-        std::io::copy(&mut *file, to).map(|_| ())
+        let length = self.length();
+        for start in (0..length).step_by(COPIED as usize) {
+            to.write_all(&self.read(start, COPIED.min(length - start) as usize)?)?;
+        }
+        Ok(())
     }
 
     pub(super) fn store(&self, addr: u64, analysis: &Result<Analysis, LiftError>) -> Result<()> {
@@ -114,32 +221,27 @@ impl Spill {
     }
 
     fn append(&self, bytes: &[u8]) -> std::io::Result<Stored> {
-        let mut file = self.file.lock().expect("spill file lock");
-        let start = file.seek(SeekFrom::End(0))?;
-        file.write_all(bytes)?;
         let len = bytes.len();
+        let start = self.bytes.append(bytes)?;
         Ok(Stored::At { start, len })
     }
 
     pub(super) fn read(&self, start: u64, len: usize) -> std::io::Result<Vec<u8>> {
-        let mut bytes = vec![0; len];
-        let mut file = self.file.lock().expect("spill file lock");
-        file.seek(SeekFrom::Start(start))?;
-        file.read_exact(&mut bytes)?;
-        Ok(bytes)
+        self.bytes.read(start, len)
     }
 
     fn error(&self, source: std::io::Error) -> Error {
-        Error::Io {
-            path: self.path.clone().unwrap_or_default(),
-            source,
-        }
+        let path = match &self.bytes {
+            Bytes::File { path, .. } => path.clone(),
+            Bytes::Memory(_) => PathBuf::new(),
+        };
+        Error::Io { path, source }
     }
 }
 
 impl Drop for Spill {
     fn drop(&mut self) {
-        if let Some(path) = &self.path {
+        if let Bytes::File { path, .. } = &self.bytes {
             let _ = std::fs::remove_file(path);
         }
     }

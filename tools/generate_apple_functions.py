@@ -171,8 +171,9 @@ def main():
     sdk = args.sdk or subprocess.run(["xcrun", "--show-sdk-path"], capture_output=True, text=True, check=True).stdout.strip()
     (arm, names), (x64, _) = (declarations(args.clang, sdk, target) for target in TARGETS)
     # The C library's own have a table with the types of its headers.
-    known = json.loads((PROTOTYPES / "macos.json").read_text())["targets"]["macos"]["functions"]
-    functions = {name: text for name, text in arm.items() if x64.get(name) == text and name not in known}
+    known = json.loads((PROTOTYPES / "macos.json").read_text())
+    functions = {name: text for name, text in arm.items()
+                 if x64.get(name) == text and f"function {name}" not in known}
     # One function on each line in the order of the names, which vlk searches without reading the rest.
     lines = [json.dumps(name) + ":" + json.dumps([text, *names.get(name, [])], separators=(",", ":"))
              for name, text in sorted(functions.items())]

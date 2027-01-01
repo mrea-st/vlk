@@ -8,6 +8,7 @@ repository.workspace = true
 description = "Library and system call prototypes of the vlk decompiler"
 
 [dependencies]
+hashbrown.workspace = true
 object.workspace = true
 rustc-hash.workspace = true
 serde.workspace = true

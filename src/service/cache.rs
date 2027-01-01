@@ -171,7 +171,7 @@ impl Analyses {
 /// The analyses in `spill` as one run of bytes, for [`Analyses::unpacked`].
 pub(super) fn packed(spill: &Spill) -> Option<Vec<u8>> {
     let (places, _) = saved_analyses(spill)?;
-    let analyses = spill.read(0, spill.length().ok()?.try_into().ok()?).ok()?;
+    let analyses = spill.read(0, spill.length().try_into().ok()?).ok()?;
     let length = (places.len() as u64).to_le_bytes();
     Some([&length[..], &places, &analyses].concat())
 }
@@ -565,7 +565,7 @@ enum Following<'a> {
 impl Following<'_> {
     fn length(&self) -> Option<u64> {
         match self {
-            Self::Made(spill) => spill.length().ok(),
+            Self::Made(spill) => Some(spill.length()),
             Self::Kept(file) => {
                 let mut file = file;
                 let start = file.stream_position().ok()?;

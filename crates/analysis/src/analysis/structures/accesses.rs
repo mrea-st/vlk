@@ -123,6 +123,18 @@ impl Place {
         !self.unscaled && !self.scales.contains(&0)
     }
 
+    /// What divides both `scale` and everything its indexes are scaled by.
+    fn scale(&self, scale: u64) -> u64 {
+        self.scales.iter().copied().fold(scale, gcd)
+    }
+
+    fn split(&self) -> Split {
+        Split {
+            base: self.base,
+            constant: self.constant,
+        }
+    }
+
     fn fixed(&self) -> bool {
         self.scales.is_empty() && !self.unscaled
     }
@@ -902,6 +914,7 @@ impl Accesses {
         direct: bool,
         indexes: &Indexes,
     ) -> Option<Strides> {
+        let mut scale = 0;
         let touched = self
             .through(&sources.holders)
             .into_iter()
@@ -912,14 +925,20 @@ impl Accesses {
                         indexes.at(ir, register, access.at).map(|(_, scale)| scale)
                     })
                     .filter(Place::steps_by_elements)?;
-                Some((place, access.width, access.signed))
+                scale = place.scale(scale);
+                Some((place.split(), access.width, access.signed))
             })
-            .collect::<Option<_>>()?;
+            .collect::<Option<Vec<_>>>()?;
+        let definitions = sources.definitions.iter().map(|(register, places)| {
+            scale = places.iter().fold(scale, |scale, place| place.scale(scale));
+            (*register, each_once(places.iter().map(Place::split)))
+        });
         Some(Strides {
             param: register,
             direct,
-            definitions: sources.definitions.clone(),
-            touched,
+            definitions: definitions.collect(),
+            touched: each_once(touched),
+            scale,
             pointer: self.pointer,
         })
     }
@@ -1349,26 +1368,32 @@ struct Array {
 pub(crate) struct Strides {
     param: RegisterIndex,
     direct: bool,
-    definitions: BTreeMap<RegisterIndex, Vec<Place>>,
-    touched: Vec<(Place, u8, Option<bool>)>,
+    /// By register, ascending.
+    definitions: Box<[(RegisterIndex, Box<[Split]>)]>,
+    touched: Box<[(Split, u8, Option<bool>)]>,
+    /// The greatest number that divides what every index in them is scaled by.
+    scale: u64,
     pointer: u8,
 }
 
-impl Strides {
-    fn splits(&self) -> impl Iterator<Item = &Place> {
-        self.touched
-            .iter()
-            .map(|(split, _, _)| split)
-            .chain(self.definitions.values().flatten())
-    }
+/// The pointer an address adds to, and the constant it adds.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+struct Split {
+    base: Base,
+    constant: i64,
+}
 
+/// `items` in order, each where it comes first.
+fn each_once<T: Copy + Eq + std::hash::Hash>(items: impl IntoIterator<Item = T>) -> Box<[T]> {
+    let mut seen = FxHashSet::default();
+    let items = items.into_iter().filter(|item| seen.insert(*item));
+    items.collect()
+}
+
+impl Strides {
     /// The fields of an element `size` bytes long.
     pub(in crate::analysis) fn with_size(&self, size: u64) -> Option<Vec<(u64, CType)>> {
-        if !(2..=MAX_STRUCTURE_SIZE).contains(&size)
-            || self
-                .splits()
-                .any(|split| split.scales.iter().any(|scale| !scale.is_multiple_of(size)))
-        {
+        if !(2..=MAX_STRUCTURE_SIZE).contains(&size) || !self.scale.is_multiple_of(size) {
             return None;
         }
         self.arrange(size, 0).map(|array| array.fields)
@@ -1382,15 +1407,11 @@ impl Strides {
     /// The fields must sit where C would place them, so that the size is the
     /// structure's own and indexing by it moves as the code does.
     fn array(&self, minimum: usize) -> Option<Array> {
-        let scale = self
-            .splits()
-            .flat_map(|split| split.scales.iter().copied())
-            .fold(0, gcd);
         let sizes = 2..=MAX_STRUCTURE_SIZE;
-        if scale != 0 {
+        if self.scale != 0 {
             return sizes
-                .contains(&scale)
-                .then(|| self.arrange(scale, minimum))
+                .contains(&self.scale)
+                .then(|| self.arrange(self.scale, minimum))
                 .flatten();
         }
         // Without an index, the steps of a loop's pointer give the size, or a
@@ -1508,14 +1529,14 @@ impl Strides {
             fields: layout.fields,
             elements: self
                 .definitions
-                .keys()
-                .filter(|register| phases[&Base::Register(**register)] == 0)
-                .copied()
+                .iter()
+                .map(|(register, _)| *register)
+                .filter(|register| phases[&Base::Register(*register)] == 0)
                 .collect(),
             phases: self
                 .definitions
-                .keys()
-                .filter_map(|register| {
+                .iter()
+                .filter_map(|(register, _)| {
                     let phase = phases[&Base::Register(*register)];
                     (phase != 0).then_some((*register, phase))
                 })

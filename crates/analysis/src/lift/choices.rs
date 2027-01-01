@@ -294,10 +294,6 @@ impl Condition {
         }
     }
 
-    fn reads(&self, register: RegisterIndex) -> bool {
-        reads_register(&self.lhs, register) || reads_register(&self.rhs, register)
-    }
-
     /// The same of what `copies` are of.
     fn of_copied(&self, copies: &[(RegisterIndex, Expr)]) -> Self {
         Self::new(
@@ -314,7 +310,8 @@ struct Conditions {
     all: Vec<Condition>,
     /// How many branches and choices depend on each.
     count: Vec<usize>,
-    read: FxHashSet<RegisterIndex>,
+    /// The conditions that read each register, by their bits.
+    readers: FxHashMap<RegisterIndex, u64>,
     /// The condition each branch and choice depends on, by its place, and whether it takes the
     /// branch or the first value where that holds.
     sites: FxHashMap<(usize, usize), (usize, bool)>,
@@ -344,8 +341,12 @@ impl Conditions {
                 && !reads_memory(&condition.lhs)
                 && !reads_memory(&condition.rhs);
             known.then(|| {
-                collect_reads(&condition.lhs, &mut self.read);
-                collect_reads(&condition.rhs, &mut self.read);
+                let mut read = FxHashSet::default();
+                collect_reads(&condition.lhs, &mut read);
+                collect_reads(&condition.rhs, &mut read);
+                for register in read {
+                    *self.readers.entry(register).or_default() |= 1 << self.all.len();
+                }
                 self.all.push(condition);
                 (self.all.len() - 1, true)
             })
@@ -354,10 +355,11 @@ impl Conditions {
 
     fn find(&self, condition: &Condition) -> Option<(usize, bool)> {
         self.all.iter().enumerate().find_map(|(id, known)| {
-            let same = (known.width, &known.lhs, &known.rhs)
-                == (condition.width, &condition.lhs, &condition.rhs);
             let equal = known.cond == condition.cond;
-            (same && (equal || known.cond == condition.cond.invert())).then_some((id, equal))
+            let same = (equal || known.cond == condition.cond.invert())
+                && (known.width, &known.lhs, &known.rhs)
+                    == (condition.width, &condition.lhs, &condition.rhs);
+            same.then_some((id, equal))
         })
     }
 
@@ -365,7 +367,7 @@ impl Conditions {
     fn recurs(&self, at: (usize, usize)) -> bool {
         let site = self.sites.get(&at);
         site.is_some_and(|(id, _)| {
-            self.count[*id] > 1 || self.read.iter().any(|read| is_temp(*read))
+            self.count[*id] > 1 || self.readers.keys().any(|read| is_temp(*read))
         })
     }
 
@@ -373,14 +375,17 @@ impl Conditions {
     /// the registers whose copies it reads.
     fn get(&self, known: &Known, id: usize) -> Option<bool> {
         known.get(id).or_else(|| {
-            let condition = &self.all[id];
             let mut copies = known.copies.iter();
-            if !copies.any(|(copy, _)| condition.reads(*copy)) {
+            if !copies.any(|(copy, _)| self.readers_of(*copy) >> id & 1 != 0) {
                 return None;
             }
-            let (id, same) = self.find(&condition.of_copied(&known.copies))?;
+            let (id, same) = self.find(&self.all[id].of_copied(&known.copies))?;
             Some(known.get(id)? == same)
         })
+    }
+
+    fn readers_of(&self, register: RegisterIndex) -> u64 {
+        self.readers.get(&register).copied().unwrap_or_default()
     }
 
     /// Whether the condition at `at` holds, by what is `known`.
@@ -400,7 +405,9 @@ impl Conditions {
     /// Takes `known` past `stmt`, which is no call.
     fn pass(&self, known: &mut Known, stmt: &Stmt) {
         for_each_write(stmt, |written| {
-            if known.copies.is_empty() && !self.read.contains(&written) {
+            let readers = self.readers_of(written);
+            if known.copies.is_empty() {
+                known.forget(readers);
                 return;
             }
             // What a register held is known of the copies that stay.
@@ -417,16 +424,12 @@ impl Conditions {
             }
             (known.copies)
                 .retain(|(copy, value)| *copy != written && !reads_register(value, written));
-            for (id, condition) in self.all.iter().enumerate() {
-                if condition.reads(written) {
-                    known.forget(id);
-                }
-            }
+            known.forget(readers);
         });
         if let StmtKind::Assign { dest, value } = &stmt.kind
             && is_temp(dest.index)
             && !reads_memory(value)
-            && self.read.contains(&dest.index)
+            && self.readers.contains_key(&dest.index)
         {
             known.copies.push((dest.index, value.clone()));
             known.copies.sort_unstable_by_key(|(copy, _)| *copy);
@@ -468,7 +471,7 @@ struct Known {
 
 impl Known {
     fn set(&mut self, id: usize, holds: bool) {
-        self.forget(id);
+        self.forget(1 << id);
         if holds {
             self.holding |= 1 << id;
         } else {
@@ -484,9 +487,9 @@ impl Known {
         }
     }
 
-    fn forget(&mut self, id: usize) {
-        self.holding &= !(1 << id);
-        self.failing &= !(1 << id);
+    fn forget(&mut self, conditions: u64) {
+        self.holding &= !conditions;
+        self.failing &= !conditions;
     }
 }
 

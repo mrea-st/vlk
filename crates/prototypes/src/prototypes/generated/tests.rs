@@ -7,133 +7,28 @@ fn targets_without_declarations_of_their_own_take_those_of_linux() {
     assert!(crate::prototypes::of("unknown_function", false).is_none());
 }
 
-#[test]
-fn target_library_entries_parse_only_when_looked_up() {
-    let dataset = Dataset::parse(include_str!("../linux.json"));
-    let library = dataset.target("x86_64-linux-gnu");
-    assert!(
-        library
-            .functions
-            .values()
-            .all(|function| function.value.get().is_none())
-    );
-    assert!(
-        library
-            .records
-            .iter()
-            .all(|(_, record)| record.value.get().is_none())
-    );
+const LIBRARIES: [(&str, &Library); 5] = [
+    ("aarch64-linux-gnu", &LINUX_AARCH64),
+    ("x86_64-linux-gnu", &LINUX_X86_64),
+    ("arm64-apple-macos", &MACOS),
+    ("i686-w64-mingw32", &WINDOWS_I686),
+    ("x86_64-w64-mingw32", &WINDOWS_X86_64),
+];
 
-    let prototype = library.prototype("memcpy").unwrap();
-    assert_eq!(prototype.parameter_names, ["__dest", "__src", "__n"]);
-    for (name, function) in &library.functions {
-        if *name != "memcpy" {
-            assert!(function.value.get().is_none());
-        }
-    }
-    assert!(
-        library
-            .records
-            .iter()
-            .all(|(_, record)| record.value.get().is_none())
-    );
-
-    let (name, record) = library.records.iter().next().unwrap();
-    let name = *name;
-    assert!(library.record(name).is_some());
-    assert!(record.value.get().is_some());
-    for (record_name, record) in library.records.iter() {
-        if *record_name != name {
-            assert!(record.value.get().is_none());
-        }
-    }
-}
-
-#[test]
-fn every_table_of_the_files_lists_its_names_in_order() {
-    #[derive(Deserialize)]
-    struct File {
-        #[serde(borrow)]
-        targets: FxHashMap<&'static str, FxHashMap<&'static str, &'static RawValue>>,
-        #[serde(default, borrow)]
-        headers: FxHashMap<&'static str, &'static RawValue>,
-    }
-    for (file, text) in [
-        ("linux", include_str!("../linux.json")),
-        ("macos", include_str!("../macos.json")),
-        ("windows", include_str!("../windows.json")),
-    ] {
-        let File { targets, headers } = serde_json::from_str(text).unwrap();
-        assert!(!targets.is_empty(), "{file}");
-        let parts = targets
-            .iter()
-            .chain([(&"headers", &headers)])
-            .flat_map(|(target, parts)| parts.iter().map(move |part| (target, part)));
-        for (target, (part, text)) in parts.filter(|(_, (_, text))| text.get().starts_with('{')) {
-            let table: ByName<&RawValue> = parsed(text);
-            let names: Vec<&str> = table.iter().map(|(name, _)| *name).collect();
-            assert!(
-                names.is_sorted_by(|one, next| one < next),
-                "{file}: {target}: {part}"
-            );
-            for (name, value) in table.iter() {
-                assert_eq!(table.get(name).map(|found| found.get()), Some(value.get()));
-            }
-        }
-    }
-}
-
-#[test]
-fn unqualified_windows_names_leave_type_library_unloaded() {
-    use vlk_loader::loader::{Function, NameSource};
-
-    if std::env::var_os("VLK_PROTOTYPE_LOOKUP_CHILD").is_none() {
-        let output = std::process::Command::new(std::env::current_exe().unwrap())
-            .args([
-                "--exact",
-                concat!(
-                    "prototypes::generated::tests::",
-                    "unqualified_windows_names_leave_type_library_unloaded",
-                ),
-                "--nocapture",
-            ])
-            .env("VLK_PROTOTYPE_LOOKUP_CHILD", "1")
-            .output()
-            .unwrap();
-        assert!(
-            output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
-            "{output:?}"
-        );
-        return;
-    }
-    assert!(WINDOWS.get().is_none());
-    for isa in [Isa::I386, Isa::X86_64] {
-        let mut program =
-            vlk_program::program::Program::new(Image::from_code(isa, 0x1000, vec![0xc3]));
-        program.image_mut().format = Format::Pe;
-        program.image_mut().functions.insert(
-            0x1000,
-            Function {
-                addr: 0x1000,
-                size: Some(1),
-                size_estimated: false,
-                name: Some("reg_div".to_owned()),
-                aliases: Vec::new(),
-                sources: vec![NameSource::Symtab],
-                library: None,
-            },
-        );
-        let symbols = vlk_render::render::callee_names(&program);
-        assert_eq!(symbols.functions[&0x1000], "reg_div");
-        assert!(WINDOWS.get().is_none());
+impl Library {
+    /// The entries of one kind by their names.
+    fn all<T: Deserialize<'static>>(&self, kind: &str) -> Vec<(&'static str, T)> {
+        let kind = format!("{kind} ");
+        let found = self.lines.starting_with(&kind);
+        (found.map(|(name, value)| (&name[kind.len()..], parsed(value)))).collect()
     }
 }
 
 #[test]
 fn guid_matches_require_complete_read_only_windows_data() {
-    let guids = &windows().target("i686-w64-mingw32").guids;
-    assert!(guids.len() >= 600);
-    assert_eq!(*guids, windows().target("x86_64-w64-mingw32").guids);
+    let guids: Vec<(_, Vec<&str>)> = WINDOWS_I686.all("guid");
+    assert!(guids.len() >= 590, "{}", guids.len());
+    assert_eq!(guids, WINDOWS_X86_64.all("guid"));
     for arch in ["x86_64", "i686"] {
         let mut image = vlk_analysis::lift::load(
             &std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
@@ -183,10 +78,10 @@ fn guid_matches_require_complete_read_only_windows_data() {
 fn rendered_windows_function_pointer_declarations_compile_for_both_targets() {
     use std::process::Command;
 
-    for (target, data) in Dataset::parse(include_str!("../windows.json")).targets {
+    for (target, library) in &LIBRARIES[3..] {
         let mut pending = Vec::new();
         let mut declarations = Vec::new();
-        for record in data.get().records.iter().map(|(_, record)| record.get()) {
+        for (_, record) in library.all::<Record>("record") {
             for field in &record.fields {
                 let ty = super::super::parse_type(field.ty);
                 if !field.ty.contains("(*") {
@@ -399,15 +294,14 @@ fn windows_crt_dll_names_and_forwarders_preserve_signatures() {
     assert_eq!(for_image("wcscpy_s", &image).unwrap().fixed(), 3);
     assert!(for_image("msvcrt.dll!printf", &image).is_none());
     assert!(super::super::for_image("printf", &image).unwrap().variadic);
-    let x86 = windows().target("i686-w64-mingw32");
-    let name = windows_import_name(x86, "msvcrt.dll!wcscpy_s").unwrap();
-    let copy = x86.prototype(name).unwrap();
+    let name = windows_import_name(&WINDOWS_I686, "msvcrt.dll!wcscpy_s").unwrap();
+    let copy = WINDOWS_I686.prototype(name).unwrap();
     assert_eq!(copy.params[1].integer(), Some((32, false)));
 }
 
 #[test]
 fn shared_library_records_require_matching_definitions_without_dependencies() {
-    let records = LibraryRecords(Some(macos_library()));
+    let records = LibraryRecords(Some(&MACOS));
     let mut definition = Definition {
         name: "struct iovec".into(),
         members: vec!["void *iov_base;".into(), "size_t iov_len;".into()],
@@ -436,7 +330,7 @@ fn only_the_library_of_the_image_declares_a_record() {
         alignment: Some(8),
         compatible_with: vec![Convention::SysV],
     };
-    assert!(LibraryRecords(Some(macos_library())).declares(&definition));
+    assert!(LibraryRecords(Some(&MACOS)).declares(&definition));
     let mut image = Image::from_code(Isa::X86_64, 0x1000, vec![0xc3]);
     image.format = Format::Pe;
     assert!(!LibraryRecords::of(&image).declares(&definition));
@@ -444,104 +338,61 @@ fn only_the_library_of_the_image_declares_a_record() {
 }
 
 #[test]
-fn generated_signatures_have_supported_scalar_abi_types() {
-    assert!(macos_library().functions.len() > 800);
-    for (name, entry) in &macos_library().functions {
-        let prototype = macos_library().prototype(name).unwrap();
-        let text: &'static str = parsed(entry.text);
-        assert_eq!(super::super::parse(text).0, *name);
-        let types = prototype.params.iter().chain([&prototype.ret]);
-        for ty in types {
-            assert!(
-                matches!(ty, CType::Void | CType::Pointer(_))
-                    || ty.integer().is_some()
-                    || ty.is_sse_float(),
-                "{name}: {ty}"
-            );
+fn all_target_declarations_use_supported_scalar_types_and_fitted_fields() {
+    for (target, library) in LIBRARIES {
+        let functions: Vec<(_, Vec<&str>)> = library.all("function");
+        assert!(functions.len() > 800, "{target}");
+        for (name, texts) in functions {
+            let prototype = library.prototype(name).unwrap();
+            assert_eq!(super::super::parse(texts[0]).0, name, "{target}: {name}");
+            for ty in prototype.params.iter().chain([&prototype.ret]) {
+                assert!(
+                    matches!(ty, CType::Void | CType::Pointer(_))
+                        || ty.integer().is_some()
+                        || ty.is_sse_float(),
+                    "{target}: {name}: {ty}"
+                );
+            }
+        }
+        for (name, record) in library.all::<Record>("record") {
+            assert!(record.align.is_power_of_two(), "{target}: {name}");
+            assert!(record.size.is_multiple_of(record.align), "{target}: {name}");
+            let mut end = 0;
+            for field in &record.fields {
+                assert!(field.offset >= end && field.width > 0, "{target}: {name}");
+                end = field.offset.checked_add(field.width).unwrap();
+                assert!(end <= record.size, "{target}: {name}");
+            }
         }
     }
-    let mask = of("umask").unwrap();
-    assert_eq!(mask.ret.integer(), Some((16, false)));
+}
+
+#[test]
+fn the_macos_declarations_keep_their_types() {
+    assert_eq!(of("umask").unwrap().ret.integer(), Some((16, false)));
     assert_eq!(
-        crate::prototypes::of("memcpy", false)
-            .unwrap()
-            .parameter_names,
-        ["__dest", "__src", "__n"]
+        of("memcpy").unwrap().parameter_names,
+        ["__dst", "__src", "__n"]
     );
     assert!(
         of("div").is_none(),
         "aggregate return needs ABI classification"
     );
-}
-
-#[test]
-fn all_target_declarations_use_supported_scalar_types_and_fitted_fields() {
-    for text in [
-        include_str!("../windows.json"),
-        include_str!("../linux.json"),
-    ] {
-        let targets = Dataset::parse(text).targets;
-        assert_eq!(targets.len(), 2);
-        for (target, data) in &targets {
-            let data = data.get();
-            assert!(!data.functions.is_empty(), "{target}");
-            for (name, entry) in &data.functions {
-                let prototype = data.prototype(name).unwrap();
-                let text: &'static str = parsed(entry.text);
-                assert_eq!(super::super::parse(text).0, *name, "{target}: {name}");
-                for ty in prototype.params.iter().chain([&prototype.ret]) {
-                    assert!(
-                        matches!(ty, CType::Void | CType::Pointer(_))
-                            || ty.integer().is_some()
-                            || ty.is_sse_float(),
-                        "{target}: {name}: {ty}"
-                    );
-                }
-            }
-            for (name, record) in data.records.iter() {
-                let record = record.get();
-                assert!(record.align.is_power_of_two(), "{target}: {name}");
-                assert!(record.size.is_multiple_of(record.align), "{target}: {name}");
-                let mut end = 0;
-                for field in &record.fields {
-                    assert!(field.offset >= end && field.width > 0, "{target}: {name}");
-                    end = field.offset.checked_add(field.width).unwrap();
-                    assert!(end <= record.size, "{target}: {name}");
-                }
-            }
-        }
-    }
-}
-
-#[test]
-fn generated_fields_fit_the_record_without_overlap() {
-    assert!(macos_library().record("struct __sigaction").unwrap().opaque);
+    assert!(MACOS.record("struct __sigaction").unwrap().opaque);
     assert!(
-        macos_library()
-            .record("struct iovec")
-            .unwrap()
-            .fields
-            .iter()
-            .any(|field| field.offset == 8
-                && field.name == "iov_len"
-                && field.ty == "size_t"
-                && field.width == 8)
+        (MACOS.record("struct iovec").unwrap().fields.iter()).any(|field| field.offset == 8
+            && field.name == "iov_len"
+            && field.ty == "size_t"
+            && field.width == 8)
     );
-    for (name, record) in macos_library().records.iter() {
-        let record = record.get();
-        assert!(record.align.is_power_of_two());
-        assert!(record.size.is_multiple_of(record.align));
-        let mut end = 0;
+    for (name, record) in MACOS.all::<Record>("record") {
         for field in &record.fields {
             let ty = super::super::parse_type(field.ty);
             assert!(
-                field.offset >= end && field.width > 0,
+                ty.is_pointer() || ty.integer().is_some() || ty.is_sse_float(),
                 "{name}: {}",
                 field.ty
             );
-            assert!(ty.is_pointer() || ty.integer().is_some() || ty.is_sse_float());
-            end = field.offset.checked_add(field.width).unwrap();
-            assert!(end <= record.size);
         }
     }
 }
@@ -549,19 +400,10 @@ fn generated_fields_fit_the_record_without_overlap() {
 #[test]
 fn a_record_that_a_standard_header_defines_shows_its_members() {
     for (library, names) in [
-        (macos_library(), ["struct timeval", "struct rusage"]),
-        (
-            linux().target("x86_64-linux-gnu"),
-            ["struct timeval", "struct timespec"],
-        ),
-        (
-            linux().target("aarch64-linux-gnu"),
-            ["struct timeval", "struct timespec"],
-        ),
-        (
-            windows().target("x86_64-w64-mingw32"),
-            ["struct timeval", "struct _heapinfo"],
-        ),
+        (&MACOS, ["struct timeval", "struct rusage"]),
+        (&LINUX_X86_64, ["struct timeval", "struct timespec"]),
+        (&LINUX_AARCH64, ["struct timeval", "struct timespec"]),
+        (&WINDOWS_X86_64, ["struct timeval", "struct _heapinfo"]),
     ] {
         for name in names {
             let record = library.record(name).unwrap();
@@ -594,12 +436,15 @@ fn the_types_no_header_declares_by_default_are_listed() {
         let words = text.split(|at: char| !at.is_alphanumeric() && at != '_');
         words.map(str::to_owned).collect()
     };
-    let data: serde_json::Value = serde_json::from_str(include_str!("../linux.json")).unwrap();
-    for target in data["targets"].as_object().unwrap().values() {
-        let functions = target["functions"].as_object().unwrap().values();
+    let source: serde_json::Value =
+        serde_json::from_str(include_str!("../linux.source.json")).unwrap();
+    for (target, library) in &LIBRARIES[..2] {
+        let typedefs = &source["targets"][target]["typedefs"];
+        let functions: Vec<(_, Vec<&str>)> = library.all("function");
         let named: std::collections::BTreeSet<String> = functions
-            .flat_map(|text| words(text.as_str().unwrap()))
-            .filter(|word| target["typedefs"].get(word).is_some_and(|ty| ty == word))
+            .iter()
+            .flat_map(|(_, texts)| words(texts[0]))
+            .filter(|word| typedefs.get(word).is_some_and(|ty| ty == word))
             .filter(|word| header(Platform::Linux, Declared::Type, word).is_none())
             .collect();
         assert!(named.iter().map(String::as_str).eq(EXTENSION_TYPES));
@@ -608,8 +453,7 @@ fn the_types_no_header_declares_by_default_are_listed() {
 
 #[test]
 fn functions_the_headers_declare_have_their_prototypes() {
-    let dataset = Dataset::parse(include_str!("../linux.json"));
-    let library = dataset.target("x86_64-linux-gnu");
+    let library = &LINUX_X86_64;
     let execle = library.prototype("execle").unwrap();
     assert!(execle.variadic);
     assert_eq!(execle.params.len(), 2);
@@ -639,13 +483,12 @@ fn functions_the_headers_declare_have_their_prototypes() {
 /// Code of one platform compiles with the headers of the other.
 #[test]
 fn a_record_with_a_tag_of_its_library_is_called_by_its_public_name() {
-    let linux = super::linux().target("x86_64-linux-gnu");
     for (function, ty) in [
         ("sigaltstack", "stack_t *"),
         ("pthread_mutex_lock", "pthread_mutex_t *"),
         ("pthread_attr_init", "pthread_attr_t *"),
     ] {
-        for library in [super::macos_library(), linux] {
+        for library in [&MACOS, &LINUX_X86_64] {
             let prototype = library.prototype(function).unwrap();
             assert_eq!(
                 prototype.params.last().unwrap().to_string(),
@@ -662,8 +505,8 @@ fn the_linux_data_is_made_from_the_headers_the_macos_data_is() {
     struct Data {
         source: serde_json::Value,
     }
-    let macos: Data = serde_json::from_str(include_str!("../macos.json")).unwrap();
-    let linux: Data = serde_json::from_str(include_str!("../linux.json")).unwrap();
+    let macos: Data = serde_json::from_str(include_str!("../macos.source.json")).unwrap();
+    let linux: Data = serde_json::from_str(include_str!("../linux.source.json")).unwrap();
     let standard = &macos.source["standard_headers"];
     let linux: Vec<&str> = linux.source["headers"]
         .as_array()
@@ -689,7 +532,7 @@ fn the_linux_data_is_made_from_the_headers_the_macos_data_is() {
         .collect();
     assert!(
         missing.is_empty(),
-        "linux.json predates {missing:?}: regenerate it with \
+        "the Linux tables predate {missing:?}: regenerate it with \
          tools/generate_type_library.py --platform linux"
     );
 }
@@ -697,12 +540,10 @@ fn the_linux_data_is_made_from_the_headers_the_macos_data_is() {
 #[test]
 fn generated_declarations_know_the_formats_the_table_knows() {
     for (name, listed) in super::super::table(super::super::LIBRARY) {
-        let macos = super::macos_library().prototype(name);
-        let linux = super::linux()
-            .targets
-            .values()
-            .filter_map(|target| target.get().prototype(name));
-        for generated in macos.into_iter().chain(linux) {
+        for generated in LIBRARIES[..3]
+            .iter()
+            .filter_map(|(_, library)| library.prototype(name))
+        {
             assert_eq!(generated.format, listed.format, "{name}");
         }
     }

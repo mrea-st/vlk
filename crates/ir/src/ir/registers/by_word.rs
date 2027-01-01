@@ -117,14 +117,14 @@ impl Numbered {
         (word & bit != 0).then(|| before + (word & (bit - 1)).count_ones() as usize)
     }
 
-    /// The positions of those that are in `registers` too.
-    pub fn among(&self, registers: Registers) -> impl Iterator<Item = usize> {
-        let words = (0..).step_by(64).zip(registers.words());
-        words.flat_map(|(first, among)| {
-            let (word, before) = self.words.get(first).copied().unwrap_or_default();
-            bits(word & among)
-                .map(move |bit| before + (word & ((1 << bit) - 1)).count_ones() as usize)
-        })
+    /// Calls `see` with the positions of those that are in `registers` too.
+    pub fn for_each_among(&self, registers: Registers, mut see: impl FnMut(usize)) {
+        for (held, among) in self.words.dense.iter().zip(registers.words()) {
+            let (word, before) = *held;
+            for bit in bits(word & among) {
+                see(before + (word & ((1 << bit) - 1)).count_ones() as usize);
+            }
+        }
     }
 }
 

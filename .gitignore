@@ -24,6 +24,7 @@ tests/out*/
 /fuzz/coverage/
 /fuzz/target/
 /tests/__pycache__/
+/tools/__pycache__/
 # Python caches for the signature build tools.
 /tools/signatures/__pycache__/
 

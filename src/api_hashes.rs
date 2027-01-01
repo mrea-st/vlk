@@ -1,5 +1,5 @@
 use rustc_hash::{FxHashMap, FxHashSet};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
 use vlk_arch::arch::RegisterIndex;
 
@@ -8,7 +8,7 @@ use serde::Serialize;
 use crate::addr::Word;
 use crate::emulation::{Memory, MemoryWrite, Options};
 use crate::ir::{BinOp, Call, Cond, Expr, FunctionIr, Stmt, StmtKind};
-use crate::program::{Memo, Program};
+use crate::program::Program;
 
 use crate::types::CType;
 
@@ -297,7 +297,28 @@ impl<'a> Flow<'a> {
 /// The functions so far whose results are used as addresses, with the prepared code of
 /// those that may look them up by a hash: none where no loop compares anything with a
 /// parameter.
-pub(crate) type Resolvers = Memo<u64, Option<Arc<Prepared>>>;
+#[derive(Default)]
+pub(crate) struct Resolvers(Mutex<FxHashMap<u64, Arc<Known>>>);
+
+type Known = OnceLock<Option<Arc<Prepared>>>;
+
+impl Resolvers {
+    fn get(&self, addr: u64) -> Option<Option<Arc<Prepared>>> {
+        self.known(addr).get().cloned()
+    }
+
+    /// Prepares the code of the function at `addr`, where it may look an address up by a
+    /// hash. Large functions take long, so threads that ask at once wait for the first.
+    fn remember(&self, addr: u64, ir: FunctionIr) -> Option<Arc<Prepared>> {
+        let known = self.known(addr);
+        known.get_or_init(|| resolver(addr, ir)).clone()
+    }
+
+    fn known(&self, addr: u64) -> Arc<Known> {
+        let mut known = self.0.lock().expect("resolvers lock");
+        Arc::clone(known.entry(addr).or_default())
+    }
+}
 
 /// The code of a function as analyzed before, where that is kept.
 pub(crate) type Kept<'a> = &'a dyn Fn(u64) -> Option<FunctionIr>;
@@ -517,24 +538,22 @@ struct Search<'a> {
 fn may_look_up(resolvers: &Resolvers, kept: Kept<'_>, addr: u64) -> bool {
     match resolvers.get(addr) {
         Some(known) => known.is_some(),
-        None => kept(addr).is_none_or(|ir| remember(resolvers, addr, ir).is_some()),
+        None => kept(addr).is_none_or(|ir| resolvers.remember(addr, ir).is_some()),
     }
 }
 
-/// Prepares the code of the function at `addr`, where it may look an address up by a hash.
-fn remember(resolvers: &Resolvers, addr: u64, ir: FunctionIr) -> Option<Arc<Prepared>> {
-    let prepared = prepare(ir).filter(|prepared| {
-        let flow = Flow::new(&prepared.ir);
-        let resolver = Resolver {
-            addr,
-            prepared,
-            flow: &flow,
-        };
-        !comparisons(&resolver).is_empty()
-    });
-    let prepared = prepared.map(Arc::new);
-    resolvers.insert(addr, prepared.clone());
-    prepared
+/// The prepared code of the function at `addr`, where it may look an address up by a hash.
+fn resolver(addr: u64, ir: FunctionIr) -> Option<Arc<Prepared>> {
+    let prepared = prepare(ir)?;
+    let flow = Flow::new(&prepared.ir);
+    let resolver = Resolver {
+        addr,
+        prepared: &prepared,
+        flow: &flow,
+    };
+    let looks_up = !comparisons(&resolver).is_empty();
+    drop(flow);
+    looks_up.then(|| Arc::new(prepared))
 }
 
 /// A direct call whose result is used as an address, and where that use is reported.
@@ -642,7 +661,8 @@ impl Search<'_> {
             let analysis = crate::analysis::analyze(self.program, function, self.deadline);
             Some(analysis.ok()?.ir)
         };
-        remember(self.resolvers, addr, (self.kept)(addr).or_else(analyzed)?)
+        self.resolvers
+            .remember(addr, (self.kept)(addr).or_else(analyzed)?)
     }
 
     /// The names whose hashes, as `routine` computes them, are the one looked for.
@@ -759,16 +779,7 @@ fn repeats(program: &Program, addr: u64) -> bool {
     let Some(size) = function.size else {
         return true;
     };
-    program.facts().loops.get_or(addr, || {
-        let summaries = |called| crate::analysis::summary(program, called);
-        crate::analysis::lifts::lift_with(program, addr, size, &FxHashSet::default(), &summaries)
-            .is_ok_and(|blocks| {
-                crate::ir::cfg::Cfg::normal(&blocks)
-                    .loops()
-                    .iter()
-                    .any(Option::is_some)
-            })
-    })
+    crate::analysis::lifts::repeats(program, addr, size)
 }
 
 fn parameter_position(value: &Expr, resolver: &Resolver<'_>) -> Option<usize> {

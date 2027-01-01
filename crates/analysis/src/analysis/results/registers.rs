@@ -437,6 +437,19 @@ fn second_left_within(program: &Program, addr: u64, passes: u8, unpaired: bool) 
         if !crate::lift::transfers::callers(program, addr).is_empty() {
             return false;
         }
+        let left_by = |callee| {
+            passes.checked_sub(1).is_some_and(|passes| {
+                (undeclared(image, callee) || !super::declared(image, callee))
+                    && second_left_within(program, callee, passes, unpaired)
+            })
+        };
+        let callees = &shown.callees;
+        let mut called = callees
+            .functions(addr)
+            .chain(callees.interior.iter().copied());
+        if !callees.imports && !called.any(left_by) {
+            return false;
+        }
         let blocks = if unpaired {
             super::super::import_arguments::lifted(program, addr)
         } else {
@@ -446,15 +459,7 @@ fn second_left_within(program: &Program, addr: u64, passes: u8, unpaired: bool) 
             return false;
         };
         let blocks = super::cleared::without_clearing(image, addr, convention, &blocks);
-        let of_call = |stmt: &Stmt| {
-            let (Some(callee), Some(passes)) =
-                (crate::lift::called(image, stmt), passes.checked_sub(1))
-            else {
-                return false;
-            };
-            (undeclared(image, callee) || !super::declared(image, callee))
-                && second_left_within(program, callee, passes, unpaired)
-        };
+        let of_call = |stmt: &Stmt| crate::lift::called(image, stmt).is_some_and(left_by);
         blocks.iter().flat_map(|block| &block.stmts).any(of_call)
             && made_to_return(
                 image,

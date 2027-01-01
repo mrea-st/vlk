@@ -1,3 +1,5 @@
+use std::io::Write;
+
 use crate::terminal::{Language, Terminal};
 use serde_json::json;
 use vlk::addr;
@@ -197,9 +199,12 @@ pub(crate) fn print_functions(binary: &Binary, limit: usize) {
     print_unread(image);
     print_slices(image);
     println!("{:<14} {:>10} {:<26} sources", "addr", "size", "name");
+    // Standard output writes each line on its own.
+    let mut out = std::io::BufWriter::new(std::io::stdout().lock());
     for function in functions.iter().take(limit) {
         let sources: Vec<String> = function.sources.iter().map(ToString::to_string).collect();
-        println!(
+        writeln!(
+            out,
             "{:<14} {:>10} {:<26} {}",
             addr::format(function.addr),
             function
@@ -207,8 +212,10 @@ pub(crate) fn print_functions(binary: &Binary, limit: usize) {
                 .map_or("?".to_owned(), |size| size.to_string()),
             visible(function.name.as_deref().unwrap_or("<unnamed>")),
             format_args!("{}{}", sources.join(","), library_evidence(function)),
-        );
+        )
+        .expect("failed printing to stdout");
     }
+    out.flush().expect("failed printing to stdout");
 }
 
 pub(crate) fn print_sections(binary: &Binary) {

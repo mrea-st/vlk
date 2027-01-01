@@ -61,5 +61,5 @@ native runs, 32-bit pointer alignment is adapted to the host's 64-bit layout;
 the target compile checks use the exact printed C. GUID tests compare all stored
 bytes. These tests do not execute Windows services or Windows PE binaries.
 
-The generator records compiler and header hashes in `windows.json`. Header
+The generator records compiler and header hashes in `windows.source.json`. Header
 license notices are preserved in [windows.LICENSE](../crates/prototypes/src/prototypes/windows.LICENSE).

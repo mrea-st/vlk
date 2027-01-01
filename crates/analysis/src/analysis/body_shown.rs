@@ -108,6 +108,10 @@ fn callees(image: &Image, addr: u64, blocks: &[Block]) -> Callees {
         others: others.into(),
         itself,
         interior: interior.into(),
+        imports: (blocks.iter().flat_map(|block| &block.stmts)).any(|stmt| {
+            (stmt.call()).is_some_and(|call| call.target.is_none())
+                && crate::lift::called(image, stmt).is_some()
+        }),
         further: Box::default(),
     }
 }

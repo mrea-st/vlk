@@ -26,6 +26,10 @@ pub(super) trait Machine {
     type Instruction;
 
     fn branch_target(&self, instruction: &Self::Instruction, pc: u64) -> Option<u64>;
+    /// The same but for a call.
+    fn jump_target(&self, instruction: &Self::Instruction, pc: u64) -> Option<u64> {
+        self.branch_target(instruction, pc)
+    }
     /// Appends the instruction's statements and reports whether it ends the block.
     fn step(&mut self, instruction: &Self::Instruction, pc: u64) -> bool;
     fn out(&mut self) -> &mut Emitter;

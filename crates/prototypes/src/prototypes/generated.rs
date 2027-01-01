@@ -1,15 +1,12 @@
-//! Header-derived declarations and record layouts, loaded on first use.
+//! Header-derived declarations and record layouts, each read when it is first asked for.
 //! Functions that take or return aggregates by value are left out.
 
-use rustc_hash::{FxHashMap, FxHashSet};
-use std::sync::{LazyLock, OnceLock, RwLock};
+use rustc_hash::FxHashSet;
 
 use serde::Deserialize;
-use serde_json::value::RawValue;
 
 use super::Prototype;
-use super::by_name::ByName;
-use super::lines::Lines;
+use super::lines::{Asked, Lines, parsed};
 use vlk_base::target::{Format, Isa};
 use vlk_ir::ir::FunctionIr;
 use vlk_loader::loader::Image;
@@ -30,7 +27,7 @@ pub fn variable(name: &str, image: &Image) -> Option<super::LibraryVariable> {
     } else {
         name
     };
-    let variable = library.variable(name)?;
+    let variable: Variable<'_> = library.entry("variable", name)?;
     Some(super::LibraryVariable {
         name: name.to_owned(),
         ty: super::parse_type(variable.ty),
@@ -63,156 +60,65 @@ struct Field<'a> {
 }
 
 /// The declarations of one target.
-#[derive(Deserialize)]
 struct Library {
-    #[serde(borrow)]
-    functions: FxHashMap<&'static str, Lazy<Prototype>>,
-    #[serde(default, borrow)]
-    records: ByName<Lazy<Record<'static>>>,
-    #[serde(default, borrow)]
-    variables: ByName<Lazy<Variable<'static>>>,
-    #[serde(default, borrow)]
-    imports: ByName<&'static str>,
-    #[serde(default, borrow)]
-    parameter_names: ByName<&'static RawValue>,
-    /// Asked only of 32-bit Windows programs.
-    conventions: Option<Lazy<ByName<&'static str>>>,
-    #[serde(default, borrow)]
-    typedefs: ByName<&'static str>,
-    #[serde(default, borrow, deserialize_with = "names_by_guid")]
-    guids: FxHashMap<[u8; 16], Vec<&'static str>>,
+    /// Each under its kind and its name: `function`, `record`, `variable`, `import`, and for
+    /// Windows `guid`, `typedef` and `convention`.
+    lines: Lines,
+    functions: Asked<Prototype>,
+    records: Asked<Record<'static>>,
     /// Whether a prototype without parameter names takes those of Linux.
-    #[serde(skip)]
     inherits_parameter_names: bool,
 }
 
-/// An entry parsed when it is first looked up.
-struct Lazy<T> {
-    text: &'static RawValue,
-    value: OnceLock<Box<T>>,
-}
-
-impl<T> Deserialize<'static> for Lazy<T> {
-    fn deserialize<D: serde::Deserializer<'static>>(deserializer: D) -> Result<Self, D::Error> {
-        Ok(Self {
-            text: <&RawValue>::deserialize(deserializer)?,
-            value: OnceLock::new(),
-        })
-    }
-}
-
-impl<T: Deserialize<'static>> Lazy<T> {
-    fn get(&self) -> &T {
-        self.value.get_or_init(|| Box::new(parsed(self.text)))
-    }
-}
-
-fn parsed<T: Deserialize<'static>>(text: &'static RawValue) -> T {
-    serde_json::from_str(text.get()).expect("valid generated entry")
-}
-
-fn names_by_guid<D: serde::Deserializer<'static>>(
-    deserializer: D,
-) -> Result<FxHashMap<[u8; 16], Vec<&'static str>>, D::Error> {
-    let mut names = FxHashMap::<_, Vec<_>>::default();
-    for (name, bytes) in FxHashMap::<&'static str, [u8; 16]>::deserialize(deserializer)? {
-        names.entry(bytes).or_default().push(name);
-    }
-    for names in names.values_mut() {
-        names.sort_unstable();
-    }
-    Ok(names)
-}
-
 impl Library {
-    fn prototype(&self, name: &str) -> Option<&Prototype> {
-        let entry = self.functions.get(name)?;
-        Some(entry.value.get_or_init(|| {
-            let (_, mut prototype) = super::parse(parsed(entry.text));
-            if let Some(names) = self.parameter_names.get(name) {
-                prototype.parameter_names = parsed(names);
-            }
+    const fn of(text: &'static str, inherits_parameter_names: bool) -> Self {
+        Self {
+            lines: Lines::of(text),
+            functions: Asked::nothing(),
+            records: Asked::nothing(),
+            inherits_parameter_names,
+        }
+    }
+
+    fn entry<T: Deserialize<'static>>(&self, kind: &str, name: &str) -> Option<T> {
+        self.lines.get(kind, name).map(parsed)
+    }
+
+    fn prototype(&self, name: &str) -> Option<&'static Prototype> {
+        let found = self.lines.get("function", name)?;
+        Some(self.functions.get(found, |found| {
+            let mut prototype = declared(parsed(found));
             if self.inherits_parameter_names {
                 inherit_parameter_names(name, &mut prototype);
             }
-            Box::new(prototype)
+            prototype
         }))
     }
 
-    fn record(&self, name: &str) -> Option<&Record<'static>> {
-        self.records.get(name).map(Lazy::get)
+    fn record(&self, name: &str) -> Option<&'static Record<'static>> {
+        Some(self.records.get(self.lines.get("record", name)?, parsed))
     }
 
-    fn variable(&self, name: &str) -> Option<&Variable<'static>> {
-        self.variables.get(name).map(Lazy::get)
-    }
-}
-
-/// The declarations of the targets of one platform.
-#[derive(Deserialize)]
-struct Dataset {
-    version: u32,
-    #[serde(borrow)]
-    targets: FxHashMap<&'static str, Lazy<Library>>,
-    #[serde(default, borrow)]
-    headers: Option<super::headers::Headers<'static>>,
-}
-
-impl Dataset {
-    fn parse(text: &'static str) -> Self {
-        let dataset: Self = serde_json::from_str(text).expect("valid generated type library");
-        assert_eq!(dataset.version, 2, "supported type library version");
-        dataset
-    }
-
-    fn target(&self, name: &str) -> &Library {
-        self.targets[name].get()
+    fn import(&self, qualified: &str) -> Option<&'static str> {
+        self.entry("import", qualified)
     }
 }
 
-static WINDOWS: OnceLock<Dataset> = OnceLock::new();
-static LINUX: OnceLock<Dataset> = OnceLock::new();
-static MACOS: OnceLock<Dataset> = OnceLock::new();
-
-fn windows() -> &'static Dataset {
-    WINDOWS.get_or_init(|| Dataset::parse(include_str!("windows.json")))
-}
-
-fn linux() -> &'static Dataset {
-    LINUX.get_or_init(|| Dataset::parse(include_str!("linux.json")))
-}
-
-fn macos() -> &'static Dataset {
-    MACOS.get_or_init(|| Dataset::parse(include_str!("macos.json")))
-}
-
-fn macos_library() -> &'static Library {
-    static LIBRARY: OnceLock<Library> = OnceLock::new();
-    LIBRARY.get_or_init(|| Library {
-        inherits_parameter_names: true,
-        ..parsed(macos().targets["macos"].text)
-    })
-}
-
-pub(super) static APPLE: Lines = Lines(include_str!("apple.json"));
+static WINDOWS_I686: Library = Library::of(include_str!("windows-i686.json"), false);
+static WINDOWS_X86_64: Library = Library::of(include_str!("windows-x86_64.json"), false);
+static LINUX_X86_64: Library = Library::of(include_str!("linux-x86_64.json"), false);
+static LINUX_AARCH64: Library = Library::of(include_str!("linux-aarch64.json"), false);
+static MACOS: Library = Library::of(include_str!("macos.json"), true);
+pub(super) static APPLE: Lines = Lines::of(include_str!("apple.json"));
 
 /// What the frameworks and the system libraries of macOS declare besides the C library.
 pub(super) fn apple(name: &str) -> Option<&'static Prototype> {
-    type Asked = RwLock<FxHashMap<Box<str>, Option<&'static Prototype>>>;
-    static ASKED: LazyLock<Asked> = LazyLock::new(RwLock::default);
-    let known = ASKED.read().expect("no writer panics").get(name).copied();
-    known.unwrap_or_else(|| {
-        let found = APPLE
-            .get(name)
-            .map(|(_, text)| &*Box::leak(Box::new(declared(text))));
-        let mut asked = ASKED.write().expect("no writer panics");
-        *asked.entry(name.into()).or_insert(found)
-    })
+    static ASKED: Asked<Prototype> = Asked::nothing();
+    Some(ASKED.get(APPLE.get("", name)?, |found| declared(parsed(found))))
 }
 
 /// The function that a declaration followed by the names of its parameters declares.
-fn declared(text: &'static str) -> Prototype {
-    let mut texts: Vec<&str> = serde_json::from_str(text).expect("valid generated entry");
+fn declared(mut texts: Vec<&'static str>) -> Prototype {
     let (_, mut prototype) = super::parse(texts.remove(0));
     prototype.parameter_names = texts.into_iter().map(str::to_owned).collect();
     prototype
@@ -220,21 +126,7 @@ fn declared(text: &'static str) -> Prototype {
 
 #[cfg(test)]
 pub(super) fn apple_declarations() -> impl Iterator<Item = &'static str> {
-    let texts = |text| serde_json::from_str::<Vec<&str>>(text).expect("valid generated entry");
-    APPLE.iter().map(move |(_, text)| texts(text)[0])
-}
-
-/// The headers that declare each C library name of a platform.
-pub(super) fn headers(
-    platform: super::headers::Platform,
-) -> &'static super::headers::Headers<'static> {
-    match platform {
-        super::headers::Platform::Linux => linux(),
-        super::headers::Platform::MacOs => macos(),
-    }
-    .headers
-    .as_ref()
-    .expect("the dataset lists the declaring headers")
+    (APPLE.starting_with("")).map(|(_, text)| parsed::<Vec<&str>>(text)[0])
 }
 
 pub(super) fn record(name: &str, image: &Image) -> Option<super::LibraryRecord> {
@@ -306,12 +198,13 @@ pub(super) fn guid_at(image: &Image, address: u64) -> Option<super::LibraryGuid>
         return None;
     };
     let library = image_library(image)?;
-    let names = library.guids.get(&bytes)?;
+    let key: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
+    let names: Vec<&str> = library.entry("guid", &key)?;
     let first = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
     let second = u16::from_le_bytes([bytes[4], bytes[5]]);
     let third = u16::from_le_bytes([bytes[6], bytes[7]]);
     Some(super::LibraryGuid {
-        names: names.iter().map(|name| (*name).to_owned()).collect(),
+        names: names.into_iter().map(str::to_owned).collect(),
         value: format!(
             "{first:08x}-{second:04x}-{third:04x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
             bytes[8], bytes[9], bytes[10], bytes[11], bytes[12], bytes[13], bytes[14], bytes[15]
@@ -326,11 +219,11 @@ fn image_library(image: &Image) -> Option<&'static Library> {
         return None;
     }
     Some(match (image.format, image.isa) {
-        (Format::Pe | Format::Coff, Isa::I386) => windows().target("i686-w64-mingw32"),
-        (Format::Pe | Format::Coff, Isa::X86_64) => windows().target("x86_64-w64-mingw32"),
-        (Format::Elf, Isa::X86_64) => linux().target("x86_64-linux-gnu"),
-        (Format::Elf, Isa::AArch64) => linux().target("aarch64-linux-gnu"),
-        (Format::MachO, Isa::X86_64 | Isa::AArch64) => macos_library(),
+        (Format::Pe | Format::Coff, Isa::I386) => &WINDOWS_I686,
+        (Format::Pe | Format::Coff, Isa::X86_64) => &WINDOWS_X86_64,
+        (Format::Elf, Isa::X86_64) => &LINUX_X86_64,
+        (Format::Elf, Isa::AArch64) => &LINUX_AARCH64,
+        (Format::MachO, Isa::X86_64 | Isa::AArch64) => &MACOS,
         _ => return None,
     })
 }
@@ -348,7 +241,7 @@ pub(super) fn for_image(name: &str, image: &Image) -> Option<&'static Prototype>
 }
 
 pub(super) fn common(name: &str) -> Option<&'static Prototype> {
-    linux().target("x86_64-linux-gnu").prototype(name)
+    LINUX_X86_64.prototype(name)
 }
 
 /// Gives a prototype without parameter names those of the same Linux declaration.
@@ -363,10 +256,10 @@ pub(super) fn inherit_parameter_names(name: &str, prototype: &mut Prototype) {
     }
 }
 
-fn resolved_windows_import<'a>(
-    target: &'a Library,
+fn resolved_windows_import(
+    target: &Library,
     qualified: &str,
-) -> Option<(&'static str, &'a Prototype)> {
+) -> Option<(&'static str, &'static Prototype)> {
     let name = windows_import_name(target, qualified)?;
     target.prototype(name).map(|prototype| (name, prototype))
 }
@@ -383,12 +276,9 @@ pub fn library_functions(image: &Image, dll: &str) -> Vec<&'static str> {
     let Some(target) = image_library(image).filter(|_| image.format == Format::Pe) else {
         return Vec::new();
     };
-    target
-        .imports
-        .iter()
-        .filter_map(|(qualified, _)| qualified.split_once('!'))
-        .filter(|(library, _)| library.eq_ignore_ascii_case(dll))
-        .map(|(_, name)| name)
+    let library = format!("import {}!", dll.to_ascii_lowercase());
+    (target.lines.starting_with(&library))
+        .map(|(qualified, _)| &qualified[library.len()..])
         .collect()
 }
 
@@ -403,7 +293,7 @@ pub fn i386_import(image: &Image, name: &str) -> Option<(vlk_types::types::Conve
     let qualified = qualified_name(name, image)?;
     let target = image_library(image)?;
     let (name, prototype) = resolved_windows_import(target, qualified)?;
-    let convention = match target.conventions.as_ref()?.get().get(name).copied() {
+    let convention = match target.entry("convention", name) {
         Some("c") => vlk_types::types::Convention::Cdecl,
         Some("stdcall") => vlk_types::types::Convention::Stdcall,
         _ => return None,
@@ -441,12 +331,12 @@ fn windows_import_name(target: &Library, name: &str) -> Option<&'static str> {
     }
     let dll = dll.to_ascii_lowercase();
     let qualified = format!("{dll}!{function}");
-    if let Some(name) = target.imports.get(qualified.as_str()) {
+    if let Some(name) = target.import(&qualified) {
         return Some(name);
     }
     // The legacy CRT exports time with the target's native time_t width.
     if dll == "msvcrt.dll" && function == "time" {
-        let declaration = match target.typedefs.get("time_t").copied() {
+        let declaration = match target.entry("typedef", "time_t") {
             Some("long") => "_time32",
             Some("long long") => "_time64",
             _ => return None,
@@ -463,11 +353,11 @@ fn windows_import_name(target: &Library, name: &str) -> Option<&'static str> {
         dll.as_str()
     };
     let qualified = format!("{host}!{function}");
-    target.imports.get(qualified.as_str()).copied()
+    target.import(&qualified)
 }
 
 pub(super) fn of(name: &str) -> Option<&'static Prototype> {
-    macos_library().prototype(name)
+    MACOS.prototype(name)
 }
 
 /// The records the library of one image declares.

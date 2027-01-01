@@ -3,6 +3,7 @@ use std::collections::BTreeMap;
 use crate::loader::Function;
 use crate::loader::NameSource;
 use crate::loader::Section;
+use crate::loader::sections::CodeSections;
 
 mod extents;
 
@@ -347,32 +348,19 @@ pub fn mostly_arm(always: usize, words: usize) -> bool {
 }
 
 pub(crate) fn estimate_sizes(sections: &[Section], functions: &mut BTreeMap<u64, Function>) {
-    let addrs: Vec<u64> = functions.keys().copied().collect();
-
-    for (index, addr) in addrs.iter().enumerate() {
-        let Some(func) = functions.get(addr) else {
-            continue;
-        };
-        if func.size.is_some() {
+    let code = CodeSections::of(sections);
+    let mut next = None;
+    for (&address, function) in functions.iter_mut().rev() {
+        let following = next.replace(address);
+        if function.size.is_some() {
             continue;
         }
-        let Some(section) = sections
-            .iter()
-            .find(|s| s.executable && *addr >= s.vaddr && *addr < s.vaddr.saturating_add(s.size))
-        else {
+        let Some(section) = code.at(address) else {
             continue;
         };
-        let next = addrs
-            .get(index + 1)
-            .copied()
-            .filter(|next| *next < section.vaddr.saturating_add(section.size));
-        let end = next.unwrap_or_else(|| section.vaddr.saturating_add(section.size));
-        let delta = end - addr;
-        if delta >= 1 {
-            let func = functions.get_mut(addr).expect("entry exists");
-            func.size = Some(delta);
-            func.size_estimated = true;
-        }
+        let end = section.vaddr.saturating_add(section.size);
+        function.size = Some(following.map_or(end, |next| end.min(next)) - address);
+        function.size_estimated = true;
     }
 }
 

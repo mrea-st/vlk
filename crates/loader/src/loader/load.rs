@@ -10,6 +10,7 @@ use vlk_base::target::{Format, Isa};
 use super::discover::{self, Scan, estimate_sizes};
 use super::float_abi;
 use super::image::{Mips, Relocated, compressed_sections};
+use super::sections::CodeSections;
 use super::{
     Architecture, ArmMode, Function, Image, NameSource, RawOptions, Section, Source, Unread, upsert,
 };
@@ -85,14 +86,33 @@ pub fn load_input(
         None => input,
     };
     let (bytes, slices, slice_offset) = universal::select(&input, arch)?;
+    let Some(mut slice) = input.slice(slice_offset, bytes.len()) else {
+        return Err(Error::Architecture(
+            "selected slice is outside the input".to_owned(),
+        ));
+    };
+    // The slice alone can be changed where it is.
+    drop(input);
     let object_error = |cause| Error::Object {
         path: source.name().to_owned(),
         source: cause,
     };
-    let kind = match object::FileKind::parse(bytes) {
+    let kind = match object::FileKind::parse(&*slice) {
         Ok(kind) => kind,
         Err(source) => return Err(object_error(source)),
     };
+    let mut unread = Unread::default();
+    let mut chained = macho::fixups::Resolved::default();
+    if kind == object::FileKind::MachO64 {
+        chained = match ObjFile::parse(&*slice) {
+            Ok(file) => macho::fixups::resolve(&file, &mut unread),
+            Err(source) => return Err(object_error(source)),
+        };
+        if !chained.pointers.is_empty() {
+            chained.write(&mut slice);
+        }
+    }
+    let bytes: &[u8] = &slice;
     let file = match ObjFile::parse(bytes) {
         Ok(file) => file,
         Err(source) => return Err(object_error(source)),
@@ -160,8 +180,6 @@ pub fn load_input(
     let unknown_places = relocate::apply_dynamic(&file, &mut relocated);
     // Packing hides the relocations of the code it packs.
     let complete = packing.is_none() && moves(&file);
-    let mut unread = Unread::default();
-    let (bindings, mut pointed) = macho::fixups::apply(&file, &mut relocated, &mut unread);
 
     let mut sections = Vec::new();
     let load_segments = elf_load_segments(&file, bytes, slice_offset);
@@ -306,8 +324,9 @@ pub fn load_input(
 
     let codeview = codeview::read(source.file(), &file, &bases, &mut unread);
     // A public symbol in code that is no function is a label.
+    let code = CodeSections::of(&sections);
     for symbol in codeview.symbols() {
-        if !symbol.function && !in_code(&sections, symbol.address) {
+        if !symbol.function && code.at(symbol.address).is_none() {
             data_symbols
                 .entry(symbol.address)
                 .or_insert_with(|| symbol.name.clone());
@@ -381,14 +400,7 @@ pub fn load_input(
         stripped,
         bytes: match relocated {
             std::borrow::Cow::Owned(bytes) => bytes::Bytes::from(bytes),
-            std::borrow::Cow::Borrowed(bytes) => match input.slice(slice_offset, bytes.len()) {
-                Some(bytes) => bytes,
-                None => {
-                    return Err(Error::Architecture(
-                        "selected slice is outside the input".to_owned(),
-                    ));
-                }
-            },
+            std::borrow::Cow::Borrowed(_) => slice.clone(),
         },
         sections: sections.into(),
         load_segments: load_segments.into(),
@@ -423,7 +435,10 @@ pub fn load_input(
         ..Image::code_image(Isa::Unsupported, 0, bytes::Bytes::from(Vec::new()))
     };
 
-    pointed.extend(image.relocated.addresses.values());
+    let pointers = chained.pointers.iter().map(|(_, value)| *value);
+    let mut pointed: Vec<u64> = pointers
+        .chain(image.relocated.addresses.values().copied())
+        .collect();
     for field in loader_relocations(&file) {
         if let Some(bytes) =
             image.read_vaddr(field, u64::from(vlk_arch::arch::pointer_bytes(image.isa)))
@@ -487,7 +502,7 @@ pub fn load_input(
             image.import_addends.insert(address, addend);
         }
     }
-    for (address, binding) in bindings {
+    for (address, binding) in chained.bindings {
         image.imports.insert(address, binding.name);
         image.import_addends.insert(address, binding.addend);
     }
@@ -584,15 +599,16 @@ impl Input {
 
 /// Takes the member out of an archive in memory, and unpacks it.
 fn select_input(
-    input: bytes::Bytes,
+    mut input: bytes::Bytes,
     input_digest: bytes::Digest,
     member: Option<&str>,
     upx: packed::UpxProgram,
 ) -> Result<Input> {
-    let (input, image4) = match img4::payload(&input)? {
-        Some((bytes, container)) => (bytes::Bytes::from(bytes), Some(container)),
-        None => (input, None),
-    };
+    let mut image4 = None;
+    if let Some((bytes, container)) = img4::payload(&input)? {
+        input = bytes::Bytes::from(bytes);
+        image4 = Some(container);
+    }
     if macho::fileset::is_fileset(&input) {
         let mut file = read_fileset(&input, input_digest, member)?;
         file.container = file.container.or(image4);
@@ -1967,13 +1983,8 @@ fn load_configuration(file: &ObjFile) -> Option<pe::LoadConfiguration> {
 }
 
 fn retain_code_functions(sections: &[Section], functions: &mut BTreeMap<u64, Function>) {
-    functions.retain(|address, _| in_code(sections, *address));
-}
-
-fn in_code(sections: &[Section], address: u64) -> bool {
-    sections.iter().any(|section| {
-        section.executable && section.vaddr <= address && address - section.vaddr < section.size
-    })
+    let code = CodeSections::of(sections);
+    functions.retain(|address, _| code.at(*address).is_some());
 }
 
 /// The instruction set of an object-file architecture; `Isa::Unsupported`

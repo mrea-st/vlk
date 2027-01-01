@@ -286,7 +286,7 @@ impl Binary {
         given: &'a Given,
     ) -> Structures<'a> {
         let prepared = &self.derived.prepared;
-        Structures::new(sharing, given, prepared, &self.symbols, &self.program)
+        Structures::new(sharing, given, prepared, self.symbols(), &self.program)
     }
 
     /// What `read` finds in the function at `addr` as analyzed.

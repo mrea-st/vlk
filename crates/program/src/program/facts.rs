@@ -31,6 +31,79 @@ pub struct EntryReads {
     pub saved: FxHashSet<RegisterIndex>,
 }
 
+/// What a call has in one of the registers that pass arguments.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum RegisterState {
+    /// Written for this call alone.
+    Set,
+    /// Written for this call and stored to the frame as well: an argument
+    /// kept for later, or a variable whose value the register still holds.
+    Kept,
+    /// Written for this call, though the function also loads through it, reaches the local
+    /// through it whose address it is, or copies it to another argument register of the call.
+    Shared,
+    Held,
+    /// Still what the function was entered with, whether or not that is a parameter of it.
+    Entered,
+    /// Still a parameter of the function.
+    Handed,
+    /// Still the result of another call, whether or not this one takes it.
+    Given,
+    /// Left changed by another call on some path, or never a parameter of the function.
+    Lost,
+}
+
+impl RegisterState {
+    /// Whether it holds something the call may well pass, which the function did not put
+    /// there for the call alone.
+    #[must_use]
+    pub fn in_place(self) -> bool {
+        matches!(self, Self::Handed | Self::Shared)
+    }
+}
+
+/// What the calls in a function have in the argument registers, in the order of the functions
+/// they call.
+#[derive(Debug, Default)]
+pub struct CallStates {
+    /// The function called, where these are not the calls of all.
+    pub only: Option<u64>,
+    pub calls: Box<[CallState]>,
+    /// The states of the registers for integers, then of those for floats, for one call after
+    /// the other.
+    pub states: Box<[RegisterState]>,
+    /// The argument registers the function reads a parameter from.
+    pub parameters: Registers,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct CallState {
+    pub target: u64,
+    /// The registers for integers, by their place from the lowest bit, that another call may
+    /// have returned a value in.
+    pub results: u16,
+}
+
+impl CallState {
+    /// Whether another call may have returned what the register for integers at `place` holds.
+    #[must_use]
+    pub fn holds_result(self, place: usize) -> bool {
+        place < 16 && self.results >> place & 1 != 0
+    }
+}
+
+impl CallStates {
+    /// The calls of the function at `target`, each with the states it has.
+    pub fn of(&self, target: u64) -> impl Iterator<Item = (CallState, &[RegisterState])> {
+        let width = self.states.len() / self.calls.len().max(1);
+        let first = self.calls.partition_point(|call| call.target < target);
+        let calls = self.calls[first..].iter().enumerate();
+        calls
+            .take_while(move |(_, call)| call.target == target)
+            .map(move |(at, call)| (*call, &self.states[(first + at) * width..][..width]))
+    }
+}
+
 /// What the calls of a function have in its argument registers.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct RegistersGiven {
@@ -162,6 +235,10 @@ pub struct Facts {
     /// What the calls in each function through variables show, by the variable.
     #[serde(skip)]
     pub variable_calls: Memo<u64, Arc<[(u64, IntegersShown)]>>,
+    /// What the calls through each variable show in all functions but one, for each function
+    /// that reaches the variable in turn, and last in all of them.
+    #[serde(skip)]
+    pub others_calls: Memo<u64, Arc<[IntegersShown]>>,
     /// The functions whose code reaches each variable that may hold an address.
     #[serde(skip)]
     pub reaching: OnceLock<FxHashMap<u64, Vec<u64>>>,

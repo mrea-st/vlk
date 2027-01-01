@@ -8,6 +8,7 @@ repository.workspace = true
 description = "Whole-program facts of the vlk decompiler"
 
 [dependencies]
+postcard.workspace = true
 rustc-hash.workspace = true
 serde = { workspace = true, features = ["rc"] }
 vlk-arch.workspace = true

@@ -141,6 +141,22 @@ fn a_jump_into_another_function_s_body_continues_there() {
 }
 
 #[test]
+fn a_loop_on_two_conditions_into_another_function_s_body_continues_there() {
+    // mov eax, 0; test edi, edi; loopne 0x12; ret; 0x10: xor eax, eax; mov eax, 7; ret
+    let mut code = vec![0xb8, 0, 0, 0, 0, 0x85, 0xff, 0xe0, 0x09, 0xc3];
+    code.resize(0x10, 0xcc);
+    code.extend([0x31, 0xc0, 0xb8, 7, 0, 0, 0, 0xc3]);
+    let program =
+        vlk_program::program::Program::new(image(Isa::X86_64, code, &[(0, 10), (0x10, 8)]));
+    let blocks = lifted(&program);
+    assert_eq!(calls(&blocks), []);
+    for (edi, rcx, expected) in [(1, 2, 7), (1, 1, 0), (0, 2, 0)] {
+        let registers = [(7, edi), (1, rcx)];
+        assert_eq!(returns(Isa::X86_64, blocks.clone(), &registers), expected);
+    }
+}
+
+#[test]
 fn branches_into_one_body_take_its_code_in_once() {
     // test edi, edi; je 0x11; js 0x12; ret;
     // 0x10: mov eax, 0xc031; 0x15: nop; mov al, 7; ret, with 0x11 and 0x12 in the middle

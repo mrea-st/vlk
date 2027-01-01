@@ -63,7 +63,7 @@ impl Calls {
         let registers = argument_registers(image, convention);
         let read = LazyCell::new(|| reads_of(program, address, blocks));
         let leaves = |stmt: &_| given::left(program, stmt);
-        let targets = calls.values().copied().collect();
+        let targets: FxHashSet<u64> = calls.values().copied().collect();
         let pointers: FxHashMap<u64, Pointer> = indirect::pointers(program, blocks)
             .into_iter()
             .filter_map(|(at, pointer)| Some((!calls.get(&at)?, pointer)))
@@ -71,7 +71,13 @@ impl Calls {
         let mut sites: BTreeMap<u64, Vec<Site>> = BTreeMap::new();
         let variadic = || super::declared_named(program, address).is_some();
         for site in sites_of(
-            image, blocks, convention, &targets, &calls, &leaves, &variadic,
+            image,
+            blocks,
+            convention,
+            &|target| targets.contains(&target),
+            &calls,
+            &leaves,
+            &variadic,
         ) {
             let mut site = handing(site, &registers, |register| {
                 read.parameters.contains(register)
@@ -119,21 +125,46 @@ impl Calls {
             let Some(variable) = pointer.variable() else {
                 continue;
             };
-            let others = reaching(program, variable).iter();
-            for other in others.filter(|other| **other != address) {
-                let calls = program.facts().variable_calls.get_or(*other, || {
-                    let blocks = lifted(program, *other);
-                    let calls = blocks.and_then(|blocks| Self::of(program, *other, &blocks));
-                    drop_lift(program, *other);
-                    let shown = calls.into_iter().flat_map(|calls| calls.shown);
-                    shown
-                        .filter_map(|(pointer, shown)| Some((pointer.variable()?, shown)))
-                        .collect()
-                });
-                let here = calls.iter().filter(|(held, _)| *held == variable);
-                *shown = here.fold(*shown, |shown, (_, calls)| shown.with(*calls));
-            }
+            let functions = reaching(program, variable);
+            let others = (program.facts().others_calls)
+                .get_or(variable, || Self::of_others(program, variable, functions));
+            let own = functions.binary_search(&address);
+            *shown = shown.with(others[own.unwrap_or(functions.len())]);
         }
+    }
+
+    /// What the calls through `variable` show in all of `functions` but each in turn, and last
+    /// in all of them.
+    fn of_others(program: &Program, variable: u64, functions: &[u64]) -> Arc<[IntegersShown]> {
+        let shown = functions.iter().map(|function| {
+            let calls = program.facts().variable_calls.get_or(*function, || {
+                let blocks = lifted(program, *function);
+                let calls = blocks.and_then(|blocks| Self::of(program, *function, &blocks));
+                drop_lift(program, *function);
+                let shown = calls.into_iter().flat_map(|calls| calls.shown);
+                shown
+                    .filter_map(|(pointer, shown)| Some((pointer.variable()?, shown)))
+                    .collect()
+            });
+            (calls.iter().filter(|(held, _)| *held == variable))
+                .fold(IntegersShown::default(), |shown, (_, calls)| {
+                    shown.with(*calls)
+                })
+        });
+        let shown: Vec<IntegersShown> = shown.collect();
+        let mut others = Vec::with_capacity(shown.len() + 1);
+        let mut before = IntegersShown::default();
+        for own in &shown {
+            others.push(before);
+            before = before.with(*own);
+        }
+        others.push(before);
+        let mut after = IntegersShown::default();
+        for (others, own) in others.iter_mut().zip(&shown).rev() {
+            *others = others.with(after);
+            after = after.with(*own);
+        }
+        others.into()
     }
 }
 

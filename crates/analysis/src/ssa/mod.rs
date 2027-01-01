@@ -348,7 +348,19 @@ fn of(mut ir: FunctionIr, Flow { cfg, live }: Flow) -> Ssa {
     // The registers the statements of each block read without naming them, by position.
     let mut unnamed: Vec<Vec<(usize, Vec<RegisterIndex>)>> = vec![Vec::new(); count];
     for (block, contents) in ir.code.blocks.iter().enumerate() {
+        let mut define = |known: Option<&Register>| {
+            if let Some(place) = known.and_then(|known| known.joined.checked_sub(1))
+                && let blocks = &mut defining[place as usize]
+                && blocks.last() != Some(&block)
+            {
+                blocks.push(block);
+            }
+        };
         for (position, stmt) in contents.stmts.iter().enumerate() {
+            if let StmtKind::Assign { dest, .. } = &stmt.kind {
+                define(registers.get(dest.index));
+                continue;
+            }
             let sources = unnamed_reads(stmt, goroutine);
             if !sources.is_empty() {
                 unnamed[block].push((position, sources));
@@ -357,13 +369,7 @@ fn of(mut ir: FunctionIr, Flow { cfg, live }: Flow) -> Ssa {
                 registers.or_default(register).named = true;
             }
             for register in statement_writes(stmt).among(machine) {
-                let place = registers.get(register).map_or(0, |known| known.joined);
-                if let Some(place) = place.checked_sub(1)
-                    && let blocks = &mut defining[place as usize]
-                    && blocks.last() != Some(&block)
-                {
-                    blocks.push(block);
-                }
+                define(registers.get(register));
             }
         }
     }

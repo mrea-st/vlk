@@ -93,6 +93,8 @@ pub struct Callees {
     pub itself: bool,
     /// Where it calls into the middle of a function.
     pub interior: Box<[u64]>,
+    /// Whether it calls an import through the place its address is in.
+    pub imports: bool,
     /// The others its own summary asks about: where its jumps lead, and what the variables
     /// it calls through hold first.
     pub further: Box<[u64]>,

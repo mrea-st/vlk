@@ -4,7 +4,11 @@ use std::sync::{Arc, Mutex, Weak};
 use vlk_base::error::LiftError;
 use vlk_ir::ir::{Block, Expr};
 
-use super::Summary;
+use super::{CallStates, Memo, Summary};
+
+mod packed;
+
+use packed::PackedLifts;
 
 type Lifted = Result<Arc<Vec<Block>>, LiftError>;
 
@@ -12,6 +16,12 @@ type Lifted = Result<Arc<Vec<Block>>, LiftError>;
 /// the same is the lift made again.
 #[derive(Debug, Default)]
 pub struct Lifts {
+    /// What the calls in each function have in the argument registers, once without and once
+    /// with what pairs of registers tell of results; none where it has no body. Those it calls
+    /// ask for this, which takes less room than the lift it is read of.
+    pub call_states: Memo<(u64, bool), Option<Arc<CallStates>>>,
+    /// Lifts from before pairs of registers are found. Forgetting a lift leaves these.
+    pub packed: PackedLifts,
     kept: Mutex<FxHashMap<u64, KeptLifts>>,
     bodies: Mutex<FxHashMap<u64, Arc<Body>>>,
     tables: Mutex<FxHashMap<u64, KeptTables>>,
@@ -192,14 +202,36 @@ impl Lifts {
         self.bodies.lock().expect("bodies lock").remove(&addr);
     }
 
+    /// Drops what the calls in one function have in the argument registers.
+    pub fn forget_call_states(&self, addr: u64) {
+        for paired in [false, true] {
+            self.call_states.remove((addr, paired));
+        }
+    }
+
     /// The number of functions with a lift that is kept.
     pub fn functions(&self) -> usize {
         self.kept.lock().expect("lifts lock").len()
     }
 
+    /// Drops those of every function that `done` names.
+    pub fn forget_all(&self, done: impl Fn(u64) -> bool) {
+        let mut kept = self.kept.lock().expect("lifts lock");
+        let forgotten: Vec<_> = kept.extract_if(|addr, _| done(*addr)).collect();
+        drop(kept);
+        drop(forgotten);
+        let mut bodies = self.bodies.lock().expect("bodies lock");
+        bodies.retain(|addr, _| !done(*addr));
+        drop(bodies);
+        self.call_states.retain(|(addr, _)| !done(*addr));
+    }
+
     pub fn clear(&self) {
-        self.kept.lock().expect("lifts lock").clear();
-        self.bodies.lock().expect("bodies lock").clear();
+        let forgotten = std::mem::take(&mut *self.kept.lock().expect("lifts lock"));
+        drop(forgotten);
+        let forgotten = std::mem::take(&mut *self.bodies.lock().expect("bodies lock"));
+        drop(forgotten);
+        self.call_states.clear();
     }
 
     pub fn body(&self, addr: u64) -> Option<Arc<Body>> {

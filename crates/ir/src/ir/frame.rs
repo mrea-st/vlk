@@ -414,9 +414,16 @@ impl Values {
                 continue;
             }
             let mut pairs = part.iter().zip(other.iter());
+            let Some(differing) = pairs.position(|(known, other)| known != other) else {
+                // Shared, the next join compares nothing.
+                *part = Arc::clone(other);
+                continue;
+            };
+            let mut pairs = part.iter().zip(other.iter()).skip(differing);
             let Some(first) = pairs.position(|(known, other)| known.weakened_by(*other)) else {
                 continue;
             };
+            let first = differing + first;
             changed = true;
             let mut pairs = part.iter().zip(other.iter());
             if !pairs.any(|(known, other)| other.weakened_by(*known)) {
@@ -758,9 +765,8 @@ impl State {
                 let written = statement_writes(stmt);
                 let read = self.stored && stmt.plain_machine_memory().is_some();
                 let unknown = Value::unknown(self.escaped || read);
-                for at in self.followed.among(written.machine) {
-                    self.values.set(at, unknown);
-                }
+                let values = &mut self.values;
+                (self.followed).for_each_among(written.machine, |at| values.set(at, unknown));
                 for register in written.others() {
                     self.set(register, unknown);
                 }
@@ -926,9 +932,8 @@ impl State {
         self.leave(stmt);
         let unknown = Value::unknown(self.escaped);
         let sp = self.register(self.rules.sp);
-        for at in self.followed.among(convention.clobbered()) {
-            self.values.set(at, unknown);
-        }
+        let values = &mut self.values;
+        (self.followed).for_each_among(convention.clobbered(), |at| values.set(at, unknown));
         self.set(self.rules.sp, sp);
         if let Some(sp) = sp.in_frame() {
             let offset = sp.offset.checked_add_unsigned(*pushed_args);

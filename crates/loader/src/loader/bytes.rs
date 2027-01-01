@@ -169,15 +169,21 @@ impl Deref for Bytes {
     }
 }
 
-#[cfg(any(test, feature = "testing"))]
+/// What changes is a copy of the part alone, unless nothing else shares the bytes.
 impl std::ops::DerefMut for Bytes {
     fn deref_mut(&mut self) -> &mut [u8] {
-        #[cfg(target_os = "linux")]
-        if let Storage::Mapped(_) = self.storage {
+        let alone = match &self.storage {
+            #[cfg(target_os = "linux")]
+            Storage::Mapped(_) => false,
+            Storage::Owned(bytes) => {
+                self.range == (0..bytes.len()) && Arc::strong_count(bytes) == 1
+            }
+        };
+        if !alone {
             *self = Self::from(self.to_vec());
         }
         match &mut self.storage {
-            Storage::Owned(bytes) => &mut Arc::make_mut(bytes)[self.range.clone()],
+            Storage::Owned(bytes) => Arc::make_mut(bytes).as_mut_slice(),
             #[cfg(target_os = "linux")]
             Storage::Mapped(_) => unreachable!("converted to owned bytes"),
         }

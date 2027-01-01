@@ -10,7 +10,6 @@ use vlk_ir::ir::{Call, Stmt};
 use vlk_loader::loader::Image;
 use vlk_types::types::{CType, Convention};
 
-mod by_name;
 mod control;
 pub mod effects;
 mod generated;

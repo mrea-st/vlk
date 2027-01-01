@@ -25,15 +25,15 @@ mod tests;
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
 enum Node {
-    Register(usize, RegisterIndex),
-    Return(usize),
+    Register(u32, RegisterIndex),
+    Return(u32),
     Global(u64),
     Address(u64),
-    Computed(usize, usize),
-    Field(usize, RegisterIndex, u64),
+    Computed(u32, u32),
+    Field(u32, RegisterIndex, u64),
     /// A frame slot that holds pointers other than one register's value.
-    Slot(usize, i64),
-    SlotField(usize, i64, u64),
+    Slot(u32, i64),
+    SlotField(u32, i64, u64),
 }
 
 /// What `value` adds a constant to, and the constant. An address computed at 32 bits is
@@ -62,6 +62,7 @@ impl Node {
     /// The node `self` names in the function at `i` among the shared ones, for one
     /// found in that function on its own.
     fn of(self, i: usize) -> Node {
+        let i = i as u32;
         match self {
             Node::Register(_, register) => Node::Register(i, register),
             Node::Return(_) => Node::Return(i),
@@ -85,7 +86,7 @@ impl Node {
             | Node::Computed(i, _)
             | Node::Field(i, _, _)
             | Node::Slot(i, _)
-            | Node::SlotField(i, _, _) => Some(i),
+            | Node::SlotField(i, _, _) => Some(i as usize),
             Node::Global(_) | Node::Address(_) => None,
         }
     }
@@ -152,7 +153,7 @@ fn note_tested(ir: &FunctionIr, accesses: &Accesses, seeds: &mut BTreeMap<Node, 
 struct Facts {
     size: Option<u64>,
     anywhere: Evidence,
-    strides: Option<Strides>,
+    strides: Option<Box<Strides>>,
 }
 
 /// What one function contributes to the structures shared along the pointer flow,
@@ -167,7 +168,7 @@ pub struct Summary {
     /// What its nodes show, in their order.
     facts: Box<[(Node, Facts)]>,
     /// The parameters a call's pointer arguments can reach, each with its position.
-    pointer_params: BTreeMap<RegisterIndex, usize>,
+    pointer_params: Box<[(RegisterIndex, usize)]>,
     returns_pointer: bool,
     /// The tags its definitions name that a recovered structure may have.
     definitions: Vec<String>,
@@ -187,6 +188,12 @@ pub struct Summary {
 }
 
 impl Summary {
+    /// The position of its parameter in `register` that a pointer argument can reach.
+    fn parameter(&self, register: RegisterIndex) -> Option<usize> {
+        let mut params = self.pointer_params.iter();
+        Some(params.find(|(held, _)| *held == register)?.1)
+    }
+
     /// The summary of `ir`, whose nodes name it as function 0. What it returns has a type of
     /// its own at each call where it `returns_any` pointer. The text it reads is in its
     /// `references`.
@@ -236,7 +243,7 @@ impl Summary {
             let mut terms = terms.into_iter();
             terms.any(|(term, _)| matches!(term, Expr::Const(at, _) if data_address(*at)))
         };
-        let mut computed: FxHashMap<&Expr, usize> = FxHashMap::default();
+        let mut computed: FxHashMap<&Expr, u32> = FxHashMap::default();
         for value in ir
             .code
             .blocks
@@ -247,7 +254,7 @@ impl Summary {
             if matches!(value, Expr::Bin { .. })
                 && (immutable(value, bits, &|register| settings.single(register)) || in_data(value))
             {
-                let next = computed.len();
+                let next = computed.len() as u32;
                 computed.entry(value).or_insert(next);
             }
         }
@@ -411,13 +418,13 @@ impl Summary {
             }
         }
         let params = ir.declaration.params.iter().zip(positions(ir));
-        let pointer_params: BTreeMap<RegisterIndex, usize> = params
+        let pointer_params: Box<[(RegisterIndex, usize)]> = params
             .filter(|(param, _)| stable(param.index) && param.ty.is_pointer())
             .map(|(param, position)| (param.index, position))
             .collect();
         let mut asked: BTreeSet<Node> = pointer_params
-            .keys()
-            .map(|register| Node::Register(0, *register))
+            .iter()
+            .map(|(register, _)| Node::Register(0, *register))
             .collect();
         for edge in &edges {
             match edge {
@@ -744,8 +751,8 @@ fn node_facts(ir: &FunctionIr, accesses: &Accesses, node: Node) -> Facts {
     };
     match node {
         Node::Register(_, register) => {
-            let strides = accesses.strides_of(ir, register);
-            let size = strides.as_ref().and_then(Strides::size);
+            let strides = accesses.strides_of(ir, register).map(Box::new);
+            let size = strides.as_ref().and_then(|strides| strides.size());
             let given = ir
                 .declaration
                 .params
@@ -805,50 +812,58 @@ fn flow<'s>(summaries: &[&'s Summary]) -> Flow<'s> {
         .enumerate()
         .map(|(i, summary)| (summary.addr, i))
         .collect();
+    // The nodes an edge of the function at `i` joins, where the callee it reaches shares
+    // layouts.
+    let joined = |i: usize, edge: &Edge| {
+        let callee = |target: &u64| positions.get(target).copied();
+        let returning =
+            |target: &u64| callee(target).filter(|callee| summaries[*callee].returns_pointer);
+        Some(match edge {
+            Edge::Flow(a, b) => (a.of(i), b.of(i)),
+            Edge::Argument(from, target, register) => {
+                let callee = callee(target)?;
+                summaries[callee].parameter(*register)?;
+                (from.of(i), Node::Register(0, *register).of(callee))
+            }
+            Edge::Result(dest, target) => (dest.of(i), Node::Return(0).of(returning(target)?)),
+            Edge::Tail(target) => (
+                Node::Return(0).of(i),
+                Node::Return(0).of(returning(target)?),
+            ),
+        })
+    };
+    let mut nodes = Vec::new();
+    let mut own = Vec::new();
+    for (i, summary) in summaries.iter().enumerate() {
+        own.extend(summary.seeds.iter().map(|(node, _)| node.of(i)));
+        let edges = summary.edges.iter().filter_map(|edge| joined(i, edge));
+        own.extend(edges.flat_map(|(a, b)| [a, b]));
+        own.sort_unstable();
+        own.dedup();
+        nodes.append(&mut own);
+    }
+    nodes.sort_unstable();
+    nodes.dedup();
+    nodes.shrink_to_fit();
+    let at = |node: Node| nodes.binary_search(&node).expect("a node listed before");
     let mut edges = Vec::new();
     let mut calls = Vec::new();
-    let mut seeds = Vec::new();
+    let mut seeds = vec![None; nodes.len()];
     for (i, summary) in summaries.iter().enumerate() {
-        seeds.extend((summary.seeds.iter()).map(|(node, seed)| (node.of(i), seed)));
+        for (node, seed) in &summary.seeds {
+            seeds[at(node.of(i))] = Some(seed);
+        }
         for edge in &summary.edges {
+            let Some((a, b)) = joined(i, edge) else {
+                continue;
+            };
+            let (a, b) = (at(a), at(b));
             match edge {
-                Edge::Flow(a, b) => edges.push((a.of(i), b.of(i))),
-                Edge::Argument(from, target, register) => {
-                    if let Some(&callee) = positions.get(target)
-                        && summaries[callee].pointer_params.contains_key(register)
-                    {
-                        calls.push((from.of(i), Node::Register(callee, *register), true));
-                    }
-                }
-                Edge::Result(dest, target) => {
-                    if let Some(&callee) = positions.get(target)
-                        && summaries[callee].returns_pointer
-                    {
-                        calls.push((dest.of(i), Node::Return(callee), false));
-                    }
-                }
-                Edge::Tail(target) => {
-                    if let Some(&callee) = positions.get(target)
-                        && summaries[callee].returns_pointer
-                    {
-                        calls.push((Node::Return(i), Node::Return(callee), false));
-                    }
-                }
+                Edge::Flow(..) => edges.push((a, b)),
+                _ => calls.push((a, b, matches!(edge, Edge::Argument(..)))),
             }
         }
     }
-    let mut nodes: Vec<Node> = (edges.iter().flat_map(|(a, b)| [*a, *b]))
-        .chain(calls.iter().flat_map(|(a, b, _)| [*a, *b]))
-        .chain(seeds.iter().map(|(node, _)| *node))
-        .collect();
-    nodes.sort_unstable();
-    nodes.dedup();
-    let at = |node: Node| nodes.binary_search(&node).expect("a node listed before");
-    let mut seeded = vec![None; nodes.len()];
-    for (node, seed) in seeds {
-        seeded[at(node)] = Some(seed);
-    }
-    let edges: Vec<(usize, usize)> = edges.into_iter().map(|(a, b)| (at(a), at(b))).collect();
     let mut held: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
     for &(a, b) in &edges {
         for (field, value) in [(a, b), (b, a)] {
@@ -860,10 +875,8 @@ fn flow<'s>(summaries: &[&'s Summary]) -> Flow<'s> {
     Flow {
         edges,
         held,
-        calls: (calls.into_iter())
-            .map(|(a, b, argument)| (at(a), at(b), argument))
-            .collect(),
-        seeds: seeded,
+        calls,
+        seeds,
         nodes,
     }
 }
@@ -908,18 +921,6 @@ struct Shown {
     layout: Rc<Layout>,
     seeded: bool,
     accessed: usize,
-}
-
-impl Shown {
-    fn nothing(size: Option<u64>) -> Self {
-        Self {
-            size,
-            telling: Rc::default(),
-            layout: Rc::default(),
-            seeded: false,
-            accessed: 0,
-        }
-    }
 }
 
 impl Class {
@@ -997,6 +998,8 @@ struct Unifier<'a, 's> {
     /// facts do not hold it as it is.
     evidence: Vec<Vec<(Option<u64>, Evidence)>>,
     classes: Classes,
+    /// What most nodes show, shared between their classes.
+    empty: (Rc<[usize]>, Rc<Layout>),
 }
 
 /// What the accesses through `node` show.
@@ -1088,6 +1091,17 @@ impl<'s> Unifier<'_, 's> {
         Some(shown)
     }
 
+    fn nothing(&self, size: Option<u64>) -> Shown {
+        let (telling, layout) = self.empty.clone();
+        Shown {
+            size,
+            telling,
+            layout,
+            seeded: false,
+            accessed: 0,
+        }
+    }
+
     fn start(&mut self, node: usize) {
         if !self.classes.started(node) {
             self.classes.of[node] = Some(Rc::new(self.alone(node)));
@@ -1097,9 +1111,9 @@ impl<'s> Unifier<'_, 's> {
     /// The class of `node` by itself.
     fn alone(&mut self, node: usize) -> Class {
         let size = self.size_of(node);
-        let shown = self.extended(Shown::nothing(size), &[node]);
+        let shown = self.extended(self.nothing(size), &[node]);
         let agrees = shown.is_some();
-        let shown = shown.unwrap_or_else(|| Shown::nothing(size));
+        let shown = shown.unwrap_or_else(|| self.nothing(size));
         Class {
             nodes: vec![node],
             telling: shown.telling,
@@ -1172,7 +1186,7 @@ impl<'s> Unifier<'_, 's> {
         let shown = if first.size == size {
             first.agrees.then(|| first.shown())
         } else {
-            self.extended(Shown::nothing(size), &first.nodes)
+            self.extended(self.nothing(size), &first.nodes)
         }?;
         if second.size != size || !second.agrees {
             return self.extended(shown, &second.nodes);
@@ -1393,6 +1407,7 @@ fn unify(flow: &Flow<'_>, summaries: &[&Summary]) -> Vec<Class> {
             root: (0..count).collect(),
             of: vec![None; count],
         },
+        empty: Default::default(),
     };
     for node in (0..count).filter(|node| flow.seeds[*node].is_some()) {
         unifier.start(node);
@@ -1758,7 +1773,7 @@ impl Sharing {
         }
         let shared = self.shared.iter().zip(named).map(|(one, mut users)| {
             users.extend(one.nodes.iter().filter_map(|(node, _)| match node {
-                Node::Register(i, _) | Node::Return(i) | Node::Slot(i, _) => Some(*i),
+                Node::Register(..) | Node::Return(_) | Node::Slot(..) => node.function(),
                 _ => None,
             }));
             let users = users.into_iter().map(|i| self.addresses[i]);
@@ -1943,9 +1958,8 @@ fn tags(
         let shown = |(node, own): &(Node, Option<String>)| {
             let summary = node.function().map(|i| summaries[i]);
             let shown = match (*node, summary) {
-                (Node::Register(_, register), Some(summary)) => (summary.pointer_params)
-                    .get(&register)
-                    .map(|position| Origin::Parameter(summary.addr, *position)),
+                (Node::Register(_, register), Some(summary)) => (summary.parameter(register))
+                    .map(|position| Origin::Parameter(summary.addr, position)),
                 (Node::Return(_), Some(summary)) => Some(Origin::Result(summary.addr)),
                 (Node::Global(address) | Node::Address(address), _) => Some(Origin::Data(address)),
                 _ => None,

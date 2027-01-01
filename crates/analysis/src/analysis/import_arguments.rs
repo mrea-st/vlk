@@ -10,6 +10,7 @@ mod named;
 mod pairs;
 mod pointers;
 mod result_address;
+mod states;
 mod unread;
 
 use std::cell::LazyCell;
@@ -30,9 +31,9 @@ use vlk_ir::ir::cfg::{Cfg, Place, analysis, forward, visit};
 use vlk_ir::ir::{BinOp, Block, Call, Expr, FunctionIr, Operation, Stmt, StmtKind};
 use vlk_loader::loader::Image;
 use vlk_program::program::{
-    Arguments, ByCallee, EntryReads, FloatLeft, FloatReads, Further, ImportArguments,
-    ImportCallers, Paired, PointerCall, Program, RegisterCalls, RegistersGiven, Summary, Undecided,
-    UsedFloats, Written,
+    Arguments, ByCallee, CallState, EntryReads, FloatLeft, FloatReads, Further, ImportArguments,
+    ImportCallers, Paired, PointerCall, Program, RegisterCalls, RegisterState as Register,
+    RegistersGiven, Summary, Undecided, UsedFloats, Written,
 };
 use vlk_types::types::{
     AbiLocation, AbiPiece, CType, CallKind, Convention, Passing, Precision, RegisterClass,
@@ -65,35 +66,6 @@ enum Reader {
     /// Several, on ways apart from each other.
     Calls,
     Other,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-enum Register {
-    /// Written for this call alone.
-    Set,
-    /// Written for this call and stored to the frame as well: an argument
-    /// kept for later, or a variable whose value the register still holds.
-    Kept,
-    /// Written for this call, though the function also loads through it, reaches the local
-    /// through it whose address it is, or copies it to another argument register of the call.
-    Shared,
-    Held,
-    /// Still what the function was entered with, whether or not that is a parameter of it.
-    Entered,
-    /// Still a parameter of the function.
-    Handed,
-    /// Still the result of another call, whether or not this one takes it.
-    Given,
-    /// Left changed by another call on some path, or never a parameter of the function.
-    Lost,
-}
-
-impl Register {
-    /// Whether it holds something the call may well pass, which the function did not put
-    /// there for the call alone.
-    fn in_place(self) -> bool {
-        matches!(self, Self::Handed | Self::Shared)
-    }
 }
 
 /// What one call shows: its integer and its floating-point argument
@@ -1689,16 +1661,22 @@ fn calls_shown(program: &Program, caller: u64) -> Option<CallsShown> {
         left.borrow_mut().insert(target, found);
         found
     };
-    let cfg = LazyCell::new(|| Cfg::normal(&blocks));
     let variadic = || declared_named(program, caller).is_some();
     let sites = sites_of(
-        image, &blocks, convention, targets, &through, &leaves, &variadic,
+        image,
+        &blocks,
+        convention,
+        &|target| targets.contains(&target),
+        &through,
+        &leaves,
+        &variadic,
     );
+    let given = given::Results::of(program, convention, &blocks);
     let sites = sites.into_iter().map(|site| {
         if imports.contains(&site.target) {
             return site;
         }
-        given::holding_results(program, convention, &blocks, &cfg, true, site)
+        given.holding(site, true)
     });
     let sites = sites.collect();
     drop_lift(program, caller);
@@ -1763,7 +1741,8 @@ fn all(program: &Program, mut known: FxHashMap<u64, Option<CallsShown>>) -> Impo
                     let site = handing(site.clone(), &registers, |register| {
                         read[caller].parameters.contains(register)
                     });
-                    add_given(&mut given, program, &site);
+                    let states = site.integers.iter().chain(&site.floats);
+                    add_given(&mut given, program, *target, states.copied());
                 }
                 (*target, given)
             })
@@ -2445,14 +2424,13 @@ fn call_sites(program: &Program, caller: u64, callee: u64) -> Option<Vec<Site>> 
     let blocks = lifted(program, caller)?;
     let convention = crate::lift::convention_of(program, caller);
     let through = register_calls(program, caller, &blocks);
-    let targets = FxHashSet::from_iter([callee]);
     let leaves = |stmt: &Stmt| given::left(program, stmt);
     let variadic = || declared_named(program, caller).is_some();
     Some(sites_of(
         program.image(),
         &blocks,
         convention,
-        &targets,
+        &|target| target == callee,
         &through,
         &leaves,
         &variadic,
@@ -2470,32 +2448,26 @@ fn states_in(
     register: RegisterIndex,
     results: bool,
 ) -> Option<Vec<Vec<Register>>> {
-    let image = program.image();
-    let blocks = lifted(program, caller)?;
+    let calls = states::of(program, caller, &[callee], results)?;
     let convention = crate::lift::convention_of(program, caller);
-    let through = register_calls(program, caller, &blocks);
-    let targets = FxHashSet::from_iter([callee]);
-    let leaves = |stmt: &Stmt| given::left(program, stmt);
-    let variadic = || declared_named(program, caller).is_some();
-    let sites = sites_of(
-        image, &blocks, convention, &targets, &through, &leaves, &variadic,
-    );
+    let integers = convention.arguments();
     let of = |registers: &[RegisterIndex], states: &[Register]| {
         let position = registers.iter().position(|other| *other == register)?;
         Some(states[..=position].to_vec())
     };
-    let cfg = LazyCell::new(|| Cfg::normal(&blocks));
-    let states = |site: Site| {
-        let site = if results {
-            given::holding_results(program, convention, &blocks, &cfg, false, site)
-        } else {
-            site
-        };
-        of(convention.arguments(), &site.integers)
-            .or_else(|| of(float_registers(image, convention), &site.floats))
-            .unwrap_or_default()
+    let states = |(call, states): (CallState, &[Register])| {
+        let (integer, float) = states.split_at(integers.len());
+        if let Some(mut states) = of(integers, integer) {
+            for (place, state) in states.iter_mut().enumerate() {
+                if results && call.holds_result(place) {
+                    *state = Register::Given;
+                }
+            }
+            return states;
+        }
+        of(float_registers(program.image(), convention), float).unwrap_or_default()
     };
-    Some(sites.into_iter().map(states).collect())
+    Some(calls.of(callee).map(states).collect())
 }
 
 /// Whether some call of the function at `addr` has something put in `register`, an integer
@@ -2625,13 +2597,13 @@ fn given_floats(
     if through.is_empty() {
         return FxHashSet::default();
     }
-    let targets = through.values().copied().collect();
+    let targets: FxHashSet<u64> = through.values().copied().collect();
     let leaves = |stmt: &Stmt| given::left(program, stmt);
     sites_of(
         image,
         blocks,
         convention,
-        &targets,
+        &|target| targets.contains(&target),
         &through,
         &leaves,
         &|| false,
@@ -3080,26 +3052,28 @@ impl Parameters<'_> {
                 );
             }
         }
-        let targets = wanted.iter().copied().collect();
         for caller in further {
-            if let Some(blocks) = lifted(self.program, caller) {
-                let convention = crate::lift::convention_of(self.program, caller);
-                let read = LazyCell::new(|| reads_of(self.program, caller, &blocks));
-                let registers = argument_registers(image, convention);
-                let through = register_calls(self.program, caller, &blocks);
-                let leaves = |stmt: &Stmt| given::left(self.program, stmt);
-                let cfg = LazyCell::new(|| Cfg::normal(&blocks));
-                let variadic = || declared_named(self.program, caller).is_some();
-                for site in sites_of(
-                    image, &blocks, convention, &targets, &through, &leaves, &variadic,
-                ) {
-                    let site =
-                        given::holding_results(self.program, convention, &blocks, &cfg, true, site);
-                    let site = handing(site, &registers, |register| {
-                        read.parameters.contains(register)
+            let Some(calls) = states::of(self.program, caller, &wanted, false) else {
+                continue;
+            };
+            let convention = crate::lift::convention_of(self.program, caller);
+            let registers = argument_registers(image, convention);
+            for target in &wanted {
+                for (call, states) in calls.of(*target) {
+                    let states = states.iter().zip(&registers).enumerate();
+                    let states = states.map(|(place, (state, register))| {
+                        if call.holds_result(place) {
+                            Register::Given
+                        } else if *state == Register::Entered
+                            && calls.parameters.contains(*register)
+                        {
+                            Register::Handed
+                        } else {
+                            *state
+                        }
                     });
-                    let given = self.calls.entry(site.target).or_default();
-                    add_given(given, self.program, &site);
+                    let given = self.calls.entry(*target).or_default();
+                    add_given(given, self.program, *target, states);
                 }
             }
         }
@@ -3202,12 +3176,16 @@ impl Parameters<'_> {
     }
 }
 
-/// Adds what `site`, with the parameters it hands on told apart, has in the argument registers
-/// of the function it calls.
-fn add_given(given: &mut RegistersGiven, program: &Program, site: &Site) {
-    let convention = crate::lift::convention_of(program, site.target);
+/// Adds what a call of the function at `target` with `states`, where the parameters it hands on
+/// are told apart, has in the argument registers of that.
+fn add_given(
+    given: &mut RegistersGiven,
+    program: &Program,
+    target: u64,
+    states: impl Iterator<Item = Register>,
+) {
+    let convention = crate::lift::convention_of(program, target);
     let registers = argument_registers(program.image(), convention);
-    let states = site.integers.iter().chain(&site.floats);
     for (register, state) in registers.into_iter().zip(states) {
         match state {
             Register::Set => given.set.insert(register),
@@ -3574,9 +3552,9 @@ pub(super) fn at_pointer_calls(image: &Image, ir: &FunctionIr) -> FxHashMap<u64,
     found
 }
 
-/// Whether a store of `blocks` goes where the stack pointer is, as that of the first argument on
-/// the stack does.
-fn stores_at_top(isa: Isa, blocks: &[Block]) -> bool {
+/// Tells of a place in `blocks` whether the last call before it may have been followed by a store
+/// where the stack pointer is, as that of the first argument on the stack is.
+fn stores_at_top(isa: Isa, blocks: &[Block]) -> impl Fn((usize, usize)) -> bool {
     let sp = vlk_arch::arch::stack_pointer(isa);
     let stmts = || blocks.iter().flat_map(|block| &block.stmts);
     let holds_sp = |expr: &Expr| matches!(expr, Expr::Reg { index, .. } if *index == sp);
@@ -3586,10 +3564,17 @@ fn stores_at_top(isa: Isa, blocks: &[Block]) -> bool {
             _ => None,
         })
         .collect();
-    stmts().any(|stmt| {
-        matches!(&stmt.kind, StmtKind::Store { addr: Expr::Reg { index, .. }, .. }
-            if *index == sp || copies.contains(*index))
-    })
+    let last = move |stmts: &[Stmt]| {
+        stmts.iter().rev().find_map(|stmt| match &stmt.kind {
+            StmtKind::Store {
+                addr: Expr::Reg { index, .. },
+                ..
+            } if *index == sp || copies.contains(*index) => Some(true),
+            _ => stmt.call().map(|_| false),
+        })
+    };
+    let leaves_one = blocks.iter().any(|block| last(&block.stmts) == Some(true));
+    move |(block, position)| last(&blocks[block].stmts[..position]).unwrap_or(leaves_one)
 }
 
 /// The calls to `targets` in a function's code, as it was lifted. `through` tells where
@@ -3599,7 +3584,7 @@ fn sites_of(
     image: &Image,
     blocks: &[Block],
     convention: Convention,
-    targets: &FxHashSet<u64>,
+    targets: &dyn Fn(u64) -> bool,
     through: &FxHashMap<(usize, usize), u64>,
     leaves: &dyn Fn(&Stmt) -> FloatLeft,
     variadic: &dyn Fn() -> bool,
@@ -3623,11 +3608,9 @@ fn sites_of(
     let doubles = crate::analysis::word_calls::doubles_in_registers(image, convention, blocks);
     // Where floats have registers of their own, they may be what is on the stack.
     let floats_apart = !float_registers(image, convention).is_empty();
+    let at_top = LazyCell::new(|| stores_at_top(image.isa, blocks));
     let on_stack = LazyCell::new(|| {
-        let may = convention.stack_arguments().is_some()
-            && (!floats_apart || stores_at_top(image.isa, blocks))
-            && !convention.go_registers();
-        if !may {
+        if convention.stack_arguments().is_none() || convention.go_registers() {
             return FxHashSet::default();
         }
         super::call_arguments::pass_on_stack(
@@ -3678,7 +3661,7 @@ fn sites_of(
             continue;
         }
         // A function jumped to as the last call may have its code lifted in place.
-        if block != 0 && targets.contains(&blocks[block].start) {
+        if block != 0 && targets(blocks[block].start) {
             let at = (block, usize::MAX);
             let start = blocks[block].start;
             calls.push((start, None, CallKind::Tail, at, sources.clone()));
@@ -3902,7 +3885,7 @@ fn sites_of(
             }) = stmt.call()
                 && let Some(target) = crate::lift::called(image, stmt)
                     .or_else(|| through.get(&(block, position)).copied())
-                    .filter(|target| targets.contains(target))
+                    .filter(|target| targets(*target))
             {
                 calls.push((target, stmt.at, *kind, (block, position), sources.clone()));
             }
@@ -4132,6 +4115,7 @@ fn sites_of(
                 let further = convention.further_on_stack()
                     && shown.iter().any(|state| *state != Register::Set)
                     && undeclared(image, target)
+                    && at_top(at)
                     && on_stack.contains(&at);
                 Site {
                     target,

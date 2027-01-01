@@ -939,6 +939,7 @@ dependencies = [
 name = "vlk-program"
 version = "0.4.3"
 dependencies = [
+ "postcard",
  "rustc-hash",
  "serde",
  "vlk-arch",
@@ -952,6 +953,7 @@ dependencies = [
 name = "vlk-prototypes"
 version = "0.4.3"
 dependencies = [
+ "hashbrown",
  "object",
  "rustc-hash",
  "serde",

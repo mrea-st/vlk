@@ -31,7 +31,7 @@ int matrix_trace(const int *m, int n) {
 int cleanup_on_error(int a, int b, int *out) {
     int32_t result = -1;
     if (a >= 0 && b != 0) {
-        *out = (__int128)(int64_t)a / (int64_t)b;
+        *out = (int64_t)a / b;
         result = 0;
     }
     return result;

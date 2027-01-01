@@ -2,10 +2,12 @@
 //! a loop that already hold where it is entered, so that the loop can be written with its
 //! test first, and steps that stay within the counter's type.
 
+use std::cell::OnceCell;
+
 use rustc_hash::{FxHashMap, FxHashSet};
 use vlk_arch::arch::RegisterIndex;
 
-use super::counters::{ExactSteps, changes_by_itself, compared, exact_steps};
+use super::counters::{ExactSteps, changes_by_itself, compared, exact_steps, low};
 use crate::ssa::ranges::{Ranges, decide};
 use crate::ssa::{ENTRY, Ssa};
 use vlk_ir::ir::semantics::mask;
@@ -72,6 +74,12 @@ fn held_on_entry(ir: &FunctionIr, values: &Values<'_>) -> FxHashMap<Test, Vec<Te
         .collect()
 }
 
+/// An edge that is the only one into a block, by the blocks it leads from and to.
+type Edge = (usize, usize);
+
+/// What holds on edges, by what it is of.
+type OnEdges<K, T> = OnceCell<FxHashMap<K, Vec<(Edge, T)>>>;
+
 pub(super) struct Values<'a> {
     ir: &'a FunctionIr,
     pub(super) ssa: &'a Ssa,
@@ -80,6 +88,12 @@ pub(super) struct Values<'a> {
     /// The block each value but those of the entry is defined in.
     pub(super) blocks: FxHashMap<RegisterIndex, usize>,
     assigned: FxHashMap<RegisterIndex, (&'a Expr, u8)>,
+    /// The edges taken by a comparison of the low bits of two values, by their number and the
+    /// values, with the condition that holds of them.
+    branches: OnEdges<(u8, Expr, Expr), Cond>,
+    /// The comparisons that hold on each edge, by the value whose low 32 or 64 bits they
+    /// compare.
+    comparisons: [OnEdges<Expr, Test>; 2],
 }
 
 impl<'a> Values<'a> {
@@ -102,6 +116,8 @@ impl<'a> Values<'a> {
             starts: vlk_ir::ir::cfg::index(&ssa.ir.code.blocks),
             blocks,
             assigned,
+            branches: OnceCell::new(),
+            comparisons: Default::default(),
         }
     }
 
@@ -206,50 +222,103 @@ impl<'a> Values<'a> {
                 decide(test.cond, facts[0], facts[1], u32::from(test.width)) == Some(true)
             });
         let mut same = Vec::new();
-        for (from, to) in self.edges_above(Some((from, to)), from) {
-            if let Some(guard) = self.branch(&self.ssa.ir, from, to) {
-                let known = self.settled(&guard);
-                if let Some(known) = [Some(known.clone()), swapped(known)]
-                    .into_iter()
-                    .flatten()
-                    .find(|known| {
-                        (known.width, &known.lhs, &known.rhs)
-                            == (sought.width, &sought.lhs, &sought.rhs)
-                    })
-                    && implies(known.cond, sought.cond)
-                {
-                    held = true;
-                    if known.cond == sought.cond {
-                        same.extend(self.branch(self.ir, from, to));
-                    }
+        let operands = (sought.width, sought.lhs, sought.rhs);
+        let branches = self.branches.get_or_init(|| {
+            let mut found: FxHashMap<_, Vec<_>> = FxHashMap::default();
+            for edge in self.only_edges() {
+                for (operands, cond) in self.branch_on(edge) {
+                    found.entry(operands).or_default().push((edge, cond));
+                }
+            }
+            found
+        });
+        let here = self.branch_on((from, to)).into_iter();
+        let here = here.filter(|(compared, _)| *compared == operands);
+        let above = self.above(branches.get(&operands), from);
+        for (edge, known) in here
+            .map(|(_, cond)| ((from, to), cond))
+            .chain(above.copied())
+        {
+            if implies(known, sought.cond) {
+                held = true;
+                if known == sought.cond {
+                    same.extend(self.branch(self.ir, edge.0, edge.1));
                 }
             }
         }
         held.then_some(same)
     }
 
-    /// `edge`, and the edges every way to `block` passes, the nearest first: each the only
-    /// one into a block.
-    pub(super) fn edges_above(
-        &self,
-        edge: Option<(usize, usize)>,
-        block: usize,
-    ) -> impl Iterator<Item = (usize, usize)> {
-        let above = std::iter::successors(Some(block), |block| {
-            self.ssa.cfg.dominators().idom[*block].filter(|parent| parent != block)
-        });
-        let entered = above.filter_map(|block| match self.ssa.predecessors[block][..] {
-            [from] if from != ENTRY => Some((from, block)),
-            _ => None,
-        });
-        edge.into_iter().chain(entered)
+    /// What the branch taken on `edge` compares, with either operand first, and the condition
+    /// that holds of it.
+    fn branch_on(&self, edge: Edge) -> Vec<((u8, Expr, Expr), Cond)> {
+        let Some(known) =
+            (self.branch(&self.ssa.ir, edge.0, edge.1)).map(|test| self.settled(&test))
+        else {
+            return Vec::new();
+        };
+        let swapped = swapped(known.clone()).filter(|_| known.lhs != known.rhs);
+        (std::iter::once(known).chain(swapped))
+            .map(|test| ((test.width, test.lhs, test.rhs), test.cond))
+            .collect()
     }
 
-    /// The comparisons that hold where the edge from `from` to `to` is taken, each with
-    /// either operand first.
-    pub(super) fn compared_on(&self, from: usize, to: usize) -> Vec<Test> {
+    /// The edges that are the only one into a block, each before those on the way to it.
+    fn only_edges(&self) -> impl Iterator<Item = Edge> {
+        let cfg = &self.ssa.cfg;
+        let unreached = (0..cfg.len()).filter(|block| !cfg.reached()[*block]);
+        (cfg.order().iter().rev().copied().chain(unreached)).filter_map(|block| {
+            match self.ssa.predecessors[block][..] {
+                [from] if from != ENTRY => Some((from, block)),
+                _ => None,
+            }
+        })
+    }
+
+    /// Those of `found`, in the order of [`Self::only_edges`], that every way to `block`
+    /// passes.
+    fn above<'f, T>(
+        &self,
+        found: Option<&'f Vec<(Edge, T)>>,
+        block: usize,
+    ) -> impl Iterator<Item = &'f (Edge, T)> {
+        let dominators = self.ssa.cfg.dominators();
+        (found.into_iter().flatten()).filter(move |((_, to), _)| dominators.dominates(*to, block))
+    }
+
+    /// The comparisons of the low `bits`, 32 or 64, of `value` that hold on `edge` and on the
+    /// edges every way to `block` passes, those of the nearest first.
+    pub(super) fn compared_above(
+        &self,
+        value: &Expr,
+        bits: u32,
+        edge: Option<Edge>,
+        block: usize,
+    ) -> Vec<(Edge, Test)> {
+        let found = self.comparisons[usize::from(bits == 64)].get_or_init(|| {
+            let mut found: FxHashMap<_, Vec<_>> = FxHashMap::default();
+            for edge in self.only_edges() {
+                for test in self.compared_on(edge) {
+                    let value = self.source(low(&test.lhs, bits), bits as u8);
+                    found.entry(value).or_default().push((edge, test));
+                }
+            }
+            found
+        });
+        let here = edge.into_iter().flat_map(|edge| {
+            let tests = self.compared_on(edge).into_iter();
+            tests
+                .filter(|test| self.source(low(&test.lhs, bits), bits as u8) == *value)
+                .map(move |test| (edge, test))
+        });
+        here.chain(self.above(found.get(value), block).cloned())
+            .collect()
+    }
+
+    /// The comparisons that hold where `edge` is taken, each with either operand first.
+    fn compared_on(&self, edge: Edge) -> Vec<Test> {
         let mut held = Vec::new();
-        let mut next = self.branch(&self.ssa.ir, from, to);
+        let mut next = self.branch(&self.ssa.ir, edge.0, edge.1);
         while let Some(test) = next {
             next = chosen(&test).map(|(compared, arm)| {
                 held.push(compared);

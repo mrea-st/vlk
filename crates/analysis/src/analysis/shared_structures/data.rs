@@ -252,7 +252,7 @@ fn pointed(
             let (start, step) = match flow.nodes[*node] {
                 Node::Address(start) => (start, None),
                 Node::Computed(function, number) => {
-                    match summaries[function].data.elements(number) {
+                    match summaries[function as usize].data.elements(number) {
                         Some((start, step)) => (start, Some(step)),
                         None => continue,
                     }

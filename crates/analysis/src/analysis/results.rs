@@ -481,6 +481,14 @@ fn further_used(program: &Program, addr: u64) -> Uses {
     }
     let summary = summary.unwrap_or_default();
     let results = further_result_registers(convention, &summary);
+    let every = (1u32 << results.len()) - 1;
+    let noticed = |uses: &ResultUse| {
+        let mut handed = uses.handed.iter();
+        (uses.read | uses.returned) & every != 0 || handed.any(|(_, _, handed)| handed & every != 0)
+    };
+    if !uses.is_empty() && !left && !uses.iter().any(|(_, uses)| noticed(uses)) {
+        return none(0);
+    }
     // No more than it sets itself or takes as arguments, which it may
     // return as it got them: what else it returns with as it was on entry
     // is no result of its own.

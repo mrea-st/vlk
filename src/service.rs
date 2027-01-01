@@ -126,7 +126,9 @@ pub struct Binary {
     /// ones, which are read again when asked for.
     signature_database: Database,
     symbolic_identifications: OnceLock<BTreeMap<u64, crate::loader::library::Evidence>>,
-    symbols: render::Symbols,
+    /// Made when first asked for. Making them uses all threads, so that they are asked for
+    /// before work is shared among those.
+    symbols: OnceLock<render::Symbols>,
     data_ranges: Vec<(u64, u64)>,
     derived: Derived,
 }
@@ -250,7 +252,7 @@ impl Binary {
 
     /// The names and declarations the printed code uses.
     pub fn symbols(&self) -> &render::Symbols {
-        &self.symbols
+        (self.symbols).get_or_init(|| render::callee_names(&self.program))
     }
 
     pub fn unpacking(&self) -> Option<&crate::unpack::Report> {
@@ -576,7 +578,8 @@ impl Binary {
             prepared,
             ..
         } = &mut self.derived;
-        let structures = Structures::new(&sharing, &given, prepared, &self.symbols, program);
+        let symbols = (self.symbols).get_or_init(|| render::callee_names(program));
+        let structures = Structures::new(&sharing, &given, prepared, symbols, program);
         let spill = spill.as_ref();
         let functions = &program.image().functions;
         let wanted: Vec<&Function> = addresses
@@ -700,7 +703,8 @@ impl Binary {
             prepared,
             ..
         } = &mut self.derived;
-        let structures = Structures::new(&sharing, &given, prepared, &self.symbols, program);
+        let symbols = (self.symbols).get_or_init(|| render::callee_names(program));
+        let structures = Structures::new(&sharing, &given, prepared, symbols, program);
         structures.apply(&mut root_analysis.ir);
         let spill = spill.as_ref();
         let analysis =

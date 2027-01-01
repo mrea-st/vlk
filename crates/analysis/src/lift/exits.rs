@@ -186,6 +186,14 @@ pub(super) fn code_after(image: &Image, target: u64) -> Option<(u64, u64)> {
     }
 }
 
+/// The code a jump to `target`, no function's start, goes on in from the function at `function`.
+pub(super) fn continued(image: &Image, function: u64, target: u64) -> Option<(u64, u64)> {
+    match leaving(image, function, target, None) {
+        Leaving::Continues(start, size) => Some((start, size)),
+        Leaving::TailCall => None,
+    }
+}
+
 /// Into another function's body, or to a start with a frame still set up, the code
 /// goes on there, as far as that function extends.
 fn leaving(image: &Image, function: u64, target: u64, at_entry: Option<bool>) -> Leaving {

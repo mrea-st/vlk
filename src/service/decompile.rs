@@ -83,7 +83,7 @@ impl Binary {
         }
         let symbols = self
             .annotations()?
-            .map_or(&self.symbols, |(_, prepared)| &prepared.symbols);
+            .map_or_else(|| self.symbols(), |(_, prepared)| &prepared.symbols);
         Ok(unit.listing(symbols, texts))
     }
 
@@ -197,7 +197,7 @@ impl Binary {
             .collect();
         let symbols = self
             .annotations()?
-            .map_or(&self.symbols, |(_, prepared)| &prepared.symbols);
+            .map_or_else(|| self.symbols(), |(_, prepared)| &prepared.symbols);
         let mut related: BTreeSet<u64> = units
             .iter()
             .flat_map(|unit| unit.called())
@@ -233,7 +233,7 @@ impl Binary {
         }
         let symbols = self
             .annotations()?
-            .map_or(&self.symbols, |(_, prepared)| &prepared.symbols);
+            .map_or_else(|| self.symbols(), |(_, prepared)| &prepared.symbols);
         let held = self.derived.data.as_ref();
         if let Some(data) = held.filter(|data| data.is_of(symbols, accesses)) {
             return Ok(Some(Arc::clone(data)));
@@ -286,7 +286,7 @@ impl Binary {
         let mut ir = analysis.ir;
         let annotations = self.annotations()?;
         let mut symbols = std::borrow::Cow::Borrowed(
-            annotations.map_or(&self.symbols, |(_, prepared)| &prepared.symbols),
+            annotations.map_or_else(|| self.symbols(), |(_, prepared)| &prepared.symbols),
         );
         let callee_results = crate::analysis::results::multiple_results(&self.program, &ir);
         for (target, results) in callee_results {
@@ -365,7 +365,7 @@ impl Binary {
         if prepared.get().is_none() {
             let image = self.program.image();
             let layout = crate::project::Layout::of(image.isa, image.format);
-            let _ = prepared.set(project.prepare(layout, &self.symbols)?);
+            let _ = prepared.set(project.prepare(layout, self.symbols())?);
         }
         Ok(prepared.get().map(|prepared| (project, prepared)))
     }
