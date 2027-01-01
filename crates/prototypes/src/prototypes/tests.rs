@@ -1,4 +1,6 @@
-use super::{Dialect, LIBRARY, RUNTIME, conversion_types, of, parse, parse_type, runtime};
+use super::{
+    APPLE, Dialect, LIBRARY, RUNTIME, SWIFT, conversion_types, of, parse, parse_type, runtime,
+};
 use vlk_base::target::{Isa, LongDouble};
 use vlk_types::types::CType;
 
@@ -171,8 +173,44 @@ fn the_runtime_of_arm_takes_a_length_before_the_byte() {
 }
 
 #[test]
+fn the_functions_of_the_frameworks_are_known_in_mach_o_files() {
+    for (symbol, declaration) in [
+        ("_CFRelease", "void (const void *)"),
+        (
+            "__os_log_impl",
+            "void (void *, void *, unsigned char, const char *, uint8_t *, uint32_t)",
+        ),
+        ("_NSLog", "void (void *, ...)"),
+        (
+            "_dispatch_once_f",
+            "void (intptr_t *, void *, void (*)(void *))",
+        ),
+    ] {
+        let prototype = of(symbol, true).unwrap();
+        let mut types: Vec<_> = prototype.params.iter().map(ToString::to_string).collect();
+        types.extend(prototype.variadic.then(|| "...".to_owned()));
+        assert_eq!(
+            format!("{} ({})", prototype.ret, types.join(", ")),
+            declaration
+        );
+        assert!(of(symbol, false).is_none(), "{symbol}");
+    }
+    assert_eq!(
+        of("_dispatch_async", true).unwrap().parameter_names,
+        ["queue", "block"]
+    );
+    // Declared without its parameters.
+    assert!(of("_objc_msgSendSuper", true).is_none());
+}
+
+#[test]
 fn every_declaration_parses_into_a_type_the_analysis_knows() {
-    for declaration in LIBRARY.iter().chain(RUNTIME) {
+    let apple = super::generated::apple_declarations();
+    for declaration in [LIBRARY, APPLE, SWIFT, RUNTIME]
+        .concat()
+        .into_iter()
+        .chain(apple)
+    {
         let (name, prototype) = parse(declaration);
         assert!(!name.is_empty(), "{declaration}");
         for ty in prototype.params.iter().chain([&prototype.ret]) {
@@ -410,6 +448,7 @@ fn widths_and_precisions_take_ints_and_some_conversions_take_nothing() {
         ["int", "int", "long", "int"]
     );
     assert_eq!(names("no conversions, %%", false), Vec::<String>::new());
+    assert_eq!(names("%ld: %@", false), ["long", "void *"]);
     // A conversion no library defines leaves the arguments unknown.
     assert!(super::conversions("%y", false, super::Dialect::Posix).is_none());
     assert!(super::conversions("%hf", false, super::Dialect::Posix).is_none());
@@ -588,4 +627,19 @@ fn the_runtime_names_the_format_of_its_floats_of_16_bytes() {
     }
     assert!(super::wide_float_runtime("__addkf3", Isa::RiscV64).is_none());
     assert!(super::wide_float_runtime("__gcc_qadd", Isa::RiscV64).is_none());
+}
+
+#[test]
+fn the_objective_c_runtime_is_declared_for_macho_files_only() {
+    let retain = of("_objc_retain", true).unwrap();
+    assert_eq!(retain.params.len(), 1);
+    assert_eq!(retain.ret.to_string(), "void *");
+    assert!(of("objc_retain", false).is_none());
+}
+
+#[test]
+fn the_swift_runtime_is_declared_on_every_system() {
+    for (name, macho) in [("_swift_allocObject", true), ("swift_allocObject", false)] {
+        assert_eq!(of(name, macho).unwrap().params.len(), 3);
+    }
 }

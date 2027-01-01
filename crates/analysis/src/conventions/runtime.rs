@@ -7,8 +7,12 @@ use vlk_loader::loader::Image;
 /// entry it is, and whether another module defines it.
 pub(crate) fn callee_name(image: &Image, address: u64) -> Option<(&str, bool)> {
     let (name, outside) = symbol_name(image, address)?;
-    // Symbols of Windows have an underscore before each C name on i386.
-    let decorated = image.isa == Isa::I386 && image.format == vlk_base::target::Format::Pe;
+    // Symbols have an underscore before each C name in Mach-O, and on i386 in Windows.
+    let decorated = match image.format {
+        vlk_base::target::Format::MachO => true,
+        vlk_base::target::Format::Pe => image.isa == Isa::I386,
+        _ => false,
+    };
     let helper = name
         .strip_prefix('_')
         .filter(|name| decorated && vlk_prototypes::prototypes::runtime(name).is_some());

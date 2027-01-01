@@ -127,10 +127,25 @@ pub(super) fn rebuild<'data, R: ReadRef<'data>>(
     let mut image = rebuild_image(&space, locals.as_ref(), address)?;
     let mut outside = outside::names(&space, &images, &image, scan);
     let selector_base = selector_base(&space, header, main)?;
-    for (address, bytes) in outside::strings(&space, &image, selector_base) {
+    let strings = outside::strings(&space, &image, selector_base, &outside.messages);
+    let cells = std::mem::take(&mut outside.cells);
+    let copies = (strings.into_iter())
+        .map(|(address, bytes)| {
+            (
+                "__cache_strings",
+                address,
+                std::borrow::Cow::Borrowed(bytes),
+            )
+        })
+        .chain(
+            (outside::method_lists(&space, &image).into_iter())
+                .map(|(address, bytes)| ("__cache_lists", address, bytes.into())),
+        )
+        .chain((cells.into_iter()).map(|(address, bytes)| ("__cache_got", address, bytes.into())));
+    for (name, address, bytes) in copies {
         image.bytes.resize(image.bytes.len().next_multiple_of(8), 0);
-        outside.strings.push(Section {
-            name: "__cache_strings".to_owned(),
+        outside.copies.push(Section {
+            name: name.to_owned(),
             vaddr: address,
             size: bytes.len() as u64,
             file_offset: Some(image.bytes.len() as u64),
@@ -139,7 +154,7 @@ pub(super) fn rebuild<'data, R: ReadRef<'data>>(
             loaded: true,
             read_only: true,
         });
-        image.bytes.extend_from_slice(bytes);
+        image.bytes.extend_from_slice(&bytes);
     }
     outside.selector_base = selector_base;
     let mut digest = sha2::Sha256::new();
@@ -223,6 +238,8 @@ struct Mapping<'data, R: ReadRef<'data>> {
     bitmaps: Option<Bitmaps<'data>>,
     /// It holds only the branch stubs the builder puts between images.
     stubs: bool,
+    /// Programs cannot write to it.
+    constant: bool,
 }
 
 /// The first version of slide information: for each page, a bitmap of
@@ -334,6 +351,8 @@ impl<'data, R: ReadRef<'data>> Space<'data, R> {
                             slide: DyldCacheSlideInfo::None,
                             bitmaps,
                             stubs: false,
+                            constant: !(mapping.init_prot.get(endian))
+                                .contains(macho::VM_PROT_WRITE),
                         });
                     }
                 }
@@ -361,6 +380,8 @@ impl<'data, R: ReadRef<'data>> Space<'data, R> {
                                 .flags
                                 .get(endian)
                                 .contains(macho::DYLD_CACHE_MAPPING_TEXT_STUBS),
+                            constant: !(mapping.init_prot.get(endian))
+                                .contains(macho::VM_PROT_WRITE),
                         });
                     }
                 }

@@ -346,7 +346,7 @@ int wait_signal(pthread_cond_t *cond, pthread_mutex_t *mutex) {
 -- decompile
 /* vlk pseudo-C: run_clean @ 0x16b0 */
 int run_clean(const char *path, int64_t a1) {
-    return execle(path, path, 0, a1);
+    return execle(path, path, (const char *)0, a1);
 }
 
 == 0x16d0 report

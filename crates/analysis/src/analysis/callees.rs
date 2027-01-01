@@ -179,9 +179,11 @@ pub(super) fn define(ir: &mut FunctionIr, unit: &dwarf::UnitTypes) {
         let known = &mut ir.types.definitions;
         if !known.iter().any(|known| known.name == definition.name) {
             let structure = definition.name.trim_start_matches("struct ");
-            let members = unit.members.iter();
-            let members = members.filter(|member| member.structure == structure);
+            let within = |member: &&vlk_types::types::Member| member.structure == structure;
+            let members = unit.members.iter().filter(within);
             ir.types.members.extend(members.cloned());
+            let embedded = unit.embedded_members.iter().filter(within);
+            ir.types.embedded_members.extend(embedded.cloned());
             known.push(definition.clone());
         }
     }

@@ -147,12 +147,13 @@ pub fn callee_names(program: &Program) -> Symbols {
 type Named<'image> = (u64, &'image Function, String, String);
 
 fn named_functions(image: &Image, import_wrappers: bool) -> Vec<Named<'_>> {
+    let macho = image.format == vlk_base::target::Format::MachO;
     let base_name = |function: &Function, name: &str, short: &str| {
         let base = sanitize(short);
         if import_wrappers && function.is_import_stub() {
             format!("{base}_plt")
         } else if !function.is_import_stub()
-            && vlk_prototypes::prototypes::runtime(name).is_none()
+            && vlk_prototypes::prototypes::runtime_symbol(name, macho).is_none()
             && vlk_prototypes::prototypes::for_image(name, image).is_some()
         {
             // A defined body may implement a stub with a different signature.

@@ -346,7 +346,7 @@ int sub_1640(pthread_cond_t *cond, pthread_mutex_t *mutex) {
 -- decompile
 /* vlk pseudo-C: sub_16b0 @ 0x16b0 */
 int sub_16b0(const char *path, int64_t a1) {
-    return execle(path, path, 0, a1);
+    return execle(path, path, (const char *)0, a1);
 }
 
 == 0x16d0 -

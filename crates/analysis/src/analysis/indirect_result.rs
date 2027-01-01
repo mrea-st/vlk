@@ -405,7 +405,11 @@ fn result_reads(ir: &FunctionIr, frame: &Frame, calls: &dyn Fn(&Stmt) -> bool, f
 /// frame of their function: those from its place to the next saved register, or
 /// to the end of the frame. None where the function puts anything else there,
 /// which could as well be a part of the result it sets itself.
-fn result_room(ir: &FunctionIr, frame: &Frame, calls: &dyn Fn(&Stmt) -> bool) -> Option<u64> {
+pub(super) fn result_room(
+    ir: &FunctionIr,
+    frame: &Frame,
+    calls: &dyn Fn(&Stmt) -> bool,
+) -> Option<u64> {
     fn unplaced(expr: &Expr, known: &dyn Fn(&Expr) -> bool) -> bool {
         !known(expr)
             && vlk_ir::ir::visit::children(expr)

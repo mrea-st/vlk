@@ -1,0 +1,565 @@
+# objc_messages_x86_64: macho x86_64 0x100000fd0, 37 functions, 0 lift failures, 0 unsupported, 0 gotos
+0x100000a30 16 +[Item itemWithNumber:] symtab,function-starts,objc
+0x100000a40 16 +[Item itemWithFormat:] symtab,function-starts,objc
+0x100000a50 16 +[Item itemWithObjects:] symtab,function-starts,objc
+0x100000a60 16 -[Item next] symtab,function-starts,objc
+0x100000a70 16 -[Item number] symtab,function-starts,objc
+0x100000a80 16 -[Item weight] symtab,function-starts,objc
+0x100000a90 16 -[Item setWeight:of:] symtab,function-starts,objc
+0x100000aa0 32 -[Item middle] symtab,function-starts,objc
+0x100000ac0 32 -[Item span] symtab,function-starts,objc
+0x100000ae0 32 -[Item bounds] symtab,function-starts,objc
+0x100000b00 16 -[Item size] symtab,function-starts,objc
+0x100000b10 16 -[Box size] symtab,function-starts,objc
+0x100000b20 96 _sum symtab,dynamic,function-starts
+0x100000b80 80 _second_number symtab,dynamic,function-starts
+0x100000bd0 32 _make symtab,dynamic,function-starts
+0x100000bf0 64 _keep symtab,dynamic,function-starts
+0x100000c30 48 _formatted symtab,dynamic,function-starts
+0x100000c60 48 _listed symtab,dynamic,function-starts
+0x100000c90 96 _doubled symtab,dynamic,function-starts
+0x100000cf0 48 _report symtab,dynamic,function-starts
+0x100000d20 48 _labelled symtab,dynamic,function-starts
+0x100000d50 32 _doubled_value symtab,dynamic,function-starts
+0x100000d70 112 _scaled_twice symtab,dynamic,function-starts
+0x100000de0 32 _center_sum symtab,dynamic,function-starts
+0x100000e00 64 _right_edge symtab,dynamic,function-starts
+0x100000e40 64 _range_length symtab,dynamic,function-starts
+0x100000e80 32 _moved symtab,dynamic,function-starts
+0x100000ea0 32 _middle_sum symtab,dynamic,function-starts
+0x100000ec0 64 _span_length symtab,dynamic,function-starts
+0x100000f00 64 _far_edge symtab,dynamic,function-starts
+0x100000f40 32 _weight symtab,dynamic,function-starts
+0x100000f60 112 _sizes symtab,dynamic,function-starts
+0x100000fd0 57 _main symtab,dynamic,entry,function-starts
+0x10000100a 6 _CFLog plt
+0x100001010 6 _objc_msgSend_stret plt
+0x100001016 6 _objc_retainAutoreleasedReturnValue plt
+0x10000101c 6 _objc_unsafeClaimAutoreleasedReturnValue plt
+/* vlk prelude */
+#include <stdint.h>
+
+struct Point { double f_0; double f_8; };
+struct Frame { struct Point f_0; struct Point f_10; };
+struct Range { int64_t f_0; int64_t f_8; int64_t f_10; };
+struct vlk_results_double_double { double r0; double r1; };
+
+extern uint64_t _OBJC_CLASSLIST_REFERENCES___Item; /* address: 0x100003360 */
+extern uint64_t g_1000032d8; /* address: 0x1000032d8 */
+extern uint64_t g_1000032e0; /* address: 0x1000032e0 */
+extern uint64_t g_1000032e8; /* address: 0x1000032e8 */
+extern uint64_t g_1000032f0; /* address: 0x1000032f0 */
+extern uint64_t g_1000032f8; /* address: 0x1000032f8 */
+extern uint64_t g_100003300; /* address: 0x100003300 */
+extern uint64_t g_100003308; /* address: 0x100003308 */
+extern uint64_t g_100003310; /* address: 0x100003310 */
+extern uint64_t g_100003318; /* address: 0x100003318 */
+extern uint64_t g_100003320; /* address: 0x100003320 */
+extern uint64_t g_100003328; /* address: 0x100003328 */
+extern uint64_t g_100003330; /* address: 0x100003330 */
+extern uint64_t g_100003338; /* address: 0x100003338 */
+extern uint64_t g_100003340; /* address: 0x100003340 */
+extern uint64_t g_100003348; /* address: 0x100003348 */
+extern uint64_t g_100003350; /* address: 0x100003350 */
+extern uint64_t g_100003358; /* address: 0x100003358 */
+extern uint8_t __CFConstantStringClassReference_100002000; /* address: 0x100002000 */
+/* Initial pointer: __CFConstantStringClassReference, byte addend 0. */
+extern uint8_t __CFConstantStringClassReference_100002020; /* address: 0x100002020 */
+/* Initial pointer: __CFConstantStringClassReference, byte addend 0. */
+extern uint8_t __CFConstantStringClassReference_100002040; /* address: 0x100002040 */
+/* Initial pointer: __CFConstantStringClassReference, byte addend 0. */
+
+uint64_t objc_msgSend();
+uint64_t objc_msgSend_stret();
+void (CFLog)(int, void *, ...);
+void (objc_release)(void *);
+void *(objc_retain)(void *);
+void *(objc_retainAutoreleasedReturnValue)(void *);
+void *(objc_unsafeClaimAutoreleasedReturnValue)(void *);
+/* end vlk prelude */
+
+== 0x100000a30 +[Item itemWithNumber:]
+-- decompile
+/* vlk pseudo-C: +[Item itemWithNumber:] @ 0x100000a30 */
+void *_Item_itemWithNumber__(void *self, void *_cmd, int64_t a2) {
+    return 0;
+}
+
+== 0x100000a40 +[Item itemWithFormat:]
+-- decompile
+/* vlk pseudo-C: +[Item itemWithFormat:] @ 0x100000a40 */
+void *_Item_itemWithFormat__(void *self, void *_cmd, void *a2) {
+    return 0;
+}
+
+== 0x100000a50 +[Item itemWithObjects:]
+-- decompile
+/* vlk pseudo-C: +[Item itemWithObjects:] @ 0x100000a50 */
+void *_Item_itemWithObjects__(void *self, void *_cmd, void *a2) {
+    return 0;
+}
+
+== 0x100000a60 -[Item next]
+-- decompile
+/* vlk pseudo-C: -[Item next] @ 0x100000a60 */
+void *_Item_next_(void *self, void *_cmd) {
+    return self;
+}
+
+== 0x100000a70 -[Item number]
+-- decompile
+/* vlk pseudo-C: -[Item number] @ 0x100000a70 */
+int64_t _Item_number_(void *self, void *_cmd) {
+    return 7;
+}
+
+== 0x100000a80 -[Item weight]
+-- decompile
+/* vlk pseudo-C: -[Item weight] @ 0x100000a80 */
+double _Item_weight_(void *self, void *_cmd) {
+    return 5e-1;
+}
+
+== 0x100000a90 -[Item setWeight:of:]
+-- decompile
+/* vlk pseudo-C: -[Item setWeight:of:] @ 0x100000a90 */
+void _Item_setWeight_of__(void *self, void *_cmd, double a2, int64_t a3) {
+}
+
+== 0x100000aa0 -[Item middle]
+-- decompile
+/* vlk pseudo-C: -[Item middle] @ 0x100000aa0 */
+struct Point _Item_middle_(void *self, void *_cmd) {
+    struct Point result = {0};
+
+    result.f_0 = 1.0;
+    result.f_8 = 2.0;
+    return result;
+}
+
+== 0x100000ac0 -[Item span]
+-- decompile
+/* vlk pseudo-C: -[Item span] @ 0x100000ac0 */
+struct Range _Item_span_(void *self, void *_cmd) {
+    struct Range result = {0};
+
+    result.f_0 = 1;
+    result.f_8 = 9;
+    result.f_10 = 2;
+    return result;
+}
+
+== 0x100000ae0 -[Item bounds]
+-- decompile
+/* vlk pseudo-C: -[Item bounds] @ 0x100000ae0 */
+struct Frame _Item_bounds_(void *self, void *_cmd) {
+    struct Frame result = {0};
+    uint8_t *result_address = (uint8_t *)&result;
+
+    __builtin_memcpy(result_address, &(uint64_t){0x3ff0000000000000}, 8);
+    __builtin_memcpy(result_address + 0x8, &(uint64_t){0x4000000000000000}, 8);
+    __builtin_memcpy(result_address + 0x10, &(uint64_t){0x4008000000000000}, 8);
+    __builtin_memcpy(result_address + 0x18, &(uint64_t){0x4010000000000000}, 8);
+    return result;
+}
+
+== 0x100000b00 -[Item size]
+-- decompile
+/* vlk pseudo-C: -[Item size] @ 0x100000b00 */
+float _Item_size_(void *self, void *_cmd) {
+    return 5e-1f;
+}
+
+== 0x100000b10 -[Box size]
+-- decompile
+/* vlk pseudo-C: -[Box size] @ 0x100000b10 */
+int64_t _Box_size_(void *self, void *_cmd) {
+    return 3;
+}
+
+== 0x100000b20 _sum
+-- decompile
+/* vlk pseudo-C: _sum @ 0x100000b20 */
+/* ref: 0x100002088 __got */
+/* ref: 0x100002098 __got */
+/* ref: 0x1000020a0 __got */
+/* ref: 0x1000032d8 -> 0x1000010f3 "number" */
+int64_t sum(int64_t a0, void *a1) {
+    int64_t v2 = g_1000032d8;
+    void *v3 = objc_retain(a1);
+    uint64_t v6 = objc_msgSend(a0, v2 /* @selector(number) */);
+    uint64_t v8 = objc_msgSend(v3, v2 /* @selector(number) */);
+    objc_release(v3);
+    return v8 + v6;
+}
+-- references
+0x100002088 __got
+0x100002098 __got
+0x1000020a0 __got
+0x1000032d8 -> 0x1000010f3 "number"
+
+== 0x100000b80 _second_number
+-- decompile
+/* vlk pseudo-C: _second_number @ 0x100000b80 */
+/* ref: 0x100002088 __got */
+/* ref: 0x100002098 __got */
+/* ref: 0x1000032d8 -> 0x1000010f3 "number" */
+/* ref: 0x1000032e0 -> 0x1000010ee "next" */
+int64_t second_number(int64_t a0) {
+    void *v2 = (void *)objc_msgSend(a0, g_1000032e0 /* @selector(next) */);
+    int64_t v7 = (uintptr_t)objc_retainAutoreleasedReturnValue(v2);
+    int64_t v5 = objc_msgSend(v7, g_1000032d8 /* @selector(number) */);
+    objc_release((void *)v7);
+    return v5;
+}
+-- references
+0x100002088 __got
+0x100002098 __got
+0x1000032d8 -> 0x1000010f3 "number"
+0x1000032e0 -> 0x1000010ee "next"
+
+== 0x100000bd0 _make
+-- decompile
+/* vlk pseudo-C: _make @ 0x100000bd0 */
+/* ref: 0x100002088 __got */
+/* ref: 0x1000032e8 -> 0x100001095 "itemWithNumber:" */
+/* ref: 0x100003360 __objc_classrefs */
+int64_t make(uint64_t a0) {
+    return objc_msgSend(_OBJC_CLASSLIST_REFERENCES___Item, g_1000032e8 /* @selector(itemWithNumber:) */, a0 + 1);
+}
+-- references
+0x100002088 __got
+0x1000032e8 -> 0x100001095 "itemWithNumber:"
+0x100003360 __objc_classrefs
+
+== 0x100000bf0 _keep
+-- decompile
+/* vlk pseudo-C: _keep @ 0x100000bf0 */
+/* ref: 0x100002088 __got */
+/* ref: 0x100002098 __got */
+/* ref: 0x1000032e0 -> 0x1000010ee "next" */
+void keep(uint64_t *a0, int64_t a1) {
+    void *v2 = (void *)objc_msgSend(a1, g_1000032e0 /* @selector(next) */);
+    int64_t v6 = (uintptr_t)objc_retainAutoreleasedReturnValue(v2);
+    void *v4 = (void *)*a0;
+    *a0 = v6;
+    objc_release(v4);
+}
+-- references
+0x100002088 __got
+0x100002098 __got
+0x1000032e0 -> 0x1000010ee "next"
+
+== 0x100000c30 _formatted
+-- decompile
+/* vlk pseudo-C: _formatted @ 0x100000c30 */
+/* ref: 0x100002000 -> 0x1000011be "%ld: %@" */
+/* ref: 0x100002088 __got */
+/* ref: 0x1000032f0 -> 0x1000010bd "itemWithFormat:" */
+/* ref: 0x100003360 __objc_classrefs */
+int64_t formatted(long a0, void *a1) {
+    return ((uint64_t (*)(uint64_t, uint64_t, void *, ...))objc_msgSend)(_OBJC_CLASSLIST_REFERENCES___Item, g_1000032f0 /* @selector(itemWithFormat:) */, &__CFConstantStringClassReference_100002000 /* @"%ld: %@" */, a0, a1);
+}
+-- references
+0x100002000 -> 0x1000011be "%ld: %@"
+0x100002088 __got
+0x1000032f0 -> 0x1000010bd "itemWithFormat:"
+0x100003360 __objc_classrefs
+
+== 0x100000c60 _listed
+-- decompile
+/* vlk pseudo-C: _listed @ 0x100000c60 */
+/* ref: 0x100002088 __got */
+/* ref: 0x1000032f8 -> 0x1000010a5 "itemWithObjects:" */
+/* ref: 0x100003360 __objc_classrefs */
+int64_t listed(int64_t a0, int64_t a1) {
+    return ((uint64_t (*)(uint64_t, uint64_t, void *, ...))objc_msgSend)(_OBJC_CLASSLIST_REFERENCES___Item, g_1000032f8 /* @selector(itemWithObjects:) */, (void *)a0, (void *)a1, (void *)a0, (void *)0);
+}
+-- references
+0x100002088 __got
+0x1000032f8 -> 0x1000010a5 "itemWithObjects:"
+0x100003360 __objc_classrefs
+
+== 0x100000c90 _doubled
+-- decompile
+/* vlk pseudo-C: _doubled @ 0x100000c90 */
+/* ref: 0x100002088 __got */
+/* ref: 0x100002098 __got */
+/* ref: 0x1000020a0 __got */
+/* ref: 0x100003300 -> 0x10000111e "weight" */
+/* ref: 0x100003308 -> 0x100001100 "setWeight:of:" */
+void doubled(void *a0, int64_t a1) {
+    int64_t v2 = g_100003300;
+    void *v3 = objc_retain(a0);
+    double v6 = ((double (*)(void *, void *))objc_msgSend)(v3, (void *)v2 /* @selector(weight) */);
+    ((void (*)(void *, void *, double, int64_t))objc_msgSend)(v3, (void *)g_100003308 /* @selector(setWeight:of:) */, v6 + v6, a1);
+    objc_release(v3);
+}
+-- references
+0x100002088 __got
+0x100002098 __got
+0x1000020a0 __got
+0x100003300 -> 0x10000111e "weight"
+0x100003308 -> 0x100001100 "setWeight:of:"
+
+== 0x100000cf0 _report
+-- decompile
+/* vlk pseudo-C: _report @ 0x100000cf0 */
+/* ref: 0x100002020 -> 0x1000011c6 "number %ld of %d" */
+/* ref: 0x100002088 __got */
+/* ref: 0x1000032d8 -> 0x1000010f3 "number" */
+void report(int64_t a0) {
+    long v1 = objc_msgSend(a0, g_1000032d8 /* @selector(number) */);
+    CFLog(4, &__CFConstantStringClassReference_100002020 /* @"number %ld of %d" */, v1, 9);
+}
+-- references
+0x100002020 -> 0x1000011c6 "number %ld of %d"
+0x100002088 __got
+0x1000032d8 -> 0x1000010f3 "number"
+
+== 0x100000d20 _labelled
+-- decompile
+/* vlk pseudo-C: _labelled @ 0x100000d20 */
+/* ref: 0x100002040 -> 0x1000011d7 "%d of %.2f" */
+/* ref: 0x100002088 __got */
+/* ref: 0x1000032f0 -> 0x1000010bd "itemWithFormat:" */
+/* ref: 0x100003360 __objc_classrefs */
+void *labelled(int a0, double a1) {
+    void *v1 = (void *)((uint64_t (*)(uint64_t, uint64_t, void *, ...))objc_msgSend)(_OBJC_CLASSLIST_REFERENCES___Item, g_1000032f0 /* @selector(itemWithFormat:) */, &__CFConstantStringClassReference_100002040 /* @"%d of %.2f" */, a0, a1);
+    return objc_unsafeClaimAutoreleasedReturnValue(v1);
+}
+-- references
+0x100002040 -> 0x1000011d7 "%d of %.2f"
+0x100002088 __got
+0x1000032f0 -> 0x1000010bd "itemWithFormat:"
+0x100003360 __objc_classrefs
+
+== 0x100000d50 _doubled_value
+-- decompile
+/* vlk pseudo-C: _doubled_value @ 0x100000d50 */
+/* ref: 0x100002088 __got */
+/* ref: 0x100003310 -> 0x100001118 "value" */
+double doubled_value(int64_t a0) {
+    double v1 = ((double (*)(uint64_t, uint64_t))objc_msgSend)(a0, g_100003310 /* @selector(value) */);
+    return v1 + v1;
+}
+-- references
+0x100002088 __got
+0x100003310 -> 0x100001118 "value"
+
+== 0x100000d70 _scaled_twice
+-- decompile
+/* vlk pseudo-C: _scaled_twice @ 0x100000d70 */
+/* ref: 0x100002088 __got */
+/* ref: 0x100002098 __got */
+/* ref: 0x1000020a0 __got */
+/* ref: 0x100003318 -> 0x1000010d3 "scaled:" */
+float scaled_twice(void *a0, float a1) {
+    uint64_t v6 = ((union { float value; uint32_t bits; }){ .value = a1 }).bits;
+
+    float v7 = ((union { uint32_t bits; float value; }){ .bits = v6 }).value;
+    int64_t v1 = g_100003318;
+    void *v2 = objc_retain(a0);
+    int64_t v5 = ((union { double value; uint64_t bits; }){ .value = ((double (*)(void *, uint64_t, double))objc_msgSend)(v2, v1 /* @selector(scaled:) */, ((union { uint64_t bits; double value; }){ .bits = ((union { float value; uint32_t bits; }){ .value = v7 }).bits }).value) }).bits;
+    v6 = ((union { double value; uint64_t bits; }){ .value = ((double (*)(void *, uint64_t, double))objc_msgSend)(v2, v1 /* @selector(scaled:) */, ((union { uint64_t bits; double value; }){ .bits = v5 }).value) }).bits;
+    float v9 = ((union { uint32_t bits; float value; }){ .bits = v6 }).value;
+    objc_release(v2);
+    return v9 + 1.0f;
+}
+-- references
+0x100002088 __got
+0x100002098 __got
+0x1000020a0 __got
+0x100003318 -> 0x1000010d3 "scaled:"
+
+== 0x100000de0 _center_sum
+-- decompile
+/* vlk pseudo-C: _center_sum @ 0x100000de0 */
+/* ref: 0x100002088 __got */
+/* ref: 0x100003320 -> 0x10000108e "center" */
+double center_sum(int64_t a0) {
+    struct vlk_results_double_double results;
+
+    results = ((struct vlk_results_double_double (*)(uint64_t, uint64_t))objc_msgSend)(a0, g_100003320 /* @selector(center) */);
+    double v1 = results.r0;
+    double v2 = results.r1;
+    return v1 + v2;
+}
+-- references
+0x100002088 __got
+0x100003320 -> 0x10000108e "center"
+
+== 0x100000e00 _right_edge
+-- decompile
+/* vlk pseudo-C: _right_edge @ 0x100000e00 */
+/* ref: 0x100002090 __got */
+/* ref: 0x100003328 -> 0x1000010cd "frame" */
+double right_edge(int64_t a0) {
+    _Alignas(16) struct __attribute__((packed)) { double f_0; uint8_t gap_8[0x8]; double f_10; uint8_t gap_18[0x8]; } local_0; /* [sp-28] */
+
+    if (a0 == 0) {
+        return 0.0;
+    }
+    objc_msgSend_stret(&local_0.f_0, a0, g_100003328 /* @selector(frame) */);
+    return local_0.f_0 + local_0.f_10;
+}
+-- references
+0x100002090 __got
+0x100003328 -> 0x1000010cd "frame"
+
+== 0x100000e40 _range_length
+-- decompile
+/* vlk pseudo-C: _range_length @ 0x100000e40 */
+/* ref: 0x100002090 __got */
+/* ref: 0x100003330 -> 0x1000010fa "range" */
+int64_t range_length(int64_t a0) {
+    _Alignas(16) struct __attribute__((packed)) { int64_t f_0; int64_t f_8; uint8_t gap_10[0x8]; } local_0; /* [sp-20] */
+
+    if (a0 == 0) {
+        return 0;
+    }
+    objc_msgSend_stret(&local_0.f_0, a0, g_100003330 /* @selector(range) */);
+    return (uint64_t)local_0.f_8 - local_0.f_0;
+}
+-- references
+0x100002090 __got
+0x100003330 -> 0x1000010fa "range"
+
+== 0x100000e80 _moved
+-- decompile
+/* vlk pseudo-C: _moved @ 0x100000e80 */
+/* ref: 0x100002088 __got */
+/* ref: 0x100003338 -> 0x1000010e2 "move:times:" */
+int64_t moved(int64_t a0, uint32_t a1, double a2) {
+    return ((uint64_t (*)(uint64_t, uint64_t, uint64_t, double, double))objc_msgSend)(a0, g_100003338 /* @selector(move:times:) */, a1 + 1, a2, 1.0);
+}
+-- references
+0x100002088 __got
+0x100003338 -> 0x1000010e2 "move:times:"
+
+== 0x100000ea0 _middle_sum
+-- decompile
+/* vlk pseudo-C: _middle_sum @ 0x100000ea0 */
+/* ref: 0x100002088 __got */
+/* ref: 0x100003340 -> 0x1000010db "middle" */
+double middle_sum(int64_t a0) {
+    double v1;
+    double v2;
+
+    {
+        struct Point call_values = ((struct Point (*)(void *, void *))objc_msgSend)((void *)a0, (void *)g_100003340 /* @selector(middle) */);
+        v1 = call_values.f_0;
+        v2 = call_values.f_8;
+    }
+    return v1 + v2;
+}
+-- references
+0x100002088 __got
+0x100003340 -> 0x1000010db "middle"
+
+== 0x100000ec0 _span_length
+-- decompile
+/* vlk pseudo-C: _span_length @ 0x100000ec0 */
+/* ref: 0x100002090 __got */
+/* ref: 0x100003348 -> 0x100001113 "span" */
+int64_t span_length(int64_t a0) {
+    _Alignas(16) struct __attribute__((packed)) { int64_t f_0; int64_t f_8; uint8_t gap_10[0x8]; } local_0; /* [sp-20] */
+
+    if (a0 == 0) {
+        return 0;
+    }
+    objc_msgSend_stret(&local_0.f_0, a0, g_100003348 /* @selector(span) */);
+    return (uint64_t)local_0.f_8 - local_0.f_0;
+}
+-- references
+0x100002090 __got
+0x100003348 -> 0x100001113 "span"
+
+== 0x100000f00 _far_edge
+-- decompile
+/* vlk pseudo-C: _far_edge @ 0x100000f00 */
+/* ref: 0x100002090 __got */
+/* ref: 0x100003350 -> 0x1000010b6 "bounds" */
+double far_edge(int64_t a0) {
+    _Alignas(16) struct __attribute__((packed)) { uint8_t gap_0[0x8]; double f_8; uint8_t gap_10[0x8]; double f_18; } local_0; /* [sp-28] */
+
+    if (a0 == 0) {
+        return 0.0;
+    }
+    objc_msgSend_stret(local_0.gap_0, a0, g_100003350 /* @selector(bounds) */);
+    return local_0.f_8 + local_0.f_18;
+}
+-- references
+0x100002090 __got
+0x100003350 -> 0x1000010b6 "bounds"
+
+== 0x100000f40 _weight
+-- decompile
+/* vlk pseudo-C: _weight @ 0x100000f40 */
+/* ref: 0x100002088 __got */
+/* ref: 0x100003300 -> 0x10000111e "weight" */
+int64_t weight(int64_t a0) {
+    uint64_t v5;
+
+    ((double (*)(void *, void *))objc_msgSend)((void *)a0, (void *)g_100003300 /* @selector(weight) */);
+    int64_t v1 = v5; /* also returned by the call */
+    return v1;
+}
+-- references
+0x100002088 __got
+0x100003300 -> 0x10000111e "weight"
+
+== 0x100000f60 _sizes
+-- decompile
+/* vlk pseudo-C: _sizes @ 0x100000f60 */
+/* ref: 0x100002088 __got */
+/* ref: 0x100002098 __got */
+/* ref: 0x1000020a0 __got */
+/* ref: 0x100003358 -> 0x10000110e "size" */
+double sizes(int64_t a0, void *a1) {
+    int64_t v2 = g_100003358;
+    void *v3 = objc_retain(a1);
+    float v6 = ((float (*)(uint64_t, uint64_t))objc_msgSend)(a0, v2 /* @selector(size) */);
+    int64_t v7 = objc_msgSend(v3, v2 /* @selector(size) */);
+    objc_release(v3);
+    return (float)v7 + v6;
+}
+-- references
+0x100002088 __got
+0x100002098 __got
+0x1000020a0 __got
+0x100003358 -> 0x10000110e "size"
+
+== 0x100000fd0 _main
+-- decompile
+/* vlk pseudo-C: _main @ 0x100000fd0 */
+/* ref: 0x100002088 __got */
+/* ref: 0x1000032d8 -> 0x1000010f3 "number" */
+int main(void) {
+    int64_t v1 = g_1000032d8;
+    uint32_t v3 = objc_msgSend(0, v1 /* @selector(number) */);
+    return (uint32_t)objc_msgSend(0, v1 /* @selector(number) */) + v3;
+}
+-- references
+0x100002088 __got
+0x1000032d8 -> 0x1000010f3 "number"
+
+== 0x10000100a _CFLog
+-- decompile
+-- references
+0x100002080 __got
+
+== 0x100001010 _objc_msgSend_stret
+-- decompile
+-- references
+0x100002090 __got
+
+== 0x100001016 _objc_retainAutoreleasedReturnValue
+-- decompile
+-- references
+0x1000020a8 __got
+
+== 0x10000101c _objc_unsafeClaimAutoreleasedReturnValue
+-- decompile
+-- references
+0x1000020b0 __got

@@ -399,6 +399,7 @@ impl Call {
             undecided: false,
             result_address_known: false,
             formatted: false,
+            message: None,
         }
     }
 

@@ -538,6 +538,7 @@ pub fn function_types(image: &Image, addr: u64) -> Option<Arc<FunctionTypes>> {
             .codeview
             .function_types(addr)
             .or_else(|| read_function_types(image, addr, TypeDetails::Complete))
+            .or_else(|| super::objc::function_types(image, addr))
             .map(Arc::new);
         functions().insert(addr, types.clone());
         types
@@ -553,6 +554,9 @@ pub fn unit_types(image: &Image, types: &FunctionTypes) -> Arc<UnitTypes> {
     let unit = types.source.function.unit;
     if unit == super::codeview::SOURCE {
         return image.codeview.unit_types();
+    }
+    if unit == super::objc::SOURCE {
+        return super::objc::unit_types(image);
     }
     let abi = types.abi.ok();
     let shared = image
@@ -584,7 +588,8 @@ pub fn has_promoted_parameters(image: &Image, addr: u64) -> bool {
         let types = image
             .codeview
             .function_types(addr)
-            .or_else(|| read_function_types(image, addr, TypeDetails::Parameters));
+            .or_else(|| read_function_types(image, addr, TypeDetails::Parameters))
+            .or_else(|| super::objc::function_types(image, addr));
         let found = types.is_some_and(|types| {
             types.params.iter().any(|(_, ty)| {
                 ty.as_ref()

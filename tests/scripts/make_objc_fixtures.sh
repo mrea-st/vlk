@@ -13,4 +13,8 @@ for arch in arm64 x86_64; do
         strip -o "${file}_stripped" "$file"
     done
 done
+for arch in arm64 arm64e x86_64; do
+    clang -target "$arch-apple-macos14" -isysroot "$sdk" -O2 -fobjc-arc \
+        -framework CoreFoundation tests/objc_messages.m -o "tests/fixtures/objc_messages_$arch"
+done
 clang --version | head -n 1 > tests/fixtures/objc_toolchain.txt

@@ -1242,7 +1242,7 @@ pub(super) fn passed_types(
 /// parameters passed on unchanged where a variadic format takes them, or
 /// stack parameters that the body reads only to pass on unchanged.
 pub(crate) fn apply_prototypes(ir: &mut FunctionIr, image: &vlk_loader::loader::Image) {
-    use vlk_ir::ir::{Call, StmtKind};
+    use vlk_ir::ir::StmtKind;
     use vlk_prototypes::prototypes::{called, preferred};
     let held = crate::types::variables::copied;
     let stack_parameters = std::cell::OnceCell::new();
@@ -1259,13 +1259,19 @@ pub(crate) fn apply_prototypes(ir: &mut FunctionIr, image: &vlk_loader::loader::
     let mut named_stack = std::collections::BTreeMap::new();
     let mut passed = std::collections::BTreeMap::<usize, usize>::new();
     for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
-        let Some(Call {
-            args: Some(args), ..
-        }) = stmt.call()
-        else {
+        let Some(call) = stmt.call() else {
             continue;
         };
-        let Some(prototype) = called(image, stmt) else {
+        let Some(args) = &call.args else {
+            continue;
+        };
+        let declared = called(image, stmt);
+        // Of a message only the format tells types.
+        let message = match declared {
+            Some(_) => None,
+            None => crate::lift::messages::with_format(image, call),
+        };
+        let Some(prototype) = declared.or(message.as_ref()) else {
             continue;
         };
         let types: Vec<CType> = passed_types(image, stmt, prototype)
@@ -1273,7 +1279,8 @@ pub(crate) fn apply_prototypes(ir: &mut FunctionIr, image: &vlk_loader::loader::
             .map(|ty| ty.held(ir.isa, ir.float_abi))
             .collect();
         let fixed = prototype.params.len();
-        let typed_arguments = args.iter().zip(&types).enumerate();
+        let untyped = if message.is_some() { fixed } else { 0 };
+        let typed_arguments = args.iter().zip(&types).enumerate().skip(untyped);
         for (position, (arg, ty)) in typed_arguments {
             if let Some((offset, width)) = stack_load(ir, arg) {
                 let slots = stack_parameters.get_or_init(|| kept_stack_parameters(ir));
@@ -1308,7 +1315,10 @@ pub(crate) fn apply_prototypes(ir: &mut FunctionIr, image: &vlk_loader::loader::
                 offer(&mut values, index, ty);
             }
         }
-        if let Some(output) = vlk_prototypes::prototypes::scalar_call_output(stmt, &prototype.ret) {
+        if message.is_none()
+            && let Some(output) =
+                vlk_prototypes::prototypes::scalar_call_output(stmt, &prototype.ret)
+        {
             let ret = prototype.ret.held(ir.isa, ir.float_abi);
             offer(&mut values, output.dest.index, &ret);
         }

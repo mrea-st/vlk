@@ -90,6 +90,21 @@ Selector and string literals the image reads from the cache's shared areas are k
 Objective-C methods and `CFSTR` constants are named. File offsets are offsets in the rebuilt
 image. Annotations and the analysis cache follow the member, as for archives.
 
+## Objective-C programs
+
+The methods of 64-bit Mach-O programs are named by their class and selector, and take and return
+the types their metadata declares. A message prints as a call of `objc_msgSend` with its receiver,
+its selector and its arguments, also where the code sends it through a selector stub:
+
+```c
+double v1 = ((double (*)(uint64_t, uint64_t))objc_msgSend)(a0, g_100008200 /* @selector(weight) */);
+```
+
+- The number of arguments follows from the selector and, after a format, from its conversions.
+- What the message returns is what the code reads after it. Structures and floats have the types
+  that the program's own methods with that selector declare, where these agree.
+- A selector is only a name: each call has a function type of its own.
+
 ## Kernel collections
 
 A kernel collection (`MH_FILESET`, the format of macOS and iOS kernelcaches) holds the kernel and

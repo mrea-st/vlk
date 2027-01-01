@@ -34,7 +34,6 @@ pub(super) use outputs::{captured, render, returned};
 pub(super) struct Outputs {
     /// The registers that hold a result of each call, by its address, which nothing reads.
     unread: FxHashSet<(Option<u64>, RegisterIndex)>,
-    selector_slots: FxHashMap<RegisterIndex, u64>,
     pub(super) sources: FxHashMap<RegisterIndex, String>,
     pub(super) declarations: Vec<String>,
     /// The array that holds the values of a call while they are assigned, and the most
@@ -195,33 +194,6 @@ impl Outputs {
         outputs
     }
 
-    pub(super) fn find_selector_slots(&mut self, ir: &FunctionIr) {
-        // A parameter is set once by the caller.
-        let mut writes: FxHashMap<RegisterIndex, usize> = ir
-            .declaration
-            .params
-            .iter()
-            .map(|param| (param.index, 1))
-            .collect();
-        for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
-            for register in vlk_ir::ir::visit::statement_writes(stmt) {
-                *writes.entry(register).or_default() += 1;
-            }
-            if let StmtKind::Assign {
-                dest,
-                value: Expr::Load { addr, width: 8, .. },
-                ..
-            } = &stmt.kind
-                && dest.width == 64
-                && let Expr::Const(slot, _) = addr.as_ref()
-            {
-                self.selector_slots.insert(dest.index, *slot);
-            }
-        }
-        self.selector_slots
-            .retain(|register, _| writes.get(register) == Some(&1));
-    }
-
     fn hold(&mut self, results: &[ResultRegister], reserved: &mut super::names::Names<'_>) {
         if !in_variable(results) {
             return;
@@ -324,8 +296,14 @@ fn pointer_function<'a>(
 /// The function `call` names: its address, or the slot that holds it.
 pub(super) fn named_address(call: &Stmt, isa: vlk_base::target::Isa) -> Option<u64> {
     let Call {
-        target, through, ..
-    } = call.call()?;
+        target,
+        through,
+        message: None,
+        ..
+    } = call.call()?
+    else {
+        return None;
+    };
     match through {
         None => *target,
         Some(through) => pointer_slot(isa, through),
@@ -406,6 +384,9 @@ fn declared_return<'a>(call: &Stmt, ctx: &'a Ctx<'_>) -> Option<&'a vlk_types::t
         return Some(&signature.ret);
     }
     match through {
+        Some(_) if call.call()?.message.is_some() => {
+            pointer_function(call, ctx).map(|(_, ret)| ret)
+        }
         Some(through) if let Some(slot) = pointer_slot(ctx.isa, through) => ctx
             .symbols
             .import_returns
@@ -453,7 +434,8 @@ pub(super) fn results<'a>(call: &Stmt, ctx: &'a Ctx<'_>) -> Option<&'a [ResultRe
         .and_then(|callee| callee.results.as_deref());
     // A callee with a name or a type of its own is declared to return that.
     known.or_else(|| {
-        (expression::returns_word(call, ctx) && return_type(call, ctx).is_none())
+        let message = call.call().is_some_and(|call| call.message.is_some());
+        ((message || expression::returns_word(call, ctx)) && return_type(call, ctx).is_none())
             .then(|| pointer_results::of(&ctx.call_outputs.sites, call))?
     })
 }

@@ -9,8 +9,10 @@ use object::read::{
 };
 use object::{RelocationFlags, RelocationTarget, SymbolIndex};
 
+use super::argument_stubs::{ArgumentStub, Held};
 use super::discover::{Decode, Transfer, sweep};
 use super::relocate::{fills_slot, indirect, placed_at_load, thread};
+use super::{Image, Pointer};
 
 /// Whether a section holds linkage stubs, whose code no prologue scan
 /// should split.
@@ -932,6 +934,73 @@ pub(super) fn local_stubs(file: &ObjFile, stubs: &[(u64, String)]) -> FxHashMap<
         .collect()
 }
 
+/// The same for the stubs of a Mach-O image that no symbol names: what the slot of each holds
+/// once the image is loaded, unless the program can write there later.
+pub(super) fn bound_stubs(file: &ObjFile, image: &Image) -> Vec<(u64, u64)> {
+    if file.format() != object::BinaryFormat::MachO {
+        return Vec::new();
+    }
+    let fixed: Vec<Range<u64>> = file
+        .segments()
+        .filter(|segment| {
+            matches!(segment.flags(), object::SegmentFlags::MachO { flags, initprot, .. }
+                if flags.contains(object::macho::SG_READ_ONLY)
+                    || !initprot.contains(object::macho::VM_PROT_WRITE))
+        })
+        .map(|segment| segment.address()..segment.address().saturating_add(segment.size()))
+        .collect();
+    let mut stubs = Vec::new();
+    for section in file.sections() {
+        let (Ok(name), Ok(bytes)) = (section.name(), section.data()) else {
+            continue;
+        };
+        if !is_stub_section(name) {
+            continue;
+        }
+        match file.architecture() {
+            object::Architecture::Aarch64 => {
+                stubs.extend(macho_aarch64_slots(bytes, section.address()));
+            }
+            object::Architecture::X86_64 => {
+                stubs.extend(x86_slots(bytes, section.address(), true, None));
+            }
+            _ => {}
+        }
+    }
+    stubs.retain_mut(|(_, slot)| {
+        let Some(Pointer::Address(target)) = image.read_pointer(*slot) else {
+            return false;
+        };
+        let held = fixed.iter().any(|segment| segment.contains(slot));
+        *slot = target;
+        held && image
+            .section_at(target)
+            .is_some_and(|section| section.executable && !section.holds_stubs())
+    });
+    stubs
+}
+
+/// `(stub address, slot)` for each stub of Mach-O code for `AArch64`, whose pointer may be
+/// signed.
+fn macho_aarch64_slots(bytes: &[u8], base: u64) -> Vec<(u64, u64)> {
+    let words = bytes.as_chunks::<4>().0;
+    let mut slots = Vec::new();
+    let mut at = 0;
+    while at < words.len() {
+        let address = base.wrapping_add(4 * at as u64);
+        let code = words[at..].iter().map(|word| u32::from_le_bytes(*word));
+        let Some((stub, size)) = ArgumentStub::any(code, address) else {
+            at += 1;
+            continue;
+        };
+        if let (Held::Pointer(slot), []) = (stub.function, &stub.arguments[..]) {
+            slots.push((address, slot));
+        }
+        at += size as usize / 4;
+    }
+    slots
+}
+
 /// The calls and jumps of i386 code to one of the stubs `targets`, and the stubs
 /// themselves, with the function each reaches.
 pub(super) fn local_branches(
@@ -1040,6 +1109,124 @@ mod tests {
             super::powerpc_stubs(&file, &slots.into_iter().collect()),
             [(0x1040, "one".to_owned()), (0x1050, "two".to_owned())]
         );
+    }
+
+    /// A 64-bit Mach-O command.
+    fn command(kind: u32, body: &[u8]) -> Vec<u8> {
+        let length = 8 + body.len() as u32;
+        [&kind.to_le_bytes(), &length.to_le_bytes(), body].concat()
+    }
+
+    #[test]
+    fn mach_o_stubs_lead_to_the_functions_their_fixed_slots_hold() {
+        use object::macho::{LC_SEGMENT_64, LC_SYMTAB, SG_READ_ONLY};
+        const BASE: u64 = 0x1_0000_0000;
+        const CODE: u32 = 0x8000_0400;
+        let name = |name: &str| {
+            let mut bytes = [0; 16];
+            bytes[..name.len()].copy_from_slice(name.as_bytes());
+            bytes
+        };
+        let words = |words: &[u32]| -> Vec<u8> {
+            words.iter().flat_map(|word| word.to_le_bytes()).collect()
+        };
+        let addresses = |values: &[u64]| -> Vec<u8> {
+            values
+                .iter()
+                .flat_map(|value| value.to_le_bytes())
+                .collect()
+        };
+        let segment =
+            |of: &str, start: u64, access: u32, flags: u32, sections: &[(&str, u64, u64, u32)]| {
+                let mut body = name(of).to_vec();
+                body.extend(addresses(&[BASE + start, 0x4000, start, 0x4000]));
+                body.extend(words(&[access, access, sections.len() as u32, flags]));
+                for (section, at, size, flags) in sections {
+                    body.extend([name(section), name(of)].concat());
+                    body.extend(addresses(&[BASE + at, *size]));
+                    body.extend(words(&[*at as u32, 4, 0, 0, *flags, 0, 16, 0]));
+                }
+                command(LC_SEGMENT_64.0, &body)
+            };
+        let text = [
+            ("__text", 0x1000, 0x20, CODE),
+            ("__auth_stubs", 0x2000, 0x40, CODE | 8),
+        ];
+        let commands = [
+            segment("__TEXT", 0, 5, 0, &text),
+            segment(
+                "__DATA_CONST",
+                0x4000,
+                3,
+                SG_READ_ONLY.0,
+                &[("__auth_got", 0x4000, 0x18, 6)],
+            ),
+            segment("__DATA", 0x8000, 3, 0, &[("__got", 0x8000, 8, 6)]),
+            command(LC_SYMTAB.0, &words(&[0xc000, 1, 0xc010, 6])),
+        ];
+        // MH_EXECUTE for arm64
+        let size: usize = commands.iter().map(Vec::len).sum();
+        let mut file = words(&[
+            0xfeed_facf,
+            0x0100_000c,
+            0,
+            2,
+            commands.len() as u32,
+            size as u32,
+            0,
+            0,
+        ]);
+        file.extend(commands.concat());
+        file.resize(0xc016, 0);
+        let mut put = |at: usize, bytes: &[u8]| file[at..at + bytes.len()].copy_from_slice(bytes);
+        put(0x1000, &words(&[0xd65f_03c0; 8])); // ret
+        put(
+            0x2000,
+            &words(&[
+                // adrp x17; add x17, x17, #0; ldr x16, [x17]; braa x16, x17
+                0xd000_0011,
+                0x9100_0231,
+                0xf940_0230,
+                0xd71f_0a11,
+                // through the slot in the segment that is written
+                0xd000_0031,
+                0x9100_0231,
+                0xf940_0230,
+                0xd71f_0a11,
+                // through a slot that holds no address of code
+                0xd000_0011,
+                0x9100_2231,
+                0xf940_0230,
+                0xd71f_0a11,
+                // adrp x16; ldr x16, [x16, #0x10]; br x16; nop
+                0xd000_0010,
+                0xf940_0a10,
+                0xd61f_0200,
+                0xd503_201f,
+            ]),
+        );
+        let function = BASE + 0x1010;
+        put(0x4000, &addresses(&[function, BASE + 0x8000, function]));
+        put(0x8000, &addresses(&[function]));
+        put(0xc000, &words(&[1, 0x010f])); // in the first section, external
+        put(0xc008, &addresses(&[function]));
+        put(0xc010, b"\0_own\0");
+
+        let source = crate::loader::Source::Memory {
+            name: "stubs".into(),
+            bytes: file.into(),
+        };
+        let image = crate::loader::load(&source, None, None, None, &|_| None, |_| false).unwrap();
+        let stubs = [BASE + 0x2000, BASE + 0x2030];
+        assert_eq!(
+            image.local_stubs,
+            stubs.iter().map(|stub| (*stub, function)).collect()
+        );
+        for stub in stubs {
+            assert!(image.functions[&stub].is_import_stub());
+            assert_eq!(image.functions[&stub].name.as_deref(), Some("_own"));
+        }
+        assert!(!image.functions.contains_key(&(BASE + 0x2010)));
     }
 
     #[test]

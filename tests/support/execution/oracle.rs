@@ -207,6 +207,49 @@ fn result_addresses(ir: &FunctionIr) -> BTreeSet<u64> {
         .collect()
 }
 
+/// Whether the code reads a third float of what the message `stmt` returns.
+fn returns_three_floats(stmt: &Stmt) -> bool {
+    let message = stmt.call().filter(|call| call.message.is_some());
+    message.is_some_and(|call| {
+        let further = call.convention.float_results().iter().skip(2);
+        let read = |register: &RegisterIndex| {
+            let output = (call.outputs.iter()).find(|output| output.register == *register);
+            output.is_some_and(|output| output.dest.index != *register)
+        };
+        further.into_iter().any(read)
+    })
+}
+
+/// The variables of `ir` that hold floats: what comes in a float register, and what an
+/// operation on floats gives.
+fn floating(ir: &FunctionIr) -> BTreeSet<RegisterIndex> {
+    let convention = ir.declaration.convention;
+    let mut floating: BTreeSet<RegisterIndex> =
+        convention.float_arguments().iter().copied().collect();
+    for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
+        match &stmt.kind {
+            StmtKind::Assign { dest, value } if is_floating(value, &floating) => {
+                floating.insert(dest.index);
+            }
+            StmtKind::Call(call) => floating.extend(
+                (call.outputs.iter())
+                    .filter(|output| convention.float_results().contains(&output.register))
+                    .map(|output| output.dest.index),
+            ),
+            _ => {}
+        }
+    }
+    floating
+}
+
+fn is_floating(value: &Expr, floating: &BTreeSet<RegisterIndex>) -> bool {
+    match value {
+        Expr::Reg { index, .. } => floating.contains(index),
+        Expr::Apply { op, .. } => op.result_precision().is_some(),
+        _ => false,
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
     Integer { bits: u32, signed: bool },
@@ -355,6 +398,8 @@ pub struct Site {
     /// The registers whose value on entry each may still be, of those vlk finds unset there.
     pub entered: Vec<BTreeSet<RegisterIndex>>,
     pub floats: Option<Vec<u32>>,
+    /// How many arguments the selector of a message names that passes further ones.
+    pub named: Option<usize>,
 }
 
 #[derive(Debug, Clone)]
@@ -1429,19 +1474,39 @@ fn case(
         Expr::Reg { index, .. } => unset.get(index).cloned().unwrap_or_default(),
         _ => BTreeSet::new(),
     };
+    let floating = floating(&optimized);
     let mut sites = BTreeMap::new();
     for stmt in optimized.code.blocks.iter().flat_map(|block| &block.stmts) {
+        if returns_three_floats(stmt) && host_convention(lifted.isa) == Convention::SysV {
+            return Err("sends a message whose floats the host returns in memory"
+                .to_owned()
+                .into());
+        }
         if let Some(at) = &stmt.at
             && let Some(Call {
                 target,
                 args: Some(args),
                 floats_named,
                 convention,
+                message,
                 ..
             }) = stmt.call()
         {
             let callee = target.and_then(|target| optimized.callee(target));
-            let addressed = callee.is_some_and(|callee| callee.result_address);
+            let addressed = callee.is_some_and(|callee| callee.result_address)
+                || optimized.called_composite(stmt).is_some_and(|signature| {
+                    let abi = signature.abi.as_ref().ok();
+                    let result = abi.and_then(|abi| abi.result.as_ref());
+                    let pointer = result.map(|result| &result.passing);
+                    matches!(pointer, Some(Passing::Indirect { pointer: AbiLocation::Register(register), .. })
+                        if convention.indirect_result() == Some(*register))
+                });
+            let named = message.and_then(|message| {
+                use vlk::prototypes::optional::{objects_up_to_null, takes_format};
+                let selector = binary.image().objc_selectors.get(&message.selector?)?;
+                let named = message.selector_position() + 1 + selector.matches(':').count();
+                (takes_format(selector) || objects_up_to_null(selector)).then_some(named)
+            });
             // The address of the result, passed last, is in a register no
             // argument takes.
             let args = &args[..args.len() - usize::from(addressed && !args.is_empty())];
@@ -1497,6 +1562,7 @@ fn case(
                         entered: Vec::new(),
                         undefined,
                         floats: None,
+                        named,
                     },
                 );
                 continue;
@@ -1515,8 +1581,17 @@ fn case(
             };
             let zero = |arg: &Expr| matches!(arg, Expr::Const(0, _));
             let positions: Vec<(usize, &Expr)> = args.iter().enumerate().collect();
-            let (integers, float_args) = positions.split_at(integers);
-            let (mut integers, mut float_args) = (integers.to_vec(), float_args.to_vec());
+            let doubles = optimized.calls.double_arguments.get(at);
+            // A message passes them in the order its selector names them.
+            let (mut integers, mut float_args): (Vec<_>, Vec<_>) = (positions.into_iter())
+                .partition(|argument| match message {
+                    Some(_) if *floats_named => {
+                        !is_float(argument)
+                            && !is_floating(argument.1, &floating)
+                            && !doubles.is_some_and(|doubles| doubles.contains(&argument.0))
+                    }
+                    _ => argument.0 < integers,
+                });
             // No integer register takes one, and what follows it on the stack is not placed.
             if args.iter().any(long_double) {
                 integers.retain(|(_, arg)| !long_double(arg));
@@ -1531,6 +1606,7 @@ fn case(
                     entered: integers.iter().map(|(_, arg)| entered(arg)).collect(),
                     integers: integers.into_iter().map(width).collect(),
                     floats: floats_named.then(|| float_args.into_iter().map(width).collect()),
+                    named,
                 },
             );
         }
@@ -3713,7 +3789,7 @@ fn compare_calls(context: &mut Context, ir: &IrRun, c: &CRun) -> Option<Compared
         }
         let Some(site) = site else { continue };
         let callee = context.unit.callee_at(b.target);
-        let named = callee.and_then(|callee| callee.named);
+        let named = (site.named).or_else(|| callee.and_then(|callee| callee.named));
         // The printed declaration says what the compiled call passes: a
         // narrow parameter leaves the bits above it undefined, and no
         // argument past the last parameter.
@@ -4173,7 +4249,8 @@ fn same_run_passing(
         && a.calls.iter().zip(&b.calls).all(|(x, y)| {
             let site = x.at.and_then(|at| case.sites.get(&at));
             let callee = x.target.and_then(|target| unit.callee_at(target));
-            let named = callee.and_then(|callee| callee.named);
+            let named = (site.and_then(|site| site.named))
+                .or_else(|| callee.and_then(|callee| callee.named));
             x.target == y.target
                 && x.strings == y.strings
                 && wanted(unit, case, x.target, site).iter().all(|want| {

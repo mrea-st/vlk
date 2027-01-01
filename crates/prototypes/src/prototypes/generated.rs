@@ -2,13 +2,14 @@
 //! Functions that take or return aggregates by value are left out.
 
 use rustc_hash::{FxHashMap, FxHashSet};
-use std::sync::OnceLock;
+use std::sync::{LazyLock, OnceLock, RwLock};
 
 use serde::Deserialize;
 use serde_json::value::RawValue;
 
 use super::Prototype;
 use super::by_name::ByName;
+use super::lines::Lines;
 use vlk_base::target::{Format, Isa};
 use vlk_ir::ir::FunctionIr;
 use vlk_loader::loader::Image;
@@ -66,7 +67,7 @@ struct Field<'a> {
 struct Library {
     #[serde(borrow)]
     functions: FxHashMap<&'static str, Lazy<Prototype>>,
-    #[serde(borrow)]
+    #[serde(default, borrow)]
     records: ByName<Lazy<Record<'static>>>,
     #[serde(default, borrow)]
     variables: ByName<Lazy<Variable<'static>>>,
@@ -191,6 +192,36 @@ fn macos_library() -> &'static Library {
         inherits_parameter_names: true,
         ..parsed(macos().targets["macos"].text)
     })
+}
+
+pub(super) static APPLE: Lines = Lines(include_str!("apple.json"));
+
+/// What the frameworks and the system libraries of macOS declare besides the C library.
+pub(super) fn apple(name: &str) -> Option<&'static Prototype> {
+    type Asked = RwLock<FxHashMap<Box<str>, Option<&'static Prototype>>>;
+    static ASKED: LazyLock<Asked> = LazyLock::new(RwLock::default);
+    let known = ASKED.read().expect("no writer panics").get(name).copied();
+    known.unwrap_or_else(|| {
+        let found = APPLE
+            .get(name)
+            .map(|(_, text)| &*Box::leak(Box::new(declared(text))));
+        let mut asked = ASKED.write().expect("no writer panics");
+        *asked.entry(name.into()).or_insert(found)
+    })
+}
+
+/// The function that a declaration followed by the names of its parameters declares.
+fn declared(text: &'static str) -> Prototype {
+    let mut texts: Vec<&str> = serde_json::from_str(text).expect("valid generated entry");
+    let (_, mut prototype) = super::parse(texts.remove(0));
+    prototype.parameter_names = texts.into_iter().map(str::to_owned).collect();
+    prototype
+}
+
+#[cfg(test)]
+pub(super) fn apple_declarations() -> impl Iterator<Item = &'static str> {
+    let texts = |text| serde_json::from_str::<Vec<&str>>(text).expect("valid generated entry");
+    APPLE.iter().map(move |(_, text)| texts(text)[0])
 }
 
 /// The headers that declare each C library name of a platform.

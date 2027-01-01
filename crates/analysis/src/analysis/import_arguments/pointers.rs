@@ -221,6 +221,15 @@ fn find(program: &Program, address: u64) -> FxHashMap<u64, PointerCall> {
     calls.join(program, address);
     let image = program.image();
     let convention = crate::lift::convention_of(program, address);
+    let stmts = blocks.iter().flat_map(|block| &block.stmts);
+    let messages: FxHashMap<u64, (usize, bool)> = stmts
+        .filter_map(|stmt| {
+            let call = stmt.call()?;
+            let arguments = crate::lift::messages::arguments(image, call.message?)?;
+            let further = crate::lift::messages::with_format(image, call).is_some();
+            Some((stmt.at?, (arguments, further)))
+        })
+        .collect();
     let read = || reads_of(program, address, &blocks);
     let known = LazyCell::new(|| parameters_of(program, address, read()));
     let stacked = LazyCell::new(|| -> FxHashSet<u64> {
@@ -270,9 +279,61 @@ fn find(program: &Program, address: u64) -> FxHashMap<u64, PointerCall> {
             handed,
             ..floats(image, convention, &sites)
         };
+        let call = match messages.get(at) {
+            Some((arguments, true)) => PointerCall {
+                integers: call.integers.max(*arguments),
+                undecided: true,
+                ..call
+            },
+            Some((arguments, false)) => of_message(call, *arguments, &sites, image, convention),
+            None => call,
+        };
         found.insert(*at, call);
     }
     found
+}
+
+/// `call`, which shows `sites`, with what a message passes whose selector gives it
+/// `arguments`: where the registers the code sets hold fewer, those that follow them hold the
+/// rest. A structure may take several.
+fn of_message(
+    call: PointerCall,
+    arguments: usize,
+    sites: &[Site],
+    image: &Image,
+    convention: Convention,
+) -> PointerCall {
+    let set = sites.iter().filter_map(|site| last_set(&site.floats)).max();
+    let mut floats = set.unwrap_or(0);
+    let mut integers = call.integers.max(2);
+    let missing = arguments.saturating_sub(integers + floats);
+    let passed =
+        |state: Option<&Register>| !matches!(state, None | Some(Register::Lost | Register::Held));
+    let may_pass = |floats: usize| sites.iter().any(|site| passed(site.floats.get(floats)));
+    if missing > 0 && may_pass(floats) {
+        let sure = |site: &Site| {
+            let more = site.integers.get(integers..integers + missing);
+            more.is_some_and(|more| !more.iter().any(|state| passed(Some(state))))
+        };
+        if !sites.iter().all(sure) {
+            return PointerCall { integers, ..call };
+        }
+        floats += missing;
+    } else {
+        integers += missing;
+    }
+    integers = integers.min(convention.arguments().len());
+    let float_registers = float_registers(image, convention);
+    let registers = convention.arguments()[..integers].iter();
+    let registers = registers.chain(float_registers.iter().take(floats));
+    PointerCall {
+        registers: (floats > 0).then(|| registers.copied().collect()),
+        undecided: false,
+        given: false,
+        integers,
+        open: false,
+        handed: call.handed,
+    }
 }
 
 /// How many arguments the call at `site` lists that passes at least `passed`, where registers

@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use rustc_hash::{FxHashMap, FxHashSet};
 use vlk_arch::arch::RegisterIndex;
 
@@ -6,8 +8,9 @@ use crate::lift::system_calls::system_call;
 use crate::observer::PointerArguments;
 use vlk_ir::ir::visit::collect_used;
 use vlk_ir::ir::{BinOp, Block, Call, Expr, FunctionIr, Operation, Stmt, StmtKind, cfg};
+use vlk_loader::loader::dwarf::UnitTypes;
 use vlk_types::types::abi::LayoutKind;
-use vlk_types::types::{CType, CallKind, Convention, DeclaredSignature, Registers};
+use vlk_types::types::{CType, CallKind, Convention, DeclaredSignature, Precision, Registers};
 
 use vlk_prototypes::prototypes::optional::{self, End};
 
@@ -786,13 +789,15 @@ pub(super) fn set_up_arguments(
 
 /// A call through a pointer to a declared function.
 pub(super) struct DeclaredCall {
-    block: usize,
-    position: usize,
-    at: u64,
-    function: CType,
+    pub(super) block: usize,
+    pub(super) position: usize,
+    pub(super) at: u64,
+    pub(super) function: CType,
     /// What it passes, where that is known, with the declaration of a function that takes or
     /// returns a structure.
-    passed: Option<(Option<DeclaredSignature>, PointerArguments)>,
+    pub(super) passed: Option<(Option<DeclaredSignature>, PointerArguments)>,
+    /// The structures the type names.
+    pub(super) unit: Arc<UnitTypes>,
 }
 
 impl DeclaredCall {
@@ -809,8 +814,13 @@ pub(super) fn declared_calls(
     declared: Option<&Declared>,
     rewritten: bool,
 ) -> Vec<DeclaredCall> {
+    let mut found = if rewritten {
+        Vec::new()
+    } else {
+        super::messages::declared(ir, image)
+    };
     let Some(declared) = declared else {
-        return Vec::new();
+        return found;
     };
     let calls = super::pointer_calls::declared_functions(ir, image, declared).into_iter();
     let calls = calls.filter_map(|(block, position, function)| {
@@ -825,9 +835,11 @@ pub(super) fn declared_calls(
             at,
             passed: declared_arguments(image, declared, &function, stmt.call()?, rewritten),
             function,
+            unit: declared.unit.clone(),
         })
     });
-    calls.collect()
+    found.extend(calls);
+    found
 }
 
 /// The convention `call` follows where the function it reaches has the type `function`: on
@@ -889,6 +901,27 @@ fn declared_arguments(
     Some((None, arguments))
 }
 
+/// The positions in `values`, which a call of a function of the type `function` passes, of the
+/// doubles in float registers.
+fn declared_doubles(function: &CType, convention: Convention, values: &[Expr]) -> Vec<usize> {
+    let CType::Function { params, .. } = function else {
+        return Vec::new();
+    };
+    if params.len() != values.len() {
+        return Vec::new();
+    }
+    let registers = convention.float_arguments();
+    let double = |(ty, value): (&CType, &Expr)| {
+        ty.precision() == Some(Precision::Double)
+            && matches!(value, Expr::Reg { index, .. } if registers.contains(index))
+    };
+    let passed = params.iter().zip(values).enumerate();
+    passed
+        .filter(|(_, passed)| double(*passed))
+        .map(|(position, _)| position)
+        .collect()
+}
+
 /// Gives each of them the arguments the declaration has, whatever the code shows it to pass.
 /// Where the function was `rewritten` a list is only cut short: what sets a register no list
 /// has may be gone.
@@ -923,15 +956,23 @@ pub(super) fn pass_declared(
                 args.truncate(count);
             }
             Some(_) if renamed => {}
-            args => *args = Some(values),
+            args => {
+                let doubles = declared_doubles(&found.function, call.convention, &values);
+                *args = Some(values);
+                if doubles.is_empty() {
+                    ir.calls.double_arguments.remove(&found.at);
+                } else {
+                    ir.calls.double_arguments.insert(found.at, doubles);
+                }
+            }
         }
         if call.args.as_ref().is_some_and(|args| args.len() == count) {
             call.floats_named = true;
             call.undecided = false;
             call.result_address_known = call.convention.indirect_result().is_some();
         }
-        if let (Some(signature), Some(declared)) = (signature, declared) {
-            super::callees::define(ir, &declared.unit);
+        if let Some(signature) = signature {
+            super::callees::define(ir, &found.unit);
             ir.calls.pointer_signatures.insert(found.at, signature);
         }
         ir.calls.result_addresses.remove(&found.at);

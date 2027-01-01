@@ -553,6 +553,13 @@ fn lift_instruction(lifter: &mut Lifter, instruction: &Instruction, pc: u64) -> 
         }
         O::BL => {
             let target = lifter.target_of(instruction, pc);
+            if let Some(stub) = target.and_then(|at| lifter.image.argument_stubs.get(&at)) {
+                lifter.out.set_flags(None);
+                link(lifter, pc);
+                let called = super::argument_stubs::call(CallKind::Invoke, lifter.program, stub);
+                lifter.out.stmts.extend(called);
+                return Some(false);
+            }
             // An outlined sequence runs as part of its caller: it reads and
             // leaves flags and registers no call would.
             if let Some(body) = target

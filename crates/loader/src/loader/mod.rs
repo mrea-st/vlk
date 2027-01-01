@@ -1,4 +1,5 @@
 mod aggregates;
+mod argument_stubs;
 pub mod arm_linkage;
 mod bytes;
 pub mod classes;
@@ -41,6 +42,7 @@ pub mod unwind;
 pub mod wasm;
 mod x87;
 
+pub use argument_stubs::{ArgumentStub, Held};
 pub use bytes::{Bytes, Source, hex};
 pub use container::Container;
 pub use discover::Scan;
@@ -52,6 +54,7 @@ pub(crate) use load::limited_exports;
 pub use load::{Input, debug_path, isa_of, load, load_input, load_unpacked};
 #[cfg(test)]
 pub(crate) use load::{load_file, named};
+pub use objc::Method;
 pub use sections::Sections;
 pub use universal::{Architecture, Slice, architectures};
 pub use unread::Unread;

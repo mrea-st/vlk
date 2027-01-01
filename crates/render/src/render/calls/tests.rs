@@ -997,31 +997,50 @@ fn a_callee_that_returns_the_bits_of_a_float_is_declared_to_return_it() {
 }
 
 #[test]
-fn a_selector_is_noted_only_where_the_register_holds_no_parameter() {
-    let send = || call(0x1000, vec![Expr::reg(0, 64), Expr::reg(1, 64)]);
-    let selector = Expr::load(Expr::number(0x4000), 8);
-    let mut ir = FunctionIr::single_block(
-        Isa::X86_64,
-        vec![
-            send(),
-            Stmt::assign(RegRef::new(1, 64), selector),
-            send(),
-            Stmt::ret(Expr::number(0)),
-        ],
-    );
-    ir.declaration.params = [0, 1]
-        .map(|index| Param::new(index, format!("a{index}"), CType::U64))
-        .to_vec();
+fn a_message_goes_to_a_function_of_the_type_its_call_shows() {
+    let send = |args: Vec<Expr>, selector: Option<u64>| {
+        let through = Expr::load(Expr::address(0x2000), 8);
+        let call = Call {
+            message: Some(vlk_ir::ir::Message {
+                selector,
+                returns_in_memory: false,
+            }),
+            ..Call::through(through, Convention::SysV).with_args(args)
+        };
+        Stmt::from(call.with_results(Isa::X86_64)).with_origin(Some(0x10))
+    };
+    let words = || vec![Expr::reg(0, 64), Expr::reg(1, 64)];
     let symbols = crate::render::Symbols {
-        functions: FxHashMap::from_iter([(0x1000, "objc_msgSend".to_owned())]),
+        import_slots: FxHashMap::from_iter([(0x2000, "objc_msgSend".to_owned())]),
         objc_selectors: FxHashMap::from_iter([(0x4000, "count".to_owned())]),
         ..Default::default()
     };
-    let text = crate::render::render(&ir, &[], &symbols, &[]);
-    assert!(text.contains("objc_msgSend(a0, a1);"), "{text}");
+    let print = |stmt: Stmt, function: Option<CType>| {
+        let stmts = vec![stmt, Stmt::ret(Expr::number(0))];
+        let mut ir = FunctionIr::single_block(Isa::X86_64, stmts);
+        ir.declaration.params = [0, 1]
+            .map(|index| Param::new(index, format!("a{index}"), CType::U64))
+            .to_vec();
+        ir.calls.pointer_calls.extend(function.map(|ty| (0x10, ty)));
+        crate::render::render(&ir, &[], &symbols, &[])
+    };
+    let plain = print(send(words(), None), None);
+    assert!(plain.contains("objc_msgSend(a0, a1);"), "{plain}");
+    let named = print(send(words(), Some(0x4000)), None);
     assert!(
-        text.contains("objc_msgSend(a0, v1 /* @selector(count) */);"),
-        "{text}"
+        named.contains("objc_msgSend(a0, a1 /* @selector(count) */);"),
+        "{named}"
+    );
+    let function = CType::Function {
+        params: vec![CType::pointer_to(CType::Void); 2],
+        ret: Box::new(CType::Named("double".to_owned())),
+        variadic: false,
+        convention: Convention::Cdecl,
+    };
+    let typed = print(send(words(), Some(0x4000)), Some(function));
+    assert!(
+        typed.contains("((double (*)(void *, void *))objc_msgSend)("),
+        "{typed}"
     );
 }
 

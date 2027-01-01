@@ -1042,8 +1042,8 @@ fn seeded_faults_disagree() {
         (
             "library_types_gcc",
             0x16b0,
-            "execle(path, path, 0, a1)",
-            "execle(path, path, a1, 0)",
+            "execle(path, path, (const char *)0, a1)",
+            "execle(path, path, (const char *)a1, 0)",
         ),
         ("l6_abi_x64.o", 0x10, "tail_target(a0 + 2)", "(a0 + 2)"),
         // A run that does not end.

@@ -19,47 +19,50 @@ uint64_t objc_msgSend();
 == 0x100000960 -[Counter add:with:]
 -- decompile
 /* vlk pseudo-C: -[Counter add:with:] @ 0x100000960 */
-int64_t _Counter_add_with__(int64_t a0, int64_t a1, uint64_t a2, uint64_t a3) {
-    return a3 + a2;
+int64_t _Counter_add_with__(void *self, void *_cmd, int64_t a2, int64_t a3) {
+    return (uint64_t)a3 + a2;
 }
 
 == 0x100000968 +[Counter answer]
 -- decompile
 /* vlk pseudo-C: +[Counter answer] @ 0x100000968 */
-int32_t _Counter_answer_(void) {
+int64_t _Counter_answer_(void *self, void *_cmd) {
     return 42;
 }
 
 == 0x100000970 -[Counter value]
 -- decompile
 /* vlk pseudo-C: -[Counter value] @ 0x100000970 */
-int64_t _Counter_value_(uint64_t *a0) {
-    return *a0;
+/* struct: self +0x0:uint64_t */
+int64_t _Counter_value_(void *self, void *_cmd) {
+    return *(uint64_t *)self;
 }
 
 == 0x100000978 -[Counter setValue:]
 -- decompile
 /* vlk pseudo-C: -[Counter setValue:] @ 0x100000978 */
-uint64_t *_Counter_setValue__(uint64_t *a0, int64_t a1, int64_t a2) {
-    *a0 = a2;
-    return a0;
+/* struct: self +0x0:uint64_t */
+void _Counter_setValue__(void *self, void *_cmd, int64_t a2) {
+    *(uint64_t *)self = a2;
 }
 
 == 0x100000980 -[Counter(Extra) twice:]
 -- decompile
 /* vlk pseudo-C: -[Counter(Extra) twice:] @ 0x100000980 */
-int64_t _Counter_Extra__twice__(int64_t a0, int64_t a1, uint64_t a2) {
-    return a2 << 1;
+int64_t _Counter_Extra__twice__(void *self, void *_cmd, int64_t a2) {
+    return (uint64_t)a2 << 1;
 }
 
 == 0x100000988 _send_value
 -- decompile
 /* vlk pseudo-C: _send_value @ 0x100000988 */
+/* ref: 0x100008000 __la_symbol_ptr */
 /* ref: 0x100008138 -> 0x100000a7a "add:with:" */
 int64_t send_value(int64_t a0, int64_t a1, int64_t a2) {
-    return /* unknown call arguments */ objc_msgSend(a0, g_100008138 /* @selector(add:with:) */, a1, a2);
+    return objc_msgSend(a0, g_100008138 /* @selector(add:with:) */, a1, a2);
 }
 -- references
+0x100008000 __la_symbol_ptr
 0x100008138 -> 0x100000a7a "add:with:"
 
 == 0x10000099c _use_block

@@ -1943,6 +1943,24 @@ pub struct Call {
     /// The address of the instruction after the call; none for a call no instruction
     /// makes.
     pub next: Option<u64>,
+    pub message: Option<Message>,
+}
+
+/// The Objective-C message that a call sends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub struct Message {
+    /// Where the name of the selector is, or the pointer to it.
+    pub selector: Option<u64>,
+    /// Whether the address for its result comes before the other arguments.
+    pub returns_in_memory: bool,
+}
+
+impl Message {
+    /// Which argument the selector is.
+    #[must_use]
+    pub fn selector_position(self) -> usize {
+        1 + usize::from(self.returns_in_memory)
+    }
 }
 
 impl Call {

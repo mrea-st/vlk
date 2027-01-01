@@ -216,7 +216,10 @@ impl Found<'_> {
                 None
             };
             let mut pointer = None;
-            if text.is_none() && guid.is_none() && !section.executable {
+            if let Some((characters, constant)) = image.constant_string(addr) {
+                text = Some(constant);
+                pointer = Some(characters);
+            } else if text.is_none() && guid.is_none() && !section.executable {
                 let resolved = if guessed {
                     pointed_string(image, addr)
                 } else {

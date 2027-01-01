@@ -1,4 +1,5 @@
 pub mod aarch64;
+mod argument_stubs;
 mod arm32;
 mod convention;
 pub use arm32::{
@@ -26,6 +27,7 @@ pub(crate) mod indirect_jumps;
 pub mod known_registers;
 mod lanes;
 mod machine;
+pub(crate) mod messages;
 pub mod mips32;
 pub(crate) mod origins;
 pub mod powerpc;
@@ -149,9 +151,11 @@ pub(crate) fn call_summary(isa: Isa, summary: Summary) -> Summary {
 }
 
 /// The function a call reaches: its target, or for a call through the
-/// entry of an import, the entry, which stands for what it names.
+/// entry of an import, the entry, which stands for what it names. None for
+/// a message, which goes to whatever method its receiver has.
 pub(crate) fn called(image: &vlk_loader::loader::Image, stmt: &Stmt) -> Option<u64> {
     match &stmt.kind {
+        StmtKind::Call(call) if call.message.is_some() => None,
         StmtKind::Call(call)
             if let Call {
                 target: None,

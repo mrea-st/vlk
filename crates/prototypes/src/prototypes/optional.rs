@@ -58,9 +58,63 @@ pub fn end(name: &str, isa: Isa, constant: impl Fn(usize) -> Option<u64>) -> Opt
     })
 }
 
+/// Whether the further arguments of the function `name` are, up to a null, of the type of the
+/// last it names.
+#[must_use]
+pub fn strings_up_to_null(name: &str) -> bool {
+    matches!(name, "execl" | "execlp" | "execle")
+}
+
+/// Whether the methods of Foundation with the selector `selector` take objects, and keys, up to
+/// a null.
+#[must_use]
+pub fn objects_up_to_null(selector: &str) -> bool {
+    selector.matches(':').count() == 1
+        && ["WithObjects:", "WithObjectsAndKeys:"]
+            .iter()
+            .any(|end| selector.ends_with(end))
+}
+
+/// Whether methods with the selector `selector` take a format as their last named argument.
+#[must_use]
+pub fn takes_format(selector: &str) -> bool {
+    selector.ends_with("Format:")
+        || selector.ends_with("format:")
+        // Those of the handler of failed assertions.
+        || selector.starts_with("handleFailureIn") && selector.ends_with(":description:")
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{Isa, end};
+    use super::{Isa, end, objects_up_to_null, takes_format};
+
+    #[test]
+    fn selectors_tell_formats() {
+        for (selector, format) in [
+            ("stringWithFormat:", true),
+            ("raise:format:", true),
+            (
+                "handleFailureInMethod:object:file:lineNumber:description:",
+                true,
+            ),
+            ("initWithFormat:arguments:", false),
+            ("setDescription:", false),
+        ] {
+            assert_eq!(takes_format(selector), format, "{selector}");
+        }
+    }
+
+    #[test]
+    fn lists_of_objects_are_told_by_their_selector() {
+        for (selector, list) in [
+            ("arrayWithObjects:", true),
+            ("initWithObjectsAndKeys:", true),
+            ("initWithObjects:count:", false),
+            ("addObjectsFromArray:", false),
+        ] {
+            assert_eq!(objects_up_to_null(selector), list, "{selector}");
+        }
+    }
 
     #[test]
     fn constants_tell_where_the_arguments_end() {

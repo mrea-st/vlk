@@ -15,11 +15,14 @@ mod control;
 pub mod effects;
 mod generated;
 pub mod headers;
+mod lines;
 pub mod optional;
 pub mod syscalls;
 mod tables;
 pub use generated::variable;
-use tables::{ANDROID, DEMANGLED, LIBRARY, PAIR_RUNTIME, QUAD_LIBRARY, QUAD_RUNTIME, RUNTIME};
+use tables::{
+    ANDROID, APPLE, DEMANGLED, LIBRARY, PAIR_RUNTIME, QUAD_LIBRARY, QUAD_RUNTIME, RUNTIME, SWIFT,
+};
 
 #[derive(Clone)]
 pub struct LibraryVariable {
@@ -208,6 +211,16 @@ fn android_table() -> &'static Table {
     TABLE.get_or_init(|| table(ANDROID))
 }
 
+fn apple(name: &str) -> Option<&'static Prototype> {
+    static TABLE: OnceLock<Table> = OnceLock::new();
+    generated::apple(name).or_else(|| TABLE.get_or_init(|| table(APPLE)).get(name))
+}
+
+fn swift(name: &str) -> Option<&'static Prototype> {
+    static TABLE: OnceLock<Table> = OnceLock::new();
+    TABLE.get_or_init(|| table(SWIFT)).get(name)
+}
+
 fn runtime_table() -> &'static Table {
     static TABLE: OnceLock<Table> = OnceLock::new();
     TABLE.get_or_init(|| table(RUNTIME))
@@ -367,10 +380,10 @@ pub fn of(name: &str, macho: bool) -> Option<&'static Prototype> {
             .iter()
             .find(|(demangled, _)| *demangled == candidate)
             .map_or(candidate, |(_, mangled)| mangled);
-        if macho && let Some(prototype) = generated::of(candidate) {
+        if macho && let Some(prototype) = generated::of(candidate).or_else(|| apple(candidate)) {
             return Some(prototype);
         }
-        if let Some(prototype) = library(candidate) {
+        if let Some(prototype) = library(candidate).or_else(|| swift(candidate)) {
             return Some(prototype);
         }
     }
@@ -387,7 +400,16 @@ pub fn for_image(name: &str, image: &Image) -> Option<&'static Prototype> {
     {
         return Some(prototype);
     }
-    of(name, image.format == vlk_base::target::Format::MachO).or_else(|| runtime(name))
+    let macho = image.format == vlk_base::target::Format::MachO;
+    of(name, macho).or_else(|| runtime_symbol(name, macho))
+}
+
+/// The declaration of the runtime function of the symbol `name`, which Mach-O puts an
+/// underscore before.
+#[must_use]
+pub fn runtime_symbol(name: &str, macho: bool) -> Option<&'static Prototype> {
+    let plain = name.strip_prefix('_').filter(|_| macho);
+    plain.and_then(runtime).or_else(|| runtime(name))
 }
 
 #[must_use]
@@ -723,7 +745,8 @@ fn printed(letter: char, length: &str, dialect: Dialect) -> Option<Conversion> {
         's' if length.is_empty() || (microsoft && length == "h") => pointer_to_named("const char"),
         's' if length == "l" || (microsoft && length == "w") => pointer_to_named("const wchar_t"),
         'S' if length.is_empty() => pointer_to_named("const wchar_t"),
-        'p' if length.is_empty() => Conversion {
+        // `%@` takes an object, in the formats of Core Foundation and Foundation.
+        'p' | '@' if length.is_empty() => Conversion {
             ty: CType::pointer_to(CType::Void),
             width: Width::Pointer,
         },
@@ -870,7 +893,7 @@ pub fn conversions(format: &str, scans: bool, dialect: Dialect) -> Option<Vec<Co
                         length.push(digit);
                     }
                 }
-                _ if next.is_ascii_alphabetic() || next == '[' => break next,
+                _ if next.is_ascii_alphabetic() || matches!(next, '[' | '@') => break next,
                 '-' | '+' | ' ' | '#' | '0'..='9' | '.' | '\'' => {}
                 _ => return None,
             }

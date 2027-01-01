@@ -145,10 +145,15 @@ impl Known<'_> {
         }
     }
 
-    /// Whether what `source` leaves is no number that lies outside the program.
+    /// Whether what `source` leaves is no number that lies outside the program, and no function
+    /// of another one.
     fn may_be_address(&self, source: Source) -> bool {
         self.value(source).is_some_and(|value| match value {
             Expr::Const(value, _) => self.image.sections.at(*value).is_some(),
+            Expr::Load { .. } => {
+                let slot = vlk_prototypes::prototypes::pointer_slot(self.image.isa, value);
+                slot.is_none_or(|slot| !self.image.imports.contains_key(&slot))
+            }
             _ => true,
         })
     }

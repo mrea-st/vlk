@@ -1,10 +1,23 @@
-use super::arguments::{Argument, ParameterTypes, Parameters, arguments, declared_argument};
+use super::arguments::{
+    Argument, ParameterTypes, Parameters, arguments, declared_argument, message_parameters,
+    message_prototype,
+};
 use super::{
     Call, Ctx, Expr, Stmt, pointer_function, pointer_slot, pointer_type, results, return_type,
     returns_used,
 };
 use vlk_ir::ir::Passed;
 use vlk_types::types::CType;
+
+/// The type of what a call returns whose callee nothing declares.
+fn returned(call: &Stmt, ctx: &Ctx<'_>) -> String {
+    match results(call, ctx) {
+        Some(results) => super::super::results::type_name(results),
+        None if super::extended_outputs(call, ctx).is_some() => "long double".to_owned(),
+        None if vlk_arch::arch::pointer_bytes(ctx.isa) == 4 => "uint32_t".to_owned(),
+        None => "uint64_t".to_owned(),
+    }
+}
 
 /// The expression that names the function a call reaches.
 fn callee_expression(call: &Stmt, ctx: &Ctx<'_>) -> String {
@@ -20,23 +33,21 @@ fn callee_expression(call: &Stmt, ctx: &Ctx<'_>) -> String {
     else {
         unreachable!("a call expression requires a call");
     };
-    let word_type = if vlk_arch::arch::pointer_bytes(ctx.isa) == 4 {
-        "uint32_t"
-    } else {
-        "uint64_t"
-    };
-    let returned = || match results(call, ctx) {
-        Some(results) => super::super::results::type_name(results),
-        None if super::extended_outputs(call, ctx).is_some() => "long double".to_owned(),
-        None => word_type.to_owned(),
-    };
     match (through, target) {
         _ if convention.is_system_call() => "syscall".to_owned(),
         (Some(through), _)
             if let Some(slot) = pointer_slot(ctx.isa, through)
                 && let Some(name) = ctx.symbols.import_name(&slot) =>
         {
-            vlk_types::types::sanitize(name)
+            let name = vlk_types::types::sanitize(name);
+            match message_type(call, ctx) {
+                Some(ty) => {
+                    let called = format!("(({ty}){name})");
+                    ctx.taken.borrow_mut().insert(name);
+                    called
+                }
+                None => name,
+            }
         }
         (Some(through), _) if let Some(function) = pointer_type(call, ctx) => {
             // A word that holds the pointer is no function.
@@ -63,7 +74,7 @@ fn callee_expression(call: &Stmt, ctx: &Ctx<'_>) -> String {
                 crate::render::expr::print_value_at(through, ctx, 64, false),
             )
             .text;
-            let returned = returned();
+            let returned = returned(call, ctx);
             if text.contains(char::is_whitespace) {
                 format!("(({returned} (*)())({text}))")
             } else {
@@ -73,10 +84,36 @@ fn callee_expression(call: &Stmt, ctx: &Ctx<'_>) -> String {
         (None, Some(target)) => ctx.symbols.function_name(*target),
         (None, None) => format!(
             "(({} (*)())(uintptr_t){}())",
-            returned(),
+            returned(call, ctx),
             ctx.call_outputs.dynamic_target
         ),
     }
+}
+
+/// The type of the function a message goes to, where one that takes and returns words has
+/// other registers.
+fn message_type(call: &Stmt, ctx: &Ctx<'_>) -> Option<String> {
+    let sent = call.call()?;
+    sent.message?;
+    if let Some(function) = pointer_type(call, ctx) {
+        return Some(CType::pointer_to(function.clone()).to_string());
+    }
+    let format = message_prototype(call, ctx);
+    let further = if format.is_some() { ", ..." } else { "" };
+    let parameters = format.map_or_else(|| message_parameters(call, ctx), |format| format.params);
+    let floats = parameters.iter().any(|ty| ty.precision().is_some());
+    let word = return_type(call, ctx).is_none()
+        && super::extended_outputs(call, ctx).is_none()
+        && results(call, ctx).is_none();
+    if word && !floats && further.is_empty() {
+        return None;
+    }
+    let parameters: Vec<String> = parameters.iter().map(ToString::to_string).collect();
+    let parameters = parameters.join(", ");
+    Some(format!(
+        "{} (*)({parameters}{further})",
+        returned(call, ctx)
+    ))
 }
 
 /// Whether the call prints as a cast to a function returning a machine word, which
@@ -99,25 +136,21 @@ pub(super) fn returns_word(call: &Stmt, ctx: &Ctx<'_>) -> bool {
             if pointer_slot(ctx.isa, through)
                 .is_some_and(|slot| ctx.symbols.import_name(&slot).is_some()) =>
         {
-            false
+            message_type(call, ctx).is_some_and(|ty| ty.starts_with("uint64_t "))
         }
         (Some(_), _) | (None, None) => true,
         (None, Some(_)) => false,
     }
 }
 
-/// The selector a message send passes as `argument`, read from its slot
-/// directly or through the register that holds it.
-fn selector<'a>(argument: Option<&Expr>, ctx: &'a Ctx<'_>) -> Option<&'a String> {
-    let slot = match argument {
-        Some(Expr::Load { addr, width: 8, .. }) => match addr.as_ref() {
-            Expr::Const(slot, _) => Some(*slot),
-            _ => None,
-        },
-        Some(Expr::Reg { index, width: 64 }) => ctx.call_outputs.selector_slots.get(index).copied(),
-        _ => None,
-    };
-    slot.and_then(|slot| ctx.symbols.objc_selectors.get(&slot))
+/// Which argument of a message is its selector, and the note that names it.
+fn selector_note(call: &Stmt, ctx: &Ctx<'_>) -> Option<(usize, String)> {
+    let message = call.call()?.message?;
+    let selector = ctx.symbols.objc_selectors.get(&message.selector?)?;
+    Some((
+        message.selector_position(),
+        format!("@selector({selector})"),
+    ))
 }
 
 const UNKNOWN_ARGUMENTS: &str = "/* unknown call arguments */";
@@ -159,6 +192,18 @@ fn typed_expression(call: &Stmt, ctx: &Ctx<'_>) -> String {
         };
         let scalar = |position: usize, value: &Expr, ty: &CType| match ty.precision() {
             Some(precision) => super::super::expr::float(value, precision, ctx).text,
+            // The address of the result is no parameter.
+            None if position == 1
+                && let Some((_, note)) = selector_note(call, ctx) =>
+            {
+                let text = declared_argument(value, ty, known, ctx).text;
+                // A text shows the name itself.
+                if text.starts_with('"') {
+                    text
+                } else {
+                    format!("{text} /* {note} */")
+                }
+            }
             None => {
                 let printed = declared_argument(value, ty, known, ctx);
                 let text = super::super::naming::whole(printed.text.clone());
@@ -242,7 +287,8 @@ fn typed_expression(call: &Stmt, ctx: &Ctx<'_>) -> String {
     let standard = vlk_prototypes::prototypes::of(
         semantic_name.as_deref().unwrap_or(&callee),
         ctx.symbols.target_format == Some(vlk_base::target::Format::MachO),
-    );
+    )
+    .or_else(|| vlk_prototypes::prototypes::runtime(&callee).filter(|_| !own));
     let address = super::named_address(call, ctx.isa);
     let undeclared = super::undeclared_result(ctx.ir, address.as_slice());
     let variadic = called
@@ -258,7 +304,8 @@ fn typed_expression(call: &Stmt, ctx: &Ctx<'_>) -> String {
         });
     let library = ctx.symbols.library_prototypes.get(&callee);
     let of_program = library.is_none() && variadic.is_some();
-    let library = library.or(variadic.as_ref());
+    let message = message_prototype(call, ctx);
+    let library = library.or(variadic.as_ref()).or(message.as_ref());
     let unread = open.is_some() && promoted.is_none();
     // A callee whose declaration is known takes each argument as the type
     // it declares: an integer converts to its parameter's width as C
@@ -297,11 +344,16 @@ fn typed_expression(call: &Stmt, ctx: &Ctx<'_>) -> String {
     {
         argument.noted(format!("SYS_{}", call.name));
     }
-    if callee == "objc_msgSend"
-        && let Some(selector) = selector(args.as_ref().and_then(|args| args.get(1)), ctx)
-        && let Some(argument) = passed.get_mut(1)
+    if let Some((position, note)) = selector_note(call, ctx)
+        && let Some(argument) = passed.get_mut(position)
     {
-        argument.noted(format!("@selector({selector})"));
+        argument.noted(note);
+    }
+    for (value, argument) in args.iter().flatten().zip(&mut passed) {
+        if let Some(text) = (value.place()).and_then(|place| ctx.string_objects.get(&place)) {
+            let text = text.escape_default().to_string();
+            argument.noted(format!("@\"{}\"", vlk_base::text::in_comment(&text)));
+        }
     }
     passed.resize_with(count, Argument::missing);
     if unread {

@@ -27,6 +27,7 @@ mod jump_table;
 pub(crate) mod lifted;
 pub mod lifts;
 pub mod loop_tests;
+mod messages;
 mod mips_calls;
 pub mod navigation;
 mod optimization;

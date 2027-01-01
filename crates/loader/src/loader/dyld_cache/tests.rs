@@ -108,11 +108,11 @@ struct Cache {
     bytes: Vec<u8>,
 }
 
-/// An exports trie with `_exported` at `TEXT + 0x10`.
-fn exports() -> Vec<u8> {
+/// An exports trie with `name` at `TEXT + 0x10`.
+fn exports(name: &str) -> Vec<u8> {
     let mut trie = vec![0, 1];
-    trie.extend_from_slice(b"_exported\0");
-    trie.push(13);
+    trie.extend_from_slice(name.as_bytes());
+    trie.extend_from_slice(&[0, name.len() as u8 + 4]);
     trie.extend_from_slice(&[3, 0, 0x90, 0x08, 0]);
     trie
 }
@@ -186,6 +186,10 @@ fn segment(
 /// A cache of one image, with its data mapping slid by `slide` and, when
 /// `locals`, its local symbols kept apart from its symbol table.
 fn cache(slide: Slide, locals: bool) -> Cache {
+    cache_exporting(slide, locals, "_exported")
+}
+
+fn cache_exporting(slide: Slide, locals: bool, export: &str) -> Cache {
     let header_size = size_of::<Header>();
     let mut bytes = vec![0; 0x10000];
     put(&mut bytes, 0, b"dyld_v1  arm64e\0");
@@ -247,7 +251,7 @@ fn cache(slide: Slide, locals: bool) -> Cache {
     let linkedit_starts = 0xc000 + 0x340;
     put(&mut bytes, linkedit_strings, &strings);
     put(&mut bytes, linkedit_symbols, &symbols);
-    put(&mut bytes, linkedit_exports, &exports());
+    put(&mut bytes, linkedit_exports, &exports(export));
     put(&mut bytes, linkedit_starts, &[0x80, 0x08, 0x10, 0]);
 
     let mut commands = Vec::new();
@@ -290,7 +294,7 @@ fn cache(slide: Slide, locals: bool) -> Cache {
     commands.extend(linkedit_data(
         macho::LC_DYLD_EXPORTS_TRIE.0,
         linkedit_exports,
-        exports().len(),
+        exports(export).len(),
     ));
     commands.extend(linkedit_data(
         macho::LC_FUNCTION_STARTS.0,
@@ -633,4 +637,106 @@ fn damaged_bytes_anywhere_in_the_tables_end_no_process() {
             }
         }
     }
+}
+
+#[test]
+fn a_message_and_a_shared_pointer_between_images_are_named() {
+    use super::super::argument_stubs::{ArgumentStub, Held};
+    use super::super::discover::Reference;
+
+    const USER: u64 = IMAGE + 0x2000;
+    const USER_PATH: &str = "/usr/lib/libuser.dylib";
+    const STUB: u64 = TEXT + 0x80;
+    const SELECTOR: u64 = TEXT + 0x200;
+
+    struct Reached;
+    impl Scan for Reached {
+        fn function_starts(&self, _: &super::super::Image, _: &[u8], _: u64) -> Vec<u64> {
+            Vec::new()
+        }
+        fn opens(&self, _: &[u8]) -> bool {
+            false
+        }
+        fn references(&self, _: &[u8], _: u64, found: &mut dyn FnMut(Reference)) {
+            found(Reference::Branch(STUB));
+            found(Reference::Data(SEGMENT));
+        }
+    }
+
+    let mut cache = cache_exporting(Slide::V5, false, "_objc_msgSend");
+    let bytes = &mut cache.bytes;
+    let place = |address: u64| (address - BASE) as usize;
+    // Programs cannot write to the pointers.
+    let mapping = size_of::<macho::DyldCacheMappingAndSlideInfo<LE>>();
+    put32(bytes, size_of::<Header>() + mapping + 52, 1);
+    // adrp x1, SELECTOR; add x1, x1, #0x600; b TEXT + 0x10
+    for (index, word) in [0x9000_0001u32, 0x9118_0021, 0x17ff_ffe2]
+        .into_iter()
+        .enumerate()
+    {
+        put32(bytes, place(STUB) + index * 4, word);
+    }
+    put(bytes, place(SELECTOR), b"count\0");
+
+    let images = 0x1800;
+    put32(bytes, offset_of!(Header, images_offset), images as u32);
+    put32(bytes, offset_of!(Header, images_count), 2);
+    for (index, (address, path)) in [(IMAGE, PATH), (USER, USER_PATH)].into_iter().enumerate() {
+        let name = images + 0x100 * (index + 1);
+        put64(bytes, images + index * 32, address);
+        put32(bytes, images + index * 32 + 24, name as u32);
+        put(bytes, name, path.as_bytes());
+    }
+    let mut library = [24u32, 0, 0, 0].map(u32::to_le_bytes).concat();
+    // The image that it branches to is a copy of the library that it loads.
+    library.extend_from_slice(b"/usr/lib/libother.dylib");
+    library.resize(library.len().next_multiple_of(8), 0);
+    let commands = [
+        segment(
+            "__TEXT",
+            USER,
+            0x1000,
+            0x6000,
+            &[("__text", USER + 0x400, 0x10)],
+        ),
+        command(macho::LC_LOAD_DYLIB.0, &library),
+        segment("__LINKEDIT", LINKEDIT, 0x4000, 0xc000, &[]),
+    ]
+    .concat();
+    let header = [
+        0xfeed_facfu32,
+        macho::CPU_TYPE_ARM64.0,
+        2,
+        macho::MH_DYLIB.0,
+        3,
+        commands.len() as u32,
+        MH_DYLIB_IN_CACHE,
+        0,
+    ];
+    put(bytes, place(USER), &header.map(u32::to_le_bytes).concat());
+    put(bytes, place(USER) + 32, &commands);
+
+    let rebuilt = rebuild(bytes.as_slice(), &[], Some(USER_PATH), &|_| Some(&Reached)).unwrap();
+    let outside = &rebuilt.outside;
+    let stub = ArgumentStub {
+        arguments: vec![(1, Held::Address(SELECTOR))],
+        function: Held::Address(TEXT + 0x10),
+    };
+    assert_eq!(outside.messages, [(STUB, stub, 12)]);
+    let named = |address: u64| {
+        let mut functions = outside.functions.iter();
+        functions.find_map(|(at, name, _)| (*at == address).then_some(name.as_str()))
+    };
+    assert_eq!(named(STUB), Some("_objc_msgSend$count"));
+    assert_eq!(named(TEXT + 0x10), Some("_objc_msgSend"));
+    assert_eq!(outside.pointers, [(SEGMENT, "_objc_msgSend".to_owned())]);
+    let copied = |name: &str| {
+        let section = outside.copies.iter().find(|section| section.name == name)?;
+        let start = section.file_offset? as usize;
+        let bytes = &rebuilt.bytes[start..start + section.file_size as usize];
+        Some((section.vaddr, bytes))
+    };
+    assert_eq!(copied("__cache_strings"), Some((SELECTOR, &b"count\0"[..])));
+    let pointer = ((TEXT + 0x10) | (0x2a << 56)).to_le_bytes();
+    assert_eq!(copied("__cache_got"), Some((SEGMENT, &pointer[..])));
 }

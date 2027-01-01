@@ -1,4 +1,5 @@
 use super::*;
+use vlk_types::types::CType;
 
 fn image() -> Image {
     let mut image = Image::from_code(vlk_base::target::Isa::AArch64, 0x2000, vec![0; 1024]);
@@ -48,7 +49,7 @@ fn method_list_formats_and_invalid_entries() {
                     .copy_from_slice(&implementation_address.to_le_bytes());
             }
         }
-        methods(&mut image, 0x2020, "Example", '-');
+        methods(&mut image, 0x2020, Some(("Example", '-')));
         assert_eq!(
             image.functions[&0x2000].name.as_deref(),
             Some("-[Example test]")
@@ -56,9 +57,26 @@ fn method_list_formats_and_invalid_entries() {
         assert_eq!(image.functions.len(), 1);
         image.functions.clear();
         image.bytes[0x24..0x28].copy_from_slice(&u32::MAX.to_le_bytes());
-        methods(&mut image, 0x2020, "Example", '-');
+        methods(&mut image, 0x2020, Some(("Example", '-')));
         assert!(image.functions.is_empty());
     }
+}
+
+#[test]
+fn a_list_of_method_lists_names_the_methods_of_each_in_the_image() {
+    let mut image = image();
+    // The second list is in another image.
+    let entries = [(0x2020 - 0x2208i64) << 16 | 7, 0x10_0000 << 16 | 8];
+    image.bytes[0x200..0x208].copy_from_slice(&[8u32, 2].map(u32::to_le_bytes).concat());
+    image.bytes[0x208..0x218].copy_from_slice(&entries.map(i64::to_le_bytes).concat());
+    image.bytes[0x20..0x28].copy_from_slice(&[24u32, 1].map(u32::to_le_bytes).concat());
+    image.bytes[0x28..0x30].copy_from_slice(&0x2100u64.to_le_bytes());
+    image.bytes[0x38..0x40].copy_from_slice(&0x2000u64.to_le_bytes());
+    methods(&mut image, 0x2201, Some(("Example", '-')));
+    assert_eq!(
+        image.functions[&0x2000].name.as_deref(),
+        Some("-[Example test]")
+    );
 }
 
 #[test]
@@ -68,14 +86,33 @@ fn selector_offsets_need_the_cache_base() {
     image.bytes[0x24..0x28].copy_from_slice(&1u32.to_le_bytes());
     image.bytes[0x28..0x2c].copy_from_slice(&0x100u32.to_le_bytes());
     image.bytes[0x30..0x34].copy_from_slice(&(0x2000_i32 - 0x2030).to_le_bytes());
-    methods(&mut image, 0x2020, "Example", '-');
+    methods(&mut image, 0x2020, Some(("Example", '-')));
     assert!(image.functions.is_empty());
     image.objc_selector_base = Some(0x2000);
-    methods(&mut image, 0x2020, "Example", '-');
+    methods(&mut image, 0x2020, Some(("Example", '-')));
     assert_eq!(
         image.functions[&0x2000].name.as_deref(),
         Some("-[Example test]")
     );
+}
+
+#[test]
+fn types_of_a_cache_are_offsets_from_its_base() {
+    let mut image = image();
+    image.objc_selector_base = Some(0x2000);
+    image.bytes[0x110..0x118].copy_from_slice(b"v16@0:8\0");
+    let words = [
+        0xe000_000cu32,
+        1,
+        0x100,
+        0x110,
+        (0x2000_i32 - 0x2030) as u32,
+    ];
+    image.bytes[0x20..0x34].copy_from_slice(&words.map(u32::to_le_bytes).concat());
+    methods(&mut image, 0x2020, Some(("Example", '-')));
+    let method = &image.objc_methods[0];
+    assert_eq!(method.address, Some(0x2000));
+    assert_eq!((&*method.selector, &*method.encoding), ("test", "v16@0:8"));
 }
 
 #[test]
@@ -147,4 +184,37 @@ fn instance_variables_name_their_offset_variables() {
     other.bytes[0x344..0x348].copy_from_slice(&1u32.to_le_bytes());
     ivars(&mut other, 0x2300, "Counter");
     assert!(other.data_symbols.is_empty());
+}
+
+#[test]
+fn a_protocol_declares_methods_without_code() {
+    let mut image = image();
+    image.sections.push(super::super::Section {
+        name: "__objc_protolist".into(),
+        vaddr: 0x2400,
+        size: 8,
+        file_offset: Some(0x300),
+        file_size: 8,
+        loaded: true,
+        executable: false,
+        read_only: true,
+    });
+    image.format = Format::MachO;
+    let mut put = |at: usize, value: u64| {
+        image.bytes[at..at + 8].copy_from_slice(&value.to_le_bytes());
+    };
+    put(0x300, 0x2080);
+    put(0x80 + 40, 0x2020);
+    put(0x20, 1 << 32 | 24);
+    put(0x28, 0x2100);
+    put(0x30, 0x2110);
+    image.bytes[0x110..0x118].copy_from_slice(b"d16@0:8\0");
+    read(&mut image);
+    assert!(image.functions.is_empty());
+    let [method] = &image.objc_methods[..] else {
+        panic!("{:?}", image.objc_methods);
+    };
+    assert_eq!((method.address, &*method.selector), (None, "test"));
+    let (types, _) = image.selector_types("test").unwrap();
+    assert_eq!(types.ret, Some(CType::Named("double".to_owned())));
 }

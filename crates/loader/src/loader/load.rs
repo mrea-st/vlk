@@ -14,8 +14,8 @@ use super::{
     Architecture, ArmMode, Function, Image, NameSource, RawOptions, Section, Source, Unread, upsert,
 };
 use super::{
-    bytes, classes, codeview, container, dyld_cache, img4, input, linkage, macho, objc, packed, pe,
-    plt, relocate, seh, swift, symbols, universal, unwind,
+    argument_stubs, bytes, classes, codeview, container, dyld_cache, img4, input, linkage, macho,
+    objc, packed, pe, plt, relocate, seh, swift, symbols, universal, unwind,
 };
 
 pub(crate) fn limited_exports<T>(exports: impl Iterator<Item = T>) -> impl Iterator<Item = T> {
@@ -167,7 +167,7 @@ pub fn load_input(
     let load_segments = elf_load_segments(&file, bytes, slice_offset);
     sections.extend(file_sections(&file, &bases, slice_offset));
     sections.extend(outside.sections);
-    sections.extend(outside.strings);
+    sections.extend(outside.copies);
 
     if !got.bytes.is_empty() {
         sections.push(Section {
@@ -491,6 +491,13 @@ pub fn load_input(
         image.imports.insert(address, binding.name);
         image.import_addends.insert(address, binding.addend);
     }
+    for (stub, target) in plt::bound_stubs(&file, &image) {
+        image.local_stubs.entry(stub).or_insert(target);
+    }
+    let mut messages = argument_stubs::of_file(&file, &image);
+    messages.extend(outside.messages);
+    argument_stubs::add(&mut image, messages);
+    argument_stubs::find_variants(&mut image);
     image.import_libraries = linkage::libraries(&file, &image.imports, &image.qualified_imports);
     image.exports = linkage::exports(&file)
         .into_iter()
@@ -1641,9 +1648,25 @@ fn discover(image: &mut Image, file: &ObjFile, scan: Option<&'static dyn Scan>) 
     settle_functions(image, scan);
 }
 
+/// Adds the linkage stubs of the image's own functions, each under the name of the function it
+/// reaches, and those functions.
+fn add_stubs(image: &mut Image) {
+    for (&stub, &target) in &image.local_stubs {
+        if image.functions.contains_key(&stub) || image.fragment_at(target).is_some() {
+            continue;
+        }
+        if !image.functions.contains_key(&target) {
+            upsert(&mut image.functions, target, None, None, NameSource::Call);
+        }
+        let name = image.functions[&target].name.clone();
+        upsert(&mut image.functions, stub, name, None, NameSource::Plt);
+    }
+}
+
 /// Adds the functions that those known call and settles the extents of all of them.
 pub(super) fn settle_functions(image: &mut Image, scan: Option<&'static dyn Scan>) {
     let decode = scan.and_then(Scan::decoder);
+    add_stubs(image);
     if let Some(decode) = decode {
         discover::direct_calls(image, decode);
     }

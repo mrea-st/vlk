@@ -206,7 +206,8 @@ To run the test suite in the same pinned Linux environment, use `docker compose 
 
 Regenerate the C API type library with `UV_CACHE_DIR=target/uv-cache uv run
 tools/generate_type_library.py` and its Mach-O fixtures with `sh
-tests/scripts/make_type_library_fixtures.sh`.
+tests/scripts/make_type_library_fixtures.sh`. `tools/generate_apple_functions.py`, run the same
+way after it, lists what the frameworks and system libraries of macOS declare besides.
 
 Generate the Windows and Linux datasets and fixtures in the reference environment:
 

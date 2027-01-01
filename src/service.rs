@@ -457,12 +457,14 @@ impl Binary {
     }
 
     /// The functions in the module chosen, either the import stubs or the others, to which
-    /// the file gives a name `wanted` takes.
+    /// the file gives a name `wanted` takes. A stub of a function of the file is neither: it
+    /// has the function's name.
     fn functions_named(&self, stubs: bool, wanted: impl Fn(&str) -> bool) -> BTreeSet<u64> {
         let image = self.program.image();
         let functions = image.functions.values();
         functions
             .filter(|function| function.is_import_stub() == stubs)
+            .filter(|function| !image.local_stubs.contains_key(&function.addr))
             .filter(|function| image.in_scope(function.addr) && names(function).any(&wanted))
             .map(|function| function.addr)
             .collect()

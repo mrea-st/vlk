@@ -40,6 +40,8 @@ pub(crate) struct Ctx<'a> {
     pub(in crate::render) names: FxHashMap<RegisterIndex, &'a str>,
     pub(in crate::render) landing_pads: FxHashMap<u64, Vec<(u64, u64)>>,
     pub(in crate::render) strings: FxHashMap<u64, String>,
+    /// The text of each constant string object, by address.
+    pub(in crate::render) string_objects: FxHashMap<u64, String>,
     pub(in crate::render) places: super::super::places::Places,
     /// What the calls leave open until their callees are printed.
     pub(in crate::render) opened: std::cell::RefCell<crate::render::calls::Opened>,

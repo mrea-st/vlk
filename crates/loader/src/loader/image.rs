@@ -255,6 +255,9 @@ pub struct Image {
     /// The places made in an object for what other objects define.
     pub undefined: std::ops::Range<u64>,
     pub objc_selectors: BTreeMap<u64, String>,
+    /// The methods whose types an encoding tells.
+    pub objc_methods: Vec<super::objc::Method>,
+    pub(super) objc_types: std::sync::OnceLock<super::objc::MethodTypes>,
     /// The address the Objective-C method lists of a dyld shared cache
     /// image give their selectors as offsets from.
     pub(crate) objc_selector_base: Option<u64>,
@@ -284,6 +287,8 @@ pub struct Image {
     /// The functions of the image itself that its linkage stubs reach, by the address of
     /// the stub, unless another module replaces them.
     pub local_stubs: FxHashMap<u64, u64>,
+    /// The stubs that set arguments of the function they lead to, by address.
+    pub argument_stubs: FxHashMap<u64, super::ArgumentStub>,
     /// The functions of a relocatable object that other modules can call.
     pub global_functions: rustc_hash::FxHashSet<u64>,
     /// The unwind table's rows, by address. Built on first use.
@@ -315,6 +320,7 @@ pub struct Image {
     pub qualified_imports: FxHashMap<u64, String>,
     /// The same by name. Built on first use.
     pub(super) import_names: std::sync::OnceLock<ImportNames>,
+    pub(super) import_slots: std::sync::OnceLock<FxHashMap<String, u64>>,
     /// The library of each import whose file names one, by its slot, or by its function
     /// in a WebAssembly module, where it is the module.
     pub import_libraries: FxHashMap<u64, String>,
@@ -656,6 +662,8 @@ impl Image {
             data_sizes: BTreeMap::new(),
             undefined: 0..0,
             objc_selectors: BTreeMap::new(),
+            objc_methods: Vec::new(),
+            objc_types: Default::default(),
             objc_selector_base: None,
             modules: Vec::new(),
             scope: None,
@@ -667,6 +675,7 @@ impl Image {
             thread_descriptors: Default::default(),
             go_facts: Default::default(),
             local_stubs: Default::default(),
+            argument_stubs: Default::default(),
             go_types: Default::default(),
             go_argument_sizes: Default::default(),
             global_functions: Default::default(),
@@ -679,6 +688,7 @@ impl Image {
             import_libraries: FxHashMap::default(),
             exports: BTreeSet::new(),
             import_names: std::sync::OnceLock::new(),
+            import_slots: Default::default(),
             local_table: None,
             guards: Vec::new(),
             unknown_places: Default::default(),
@@ -744,6 +754,13 @@ impl Image {
         }
         // Program headers remain available when an ELF has no section table.
         self.load_segments.at(vaddr)
+    }
+
+    /// The function a call or jump to `target` reaches: one of the image itself where `target`
+    /// is a linkage stub of it.
+    #[must_use]
+    pub fn reached(&self, target: u64) -> u64 {
+        *self.local_stubs.get(&target).unwrap_or(&target)
     }
 
     /// Whether the section at `address` holds instructions.
@@ -1004,6 +1021,18 @@ impl Image {
         pads.into_iter()
             .map(|pad| (pad, self.landing_pads[&pad].clone()))
             .collect()
+    }
+
+    /// The first slot that holds the address of the import `name`.
+    pub fn import_slot(&self, name: &str) -> Option<u64> {
+        let slots = self.import_slots.get_or_init(|| {
+            let mut slots = FxHashMap::default();
+            for (slot, name) in &self.imports {
+                slots.entry(name.clone()).or_insert(*slot);
+            }
+            slots
+        });
+        slots.get(name).copied()
     }
 
     /// Whether the file takes `name` from the C library of an ELF system: its version tells,

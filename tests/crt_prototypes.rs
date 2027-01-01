@@ -119,3 +119,26 @@ fn sigaltstack_takes_the_stack_type_its_header_declares() {
     );
     assert!(!code.contains("sigaltstack();"), "{code}");
 }
+
+/// What compilers call of the Objective-C runtime has no header that declares it.
+#[test]
+fn calls_of_the_objective_c_runtime_pass_what_it_takes() {
+    let source = "extern void *objc_retain(void *), *objc_claimAutoreleasedReturnValue(void *);\n\
+        extern void objc_release(void *), objc_storeStrong(void **, void *);\n\
+        void kept(void **at, void *held) { void *it = objc_claimAutoreleasedReturnValue(held);\n\
+            objc_storeStrong(at, objc_retain(it)); objc_release(it); }\n";
+    for target in ["arm64-apple-macos13", "x86_64-apple-macos13"] {
+        let flags = [&format!("--target={target}"), "-O2"];
+        let Some(mut binary) = common::compiler::object("objective-c-runtime", &flags, source)
+        else {
+            return;
+        };
+        let code = common::printed(&mut binary, "_kept");
+        assert!(!code.contains("unknown call arguments"), "{target}: {code}");
+        assert!(
+            code.contains("void *(objc_retain)(void *);"),
+            "{target}: {code}"
+        );
+        common::compiler::compiles("objective-c-runtime", &code);
+    }
+}

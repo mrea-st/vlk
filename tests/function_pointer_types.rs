@@ -128,12 +128,6 @@ fn calls_through_declared_pointers_pass_the_address_of_a_result_in_memory() {
         ] {
             let code = decompiled(&mut binary, name);
             assert!(!code.contains("unknown call arguments"), "{target}\n{code}");
-            // Structures are not declared on this platform.
-            if target == "arm64-apple-macos" {
-                let last = code.contains("last argument: result address");
-                assert_eq!(last, address, "{target}\n{code}");
-                continue;
-            }
             // The 64-bit conventions print the call as C has it, with the structure as its value.
             if !words {
                 let member = code.contains("(x, p).c");

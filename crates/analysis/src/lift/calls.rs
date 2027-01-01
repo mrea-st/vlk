@@ -364,7 +364,7 @@ impl Calls {
                 .and_then(|expr| value(&self.known, expr, image, &self.rules))
                 .map(|(address, _)| image.code_address(address))
         });
-        let target = target.map(|target| reached(image, target));
+        let target = target.map(|target| image.reached(target));
         if let (None, Some(through)) = (target, through) {
             // A call through a pointer takes the convention of this
             // function's language.
@@ -578,7 +578,8 @@ pub(super) fn count_formats(
                     call.args.is_none()
                         && (matches!(call.through, Some(Expr::Reg { index, .. })
                             if settled.may_hold_slot(index))
-                            || variadic_prototype(image, stmt, None).is_some())
+                            || variadic_prototype(image, stmt, None).is_some()
+                            || super::messages::with_format(image, call).is_some())
                 });
                 if Some(position) < last {
                     settled.pass(stmt);
@@ -2016,7 +2017,11 @@ fn variadic_call_lifted(
     through: Option<&Expr>,
     value: impl Fn(&Expr) -> Option<u64>,
 ) {
-    let Some(prototype) = variadic_prototype(image, call, through) else {
+    let message = call
+        .call()
+        .and_then(|call| super::messages::with_format(image, call));
+    let prototype = (message.as_ref()).or_else(|| variadic_prototype(image, call, through));
+    let Some(prototype) = prototype else {
         return;
     };
     let Some(Call {
@@ -2059,6 +2064,9 @@ fn is_text(string: &str) -> bool {
 
 /// The format string at `address`.
 pub(crate) fn format_string(image: &Image, address: u64) -> Option<String> {
+    if let Some((_, text)) = image.constant_string(address) {
+        return Some(text);
+    }
     // Its conversions are ASCII, whatever encoding the text between them has.
     Some(String::from_utf8_lossy(image.c_string(address, 0x1000)?).into_owned())
 }
@@ -2352,12 +2360,6 @@ fn named_variadic(image: &Image, target: u64) -> bool {
         .is_some_and(|prototype| prototype.variadic)
 }
 
-/// The function a call or jump to `target` reaches: one of the image itself where `target` is
-/// a linkage stub of it.
-pub(super) fn reached(image: &Image, target: u64) -> u64 {
-    *image.local_stubs.get(&target).unwrap_or(&target)
-}
-
 /// A call to `target` from the function at `caller`, which calls a target
 /// it does not know with its own language's convention. A variadic library
 /// function's arguments are left to the analysis, which counts them from
@@ -2612,7 +2614,10 @@ pub(super) fn tail_call(
     caller: u64,
     at: Option<u64>,
 ) -> Vec<Stmt> {
-    let target = reached(program.image(), target);
+    let target = program.image().reached(target);
+    if let Some(stub) = program.image().argument_stubs.get(&target) {
+        return super::argument_stubs::tail(program, stub, at);
+    }
     let call = call(CallKind::Tail, program, summaries, Some(target), caller);
     let mut stmts = vec![call.with_origin(at)];
     if summaries(target).noreturn {

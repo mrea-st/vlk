@@ -11,9 +11,10 @@ use vlk_loader::loader::Image;
 use vlk_program::program::Program;
 
 /// The functions that probe the stack for a large frame, by platform.
-const STACK_PROBES: [(Format, Isa, &str); 3] = [
+const STACK_PROBES: [(Format, Isa, &str); 4] = [
     (Format::MachO, Isa::X86_64, "____chkstk_darwin"),
     (Format::MachO, Isa::AArch64, "___chkstk_darwin"),
+    (Format::MachO, Isa::AArch64, "____chkstk_darwin"),
     (Format::Pe, Isa::X86_64, "__chkstk"),
 ];
 

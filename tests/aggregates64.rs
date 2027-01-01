@@ -859,25 +859,22 @@ fn a_declared_structure_without_a_known_place_is_returned_whole() {
 __attribute__((noinline)) struct words both(long long a) { struct words r = { a * 3, a + 1 }; return r; }
 long long use(long long x) { struct words r = both(x); return r.a - r.b; }
 ";
-    for target in [
-        "arm64-apple-macosx",
-        "x86_64-apple-macosx",
-        "aarch64-pc-windows-msvc",
+    let flags = [
+        "--target=aarch64-pc-windows-msvc",
+        "-O2",
+        "-g",
+        "-gdwarf-4",
+        "-ffreestanding",
+    ];
+    let Some(mut binary) = common::compiler::object("unplaced-pair", &flags, source) else {
+        return;
+    };
+    for (name, expected) in [
+        ("both", "return (struct vlk_results2){ a0 * 3, a0 + 1 };"),
+        ("use", "both("),
     ] {
-        let flag = format!("--target={target}");
-        let flags = [flag.as_str(), "-O2", "-g", "-gdwarf-4", "-ffreestanding"];
-        let Some(mut binary) = common::compiler::object("unplaced-pair", &flags, source) else {
-            continue;
-        };
-        let prefix = if target.contains("apple") { "_" } else { "" };
-        for (name, expected) in [
-            ("both", "return (struct vlk_results2){ a0 * 3, a0 + 1 };"),
-            ("use", "both("),
-        ] {
-            let address = binary.find(&format!("{prefix}{name}")).unwrap().addr;
-            let code = binary.decompile(address, None).unwrap();
-            assert!(code.contains(expected), "{target}: {code}");
-            assert!(!code.contains("also returned"), "{target}: {code}");
-        }
+        let code = common::printed(&mut binary, name);
+        assert!(code.contains(expected), "{code}");
+        assert!(!code.contains("also returned"), "{code}");
     }
 }

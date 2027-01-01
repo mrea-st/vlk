@@ -480,7 +480,7 @@ impl Operation {
                 decode_strings,
                 addresses,
             } => {
-                let addr = binary.find_code(&target)?;
+                let addr = binary.image().reached(binary.find_code(&target)?);
                 let printing = Printing {
                     string_decoding: decode_strings,
                     instruction_addresses: addresses,
@@ -495,7 +495,7 @@ impl Operation {
                 let addrs = match targets {
                     Some(targets) => targets
                         .iter()
-                        .map(|target| binary.find_code(target))
+                        .map(|target| Ok(binary.image().reached(binary.find_code(target)?)))
                         .collect::<Result<_>>()?,
                     None => binary.code_functions(),
                 };
@@ -569,7 +569,7 @@ impl Operation {
                 json!(binary.summary(addr, deadline)?)
             }
             Self::CallSites { target, decompile } => {
-                let addr = binary.find_address(&target)?;
+                let addr = binary.image().reached(binary.find_address(&target)?);
                 let sites = binary.call_sites(addr, decompile, deadline)?;
                 let value = json!(sites);
                 printed.extend(
@@ -585,7 +585,7 @@ impl Operation {
                 let addr = if from {
                     binary.find_code(&target)?
                 } else {
-                    binary.find_address(&target)?
+                    binary.image().reached(binary.find_address(&target)?)
                 };
                 let (index, names) = binary.navigation_with_names(deadline)?;
                 let xrefs = if from {
@@ -597,7 +597,7 @@ impl Operation {
                 json!({ "xrefs": xrefs, "failures": index.failures })
             }
             Self::Callers { target, depth } => {
-                let addr = binary.find_code(&target)?;
+                let addr = binary.image().reached(binary.find_code(&target)?);
                 graph(binary, addr, true, depth, deadline)?
             }
             Self::Callees { target, depth } => {
@@ -605,7 +605,8 @@ impl Operation {
                 graph(binary, addr, false, depth, deadline)?
             }
             Self::CallPath { from, to, depth } => {
-                let (from, to) = (binary.find_code(&from)?, binary.find_code(&to)?);
+                let from = binary.find_code(&from)?;
+                let to = binary.image().reached(binary.find_code(&to)?);
                 let index = binary.navigation(deadline)?;
                 let path: Vec<_> = index
                     .path(from, to, depth)

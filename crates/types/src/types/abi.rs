@@ -313,7 +313,8 @@ pub fn convention(
 ) -> Result<Convention, AbiIssue> {
     use vlk_base::target::{Format, Isa};
     match (isa, format) {
-        (Isa::X86_64, Format::Elf | Format::Raw | Format::Pe | Format::Coff)
+        (Isa::X86_64, Format::Elf | Format::Raw | Format::Pe | Format::Coff | Format::MachO)
+        | (Isa::AArch64, Format::MachO)
         | (
             Isa::AArch64
             | Isa::Arm32

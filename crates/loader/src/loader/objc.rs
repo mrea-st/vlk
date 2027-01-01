@@ -1,3 +1,8 @@
+mod encodings;
+
+pub use encodings::{Method, MethodTypes};
+pub(super) use encodings::{SOURCE, function_types, unit_types};
+
 use super::{Image, NameSource, upsert};
 use vlk_base::target::Format;
 
@@ -24,6 +29,40 @@ fn string(image: &Image, address: u64, selector: bool) -> Option<String> {
     Some(name.to_owned())
 }
 
+/// The flag of a constant string whose characters have 16 bits.
+const WIDE_CHARACTERS: u64 = 0x10;
+const MAX_CONSTANT_STRING: u64 = 4095;
+
+impl Image {
+    /// The text of the constant string object at `address`, as `@"text"` and `CFSTR` leave
+    /// one, and where its characters are.
+    #[must_use]
+    pub fn constant_string(&self, address: u64) -> Option<(u64, String)> {
+        let section = self.section_at(address)?;
+        let size = u64::from(vlk_arch::arch::pointer_bytes(self.isa));
+        if section.name != "__cfstring" || !(address - section.vaddr).is_multiple_of(4 * size) {
+            return None;
+        }
+        let field = |index: u64| self.read_vaddr(address.checked_add(index * size)?, size);
+        let super::Pointer::Address(text) = self.read_pointer(address + 2 * size)? else {
+            return None;
+        };
+        let length = self.value(field(3)?);
+        if length > MAX_CONSTANT_STRING {
+            return None;
+        }
+        if self.value(field(1)?) & WIDE_CHARACTERS == 0 {
+            let bytes = self.read_vaddr(text, length)?;
+            return Some((text, String::from_utf8_lossy(bytes).into_owned()));
+        }
+        let units = self.read_vaddr(text, length * 2)?.as_chunks::<2>().0;
+        let units = units.iter().map(|unit| self.value(unit) as u16);
+        let text_of =
+            char::decode_utf16(units).map(|unit| unit.unwrap_or(char::REPLACEMENT_CHARACTER));
+        Some((text, text_of.collect()))
+    }
+}
+
 fn relative(image: &Image, address: u64, offset: u64) -> Option<u64> {
     let field = address.checked_add(offset)?;
     let raw_displacement = word(image, field, 0, 4)?;
@@ -42,7 +81,33 @@ fn class_name(image: &Image, address: u64) -> Option<String> {
     string(image, string_address, false)
 }
 
-fn methods(image: &mut Image, list: u64, owner: &str, kind: char) {
+/// The flags of a method list whose selectors and types are offsets from one address.
+pub(super) const SELECTOR_OFFSETS: u32 = 0x4000_0000;
+pub(super) const TYPE_OFFSETS: u32 = 0x2000_0000;
+
+/// The class whose methods a list holds, with the sign before their names. None for those a
+/// protocol declares, which have no code.
+type Owner<'a> = Option<(&'a str, char)>;
+
+/// Reads the methods of the list a class, category or protocol points at.
+fn methods(image: &mut Image, list: u64, owner: Owner<'_>) {
+    if list & 1 == 0 {
+        return method_list(image, list, owner);
+    }
+    // In a dyld shared cache it can be a list of lists: each entry holds the
+    // index of the image a list is in and the list's distance from the entry.
+    let lists = list & !1;
+    let count = word(image, lists, 4, 4).unwrap_or(0);
+    for index in 0..count {
+        let entry = lists.wrapping_add(8 + index * 8);
+        let Some(value) = word(image, entry, 0, 8) else {
+            return;
+        };
+        method_list(image, entry.wrapping_add_signed(value as i64 >> 16), owner);
+    }
+}
+
+fn method_list(image: &mut Image, list: u64, owner: Owner<'_>) {
     let (Some(flags), Some(count)) = (word(image, list, 0, 4), word(image, list, 4, 4)) else {
         return;
     };
@@ -73,38 +138,58 @@ fn methods(image: &mut Image, list: u64, owner: &str, kind: char) {
         else {
             continue;
         };
-        let (name, implementation_address) = if small {
-            // A list of a dyld shared cache gives its selectors as offsets
+        let (name, encoding, implementation) = if small {
+            // A list of a dyld shared cache may give its selectors, and its types, as offsets
             // from one address; other lists point at selector references.
-            let name = if flags & 0x4000_0000 != 0 {
-                image.objc_selector_base.and_then(|base| {
-                    let offset = word(image, entry, 0, 4)? as u32 as i32;
-                    base.checked_add_signed(i64::from(offset))
-                })
+            let from_base = |at| {
+                let offset = word(image, entry, at, 4)? as u32 as i32;
+                image.objc_selector_base?.checked_add_signed(offset.into())
+            };
+            let name = if flags & u64::from(SELECTOR_OFFSETS) != 0 {
+                from_base(0)
             } else {
                 relative(image, entry, 0).and_then(|address| word(image, address, 0, 8))
             };
-            (name, relative(image, entry, 8))
+            let encoding = if flags & u64::from(TYPE_OFFSETS) != 0 {
+                from_base(4)
+            } else {
+                relative(image, entry, 4)
+            };
+            (name, encoding, relative(image, entry, 8))
         } else {
-            (word(image, entry, 0, 8), word(image, entry, 16, 8))
+            let field = |offset| word(image, entry, offset, 8);
+            (field(0), field(8), field(16))
         };
-        let (Some(name), Some(implementation_address)) = (name, implementation_address) else {
+        let Some(selector) = name.and_then(|name| string(image, name, true)) else {
             continue;
         };
-        let Some(selector) = string(image, name, true) else {
-            continue;
+        let implementation = match owner {
+            Some((owner, kind)) => {
+                let Some(address) = implementation.filter(|address| image.is_code(*address)) else {
+                    continue;
+                };
+                Some((address, format!("{kind}[{owner} {selector}]")))
+            }
+            None => None,
         };
-        if !image.is_code(implementation_address) {
-            continue;
+        if let Some(encoding) = encoding.and_then(|at| super::image_reads::text(image, at)) {
+            let encoding = encoding.to_owned();
+            image.objc_methods.push(Method {
+                address: implementation.as_ref().map(|(address, _)| *address),
+                selector,
+                encoding,
+            });
         }
-        upsert(
-            &mut image.functions,
-            implementation_address,
-            Some(format!("{kind}[{owner} {selector}]")),
-            None,
-            NameSource::Objc,
-        );
+        if let Some((address, name)) = implementation {
+            let name = Some(name);
+            upsert(&mut image.functions, address, name, None, NameSource::Objc);
+        }
     }
+}
+
+/// The selector whose name is at `address`.
+pub(super) fn selector(image: &Image, address: u64) -> Option<String> {
+    string(image, address, true)
 }
 
 pub fn read(image: &mut Image) {
@@ -123,7 +208,7 @@ pub fn read(image: &mut Image) {
         .filter(|section| {
             matches!(
                 section.name.as_str(),
-                "__objc_classlist" | "__objc_catlist" | "__objc_selrefs"
+                "__objc_classlist" | "__objc_catlist" | "__objc_protolist" | "__objc_selrefs"
             )
         })
         .map(|section| (section.name.clone(), section.vaddr, section.size))
@@ -144,6 +229,17 @@ pub fn read(image: &mut Image) {
             if name == "__objc_selrefs" {
                 if let Some(selector) = string(image, address, true) {
                     image.objc_selectors.insert(slot, selector);
+                }
+                continue;
+            }
+            if name == "__objc_protolist" {
+                // The methods an object must have and may have, each of the object and its class.
+                for offset in [24, 32, 40, 48] {
+                    if let Some(list) = word(image, address, offset, 8)
+                        && lists.insert(list)
+                    {
+                        methods(image, list, None);
+                    }
                 }
                 continue;
             }
@@ -172,10 +268,21 @@ pub fn read(image: &mut Image) {
                     if let Some(list) = word(image, address, offset, 8)
                         && lists.insert(list)
                     {
-                        methods(image, list, &owner, kind);
+                        methods(image, list, Some((&owner, kind)));
                     }
                 }
             } else {
+                let metaclass = word(image, class, 0, 8);
+                for (object, kind) in [(Some(class), "CLASS"), (metaclass, "METACLASS")] {
+                    if let Some(object) =
+                        object.filter(|object| image.section_at(*object).is_some())
+                    {
+                        image
+                            .data_symbols
+                            .entry(object)
+                            .or_insert_with(|| format!("_OBJC_{kind}_$_{owner}"));
+                    }
+                }
                 if let Some(ro) = class_ro(image, class)
                     && lists.insert(ro)
                 {
@@ -186,10 +293,32 @@ pub fn read(image: &mut Image) {
                         && let Some(list) = word(image, ro, 32, 8)
                         && lists.insert(list)
                     {
-                        methods(image, list, &owner, kind);
+                        methods(image, list, Some((&owner, kind)));
                     }
                 }
             }
+        }
+    }
+    class_references(image);
+}
+
+/// Names each reference to a class as the compiler's symbol for it does.
+fn class_references(image: &mut Image) {
+    for (section, kind) in [
+        ("__objc_classrefs", "REFERENCES"),
+        ("__objc_superrefs", "SUP_REFS"),
+    ] {
+        let sections = image.sections.iter().filter(|held| held.name == section);
+        let slots: Vec<u64> = sections
+            .flat_map(|held| (held.vaddr..held.vaddr.saturating_add(held.size)).step_by(8))
+            .collect();
+        for slot in slots {
+            let class = word(image, slot, 0, 8).and_then(|class| image.data_symbols.get(&class));
+            let Some(class) = class.and_then(|name| name.strip_prefix("_OBJC_CLASS_$_")) else {
+                continue;
+            };
+            let name = format!("_OBJC_CLASSLIST_{kind}_$_{class}");
+            image.data_symbols.entry(slot).or_insert(name);
         }
     }
 }

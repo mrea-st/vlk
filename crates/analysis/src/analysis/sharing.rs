@@ -571,6 +571,10 @@ pub fn shared<E>(
         }
     }
     super::indirect_result::settle(program, &mut functions, addr, &mentioned, given);
+    if let Some(root) = (functions.iter_mut()).find(|analysis| analysis.ir.addr == addr) {
+        super::messages::return_structures(root);
+        super::messages::end_lists(root, program.image());
+    }
     share_parameters(
         &mut functions,
         addr,

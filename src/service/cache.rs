@@ -203,7 +203,9 @@ struct SavedImage {
     functions: BTreeMap<u64, Function>,
     arm_modes: BTreeMap<u64, ArmMode>,
     fragments: BTreeMap<u64, u64>,
+    data_symbols: BTreeMap<u64, String>,
     objc_selectors: BTreeMap<u64, String>,
+    objc_methods: Vec<crate::loader::Method>,
     imports: BTreeMap<u64, String>,
     import_addends: BTreeMap<u64, i64>,
     qualified_imports: BTreeMap<u64, String>,
@@ -223,7 +225,9 @@ impl SavedImage {
             functions: image.functions.clone(),
             arm_modes: image.arm_modes.clone(),
             fragments: image.fragments.clone(),
+            data_symbols: image.data_symbols.clone(),
             objc_selectors: image.objc_selectors.clone(),
+            objc_methods: image.objc_methods.clone(),
             imports: image.imports.clone(),
             import_addends: image.import_addends.clone(),
             qualified_imports: image
@@ -253,7 +257,9 @@ impl SavedImage {
         image.functions = self.functions;
         image.arm_modes = self.arm_modes;
         image.fragments = self.fragments;
+        image.data_symbols = self.data_symbols;
         image.objc_selectors = self.objc_selectors;
+        image.objc_methods = self.objc_methods;
         image.imports = self.imports;
         image.import_addends = self.import_addends;
         image.qualified_imports = self.qualified_imports.into_iter().collect();

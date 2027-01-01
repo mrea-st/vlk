@@ -110,11 +110,9 @@ fn imports(image: &Image) -> (Vec<Import>, FxHashMap<u64, u64>) {
     let mut imports: BTreeMap<String, Import> = BTreeMap::new();
     let mut places = FxHashMap::default();
     let libraries = &image.import_libraries;
-    for function in image
-        .functions
-        .values()
-        .filter(|function| function.is_import_stub())
-    {
+    for function in image.functions.values().filter(|function| {
+        function.is_import_stub() && !image.local_stubs.contains_key(&function.addr)
+    }) {
         let Some(name) = &function.name else {
             continue;
         };

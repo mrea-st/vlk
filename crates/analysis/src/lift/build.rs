@@ -350,7 +350,7 @@ fn build<M: Machine>(
     let mut expected = start;
     let rules = machine.rules();
     machine.prepare(decoded, extra_targets, &|target| {
-        !summaries(calls::reached(image, target)).noreturn
+        !summaries(image.reached(target)).noreturn
     });
     let mut calls = calls::Calls::new(rules.clone(), start);
     begin(&mut machine, &mut calls, carried, start);
@@ -521,6 +521,7 @@ fn build<M: Machine>(
     calls::keep_registers_over_thread_locals(image, &rules, extra_targets, &mut blocks);
     // Code that runs takes its arguments from the registers and the stack itself.
     if mode == Mode::Analysis {
+        super::messages::mark(image, &rules, extra_targets, &mut blocks);
         calls::count_formats(
             program,
             summaries,

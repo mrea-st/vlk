@@ -240,6 +240,60 @@ fn name_conventions(before: &mut vlk_ir::ir::FunctionIr, after: &vlk_ir::ir::Fun
     }
 }
 
+/// Gives the messages of `before` the arguments that `after` finds for them where a selector
+/// or a declared method tells: those in the registers of another place, or on the stack.
+fn place_messages(
+    program: &vlk_program::program::Program,
+    before: &mut vlk_ir::ir::FunctionIr,
+    after: &vlk_ir::ir::FunctionIr,
+) {
+    use vlk_ir::ir::{BinOp, Expr};
+    let sp = vlk_arch::arch::stack_pointer(after.isa);
+    let calls = after.code.blocks.iter().flat_map(|block| &block.stmts);
+    let passed: BTreeMap<u64, usize> = calls
+        .filter_map(|stmt| Some((stmt.at?, stmt.call()?.args.as_ref()?.len())))
+        .collect();
+    for stmt in (before.code.blocks.iter_mut()).flat_map(|block| &mut block.stmts) {
+        let Some(at) = stmt.at else {
+            continue;
+        };
+        let Some(call) = stmt.call_mut() else {
+            continue;
+        };
+        let Some(message) = call.message else {
+            continue;
+        };
+        if let Some(CType::Function { params, .. }) = after.calls.pointer_calls.get(&at) {
+            // The registers of a structure are not told by its type alone.
+            if passed.get(&at) == Some(&params.len()) {
+                let mut integers = call.convention.arguments().iter();
+                let mut floats = call.convention.float_arguments().iter();
+                let args = params.iter().map(|ty| {
+                    let float = ty.precision().is_some();
+                    let registers = if float { &mut floats } else { &mut integers };
+                    Some(Expr::reg(*registers.next()?, 64))
+                });
+                call.args = args.collect();
+            }
+        } else if call.args.is_none()
+            && call.convention.further_on_stack()
+            && let Some(named) = crate::lift::messages::arguments(program.image(), message)
+            && let Some(further) = (passed.get(&at)).and_then(|count| count.checked_sub(named))
+            && further > 0
+        {
+            let registers = call.convention.arguments().iter().take(named);
+            let stacked = (0..further as u64).map(|word| {
+                Expr::load(
+                    Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::number(8 * word)),
+                    8,
+                )
+            });
+            let registers = registers.map(|register| Expr::reg(*register, 64));
+            call.args = Some(registers.chain(stacked).collect());
+        }
+    }
+}
+
 fn check(fixture: &Path, program: &vlk_program::program::Program, function: &Function) -> Check {
     let mut result = Check {
         lifted: false,
@@ -255,6 +309,7 @@ fn check(fixture: &Path, program: &vlk_program::program::Program, function: &Fun
     let mut before = lifted.ir.clone();
     let after = optimize(program, lifted, None).unwrap().ir;
     name_conventions(&mut before, &after);
+    place_messages(program, &mut before, &after);
     for ir in [&before, &after] {
         let Some(ssa) = crate::ssa::build(ir) else {
             continue;

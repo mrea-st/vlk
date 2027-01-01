@@ -8,7 +8,7 @@ use super::super::naming::whole;
 use super::super::stmt::value_precision;
 use super::super::{argument, conformed, variadic};
 use super::{Call, Ctx, Expr, Stmt};
-use vlk_prototypes::prototypes::{Conversion, Prototype};
+use vlk_prototypes::prototypes::{Conversion, Prototype, optional};
 use vlk_types::types::{CType, Convention, Precision};
 
 /// One argument of a call: its value and what decides how C writes it.
@@ -39,6 +39,8 @@ enum Kind<'a> {
     },
     /// A value a constant format converts.
     Converted(Conversion, vlk_arch::arch::DataModel),
+    /// Of a list of pointers that goes on after the named parameters.
+    Further(&'a CType),
     /// For a callee nothing declares; `whole` where it reads more than an `int` of it.
     Undeclared {
         convention: Convention,
@@ -88,6 +90,7 @@ pub(super) fn arguments<'a>(
         Parameters::Library { prototype, .. } => conversions(values, prototype, *convention, ctx),
         _ => FxHashMap::default(),
     };
+    let null = null_of_list(call, values, ctx);
     let mut placed: Vec<_> = values
         .iter()
         .enumerate()
@@ -132,7 +135,12 @@ pub(super) fn arguments<'a>(
                             retyped: standard.and_then(|prototype| prototype.params.get(position))
                                 != Some(ty),
                         },
-                        (None, None) => Kind::Value,
+                        (None, None) => match prototype.params.last() {
+                            Some(ty) if null.is_some_and(|null| position <= null) => {
+                                Kind::Further(ty)
+                            }
+                            _ => Kind::Value,
+                        },
                     },
                     Parameters::Untyped => unreachable!("handled above"),
                     Parameters::Unknown => Kind::Undeclared {
@@ -153,6 +161,23 @@ pub(super) fn arguments<'a>(
         .collect();
     placed.sort_by_key(|(place, _)| *place);
     placed.into_iter().map(|(_, argument)| argument).collect()
+}
+
+/// Which of `values` ends the list that `call` passes, where the callee takes one up to a null.
+fn null_of_list(call: &Stmt, values: &[Expr], ctx: &Ctx<'_>) -> Option<usize> {
+    let sent = call.call()?;
+    let takes_list = match sent.message {
+        Some(message) => {
+            let selector = ctx.symbols.objc_selectors.get(&message.selector?)?;
+            optional::objects_up_to_null(selector)
+        }
+        None => {
+            let callee = super::named_address(call, ctx.isa)?;
+            optional::strings_up_to_null(&ctx.symbols.function_name(callee))
+        }
+    };
+    let null = |value: &Expr| matches!(value, Expr::Const(0, _));
+    values.iter().position(null).filter(|_| takes_list)
 }
 
 /// Whether `value`, a float argument, is that of a float register, not of a word of the
@@ -222,6 +247,55 @@ fn numbers(call: &Stmt, values: &[Expr], ctx: &Ctx<'_>) -> Vec<Option<Precision>
         }
     }
     numbers
+}
+
+/// The types of what a message passes, where nothing declares them.
+pub(super) fn message_parameters(call: &Stmt, ctx: &Ctx<'_>) -> Vec<CType> {
+    let Some(Call {
+        args: Some(values), ..
+    }) = call.call()
+    else {
+        return Vec::new();
+    };
+    let numbers = numbers(call, values, ctx);
+    let types = values.iter().zip(numbers).map(|(value, number)| {
+        match number.or_else(|| value_precision(value, ctx)) {
+            Some(precision) => CType::Named(precision.name().to_owned()),
+            None if print_value_at(value, ctx, 64, false).is_pointer() => {
+                CType::pointer_to(CType::Void)
+            }
+            None => CType::U64,
+        }
+    });
+    types.collect()
+}
+
+/// The function a message goes to that takes further arguments after those its selector
+/// names: a constant format tells them, or the call passes some.
+pub(super) fn message_prototype(call: &Stmt, ctx: &Ctx<'_>) -> Option<Prototype> {
+    let sent = call.call()?;
+    let message = sent.message?;
+    let selector = ctx.symbols.objc_selectors.get(&message.selector?)?;
+    let named = message.selector_position() + 1 + selector.matches(':').count();
+    // Structures take several registers, and are no further arguments.
+    let further = sent.args.as_ref().is_some_and(|args| args.len() > named)
+        && (optional::takes_format(selector) || optional::objects_up_to_null(selector));
+    if !sent.formatted && !further {
+        return None;
+    }
+    let mut params = message_parameters(call, ctx);
+    params.truncate(named);
+    if optional::objects_up_to_null(selector) {
+        params[named - 1] = CType::pointer_to(CType::Void);
+    }
+    Some(Prototype {
+        params,
+        parameter_names: Vec::new(),
+        ret: CType::U64,
+        variadic: true,
+        format: sent.formatted.then_some(named - 1),
+        scans: false,
+    })
 }
 
 impl Argument<'_> {
@@ -294,8 +368,11 @@ impl Argument<'_> {
 
     fn noted_text(&self, printed: &Printed) -> String {
         match &self.note {
-            Some(note) => format!("{} /* {note} */", printed.text),
-            None => printed.text.clone(),
+            // A selector that prints as a text shows its name.
+            Some(note) if !printed.text.starts_with('"') => {
+                format!("{} /* {note} */", printed.text)
+            }
+            _ => printed.text.clone(),
         }
     }
 
@@ -338,6 +415,7 @@ impl Argument<'_> {
                 _ => declared_argument(value, ty, *known, ctx),
             },
             Kind::Library { ty, retyped } => prototype_argument(value, ty, *retyped, ctx),
+            Kind::Further(ty) => further_pointer(value, ty, ctx),
             Kind::Converted(conversion, model) => {
                 converted(value, conversion, *model, ctx).unwrap_or_else(plain)
             }
@@ -479,6 +557,14 @@ pub(super) fn declared_argument(
     conformed(value, printed, Some(pointer), ctx)
 }
 
+/// `value` as a pointer past the named parameters, where C passes a plain 0 as an `int`.
+fn further_pointer(value: &Expr, ty: &CType, ctx: &Ctx<'_>) -> Printed {
+    if matches!(value, Expr::Const(0, _)) {
+        return Printed::opaque(format!("({ty})0"), 12);
+    }
+    prototype_argument(value, ty, false, ctx)
+}
+
 /// How `value` prints as the argument of a library function's parameter
 /// of type `ty`; `retyped` says the type is not the one the function's
 /// standard prototype gives the parameter.
@@ -564,7 +650,8 @@ fn conversions(
     else {
         return FxHashMap::default();
     };
-    let Some(format) = ctx.strings.get(address) else {
+    let format = ctx.strings.get(address);
+    let Some(format) = format.or_else(|| ctx.string_objects.get(address)) else {
         return FxHashMap::default();
     };
     let target = ctx
@@ -628,7 +715,7 @@ fn format_argument(
     if conversion.ty.is_pointer() {
         let printed = print_value_at(value, ctx, 64, false);
         return (printed.kind == ValueKind::Integer)
-            .then(|| prototype_argument(value, &conversion.ty, false, ctx));
+            .then(|| further_pointer(value, &conversion.ty, ctx));
     }
     let bits = u32::from(conversion.width.bytes(model)) * 8;
     let printed = print_value_at(value, ctx, bits, true);

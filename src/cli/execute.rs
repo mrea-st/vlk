@@ -356,8 +356,9 @@ fn print_indicators(indicators: Vec<vlk::iocs::Indicator>) {
 }
 
 /// Finds the addresses of the functions to decompile: every function when none
-/// is named or one is `*`, otherwise those named. A `main` that was not
-/// identified gives the entry function, with a note.
+/// is named or one is `*`, otherwise those named, and for a linkage stub of
+/// one of them that one. A `main` that was not identified gives the entry
+/// function, with a note.
 fn decompile_addresses(
     binary: &vlk::service::Binary,
     functions: &[String],
@@ -369,7 +370,7 @@ fn decompile_addresses(
     let mut addresses = Vec::new();
     for target in functions {
         match binary.find(target) {
-            Ok(found) => addresses.push(found.addr),
+            Ok(found) => addresses.push(binary.image().reached(found.addr)),
             Err(Error::StrippedFunctionName {
                 entry: Some(entry), ..
             }) if target == "main" => {

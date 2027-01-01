@@ -182,8 +182,22 @@ fn shifted(value: &Expr, index: RegisterIndex) -> bool {
     second || parts.any(|part| shifted(part, index))
 }
 
-/// A later call's arguments count as read only where Go lists the callee's arguments:
-/// elsewhere the number is itself an estimate.
+/// Whether the arguments `call` lists are those its callee takes, and their number is no
+/// estimate.
+fn lists_arguments(ir: &FunctionIr, call: &Call) -> bool {
+    if call.undecided {
+        return false;
+    }
+    call.message
+        .is_some_and(|message| message.selector.is_some())
+        || call.formatted
+        || call.through.is_none()
+            && (call.target.and_then(|target| ir.callee(target)))
+                .is_some_and(|callee| callee.lists_arguments || callee.signature.is_some())
+}
+
+/// The registers read after each call through a pointer. A later call reads those of its
+/// arguments only where it [`lists_arguments`].
 fn read_after(ir: &FunctionIr) -> Vec<(&Stmt, FxHashSet<RegisterIndex>)> {
     let through_pointer = |stmt: &Stmt| {
         matches!(stmt.call(), Some(Call { target, through, convention, .. })
@@ -202,23 +216,13 @@ fn read_after(ir: &FunctionIr) -> Vec<(&Stmt, FxHashSet<RegisterIndex>)> {
     }
     let step = |stmt: &Stmt, live: &mut FxHashSet<RegisterIndex>| {
         let (writes, mut reads) = vlk_ir::ir::visit::statement_registers(stmt);
-        if let Some(Call {
-            target,
-            through,
-            args,
-            ..
-        }) = stmt.call()
-        {
+        if let Some(call) = stmt.call() {
             reads.clear();
-            if let Some(through) = through {
+            if let Some(through) = &call.through {
                 vlk_ir::ir::visit::collect_reads(through, &mut reads);
             }
-            if through.is_none()
-                && target
-                    .and_then(|target| ir.callee(target))
-                    .is_some_and(|callee| callee.lists_arguments)
-            {
-                for value in args.iter().flatten() {
+            if lists_arguments(ir, call) {
+                for value in call.args.iter().flatten() {
                     vlk_ir::ir::visit::collect_reads(value, &mut reads);
                 }
             }
@@ -343,5 +347,37 @@ mod tests {
             [32, 34, 36].map(|register| float(register, "double"))
         );
         assert!(results_read(&[0], 8).is_empty());
+    }
+
+    #[test]
+    fn a_message_reads_the_results_it_passes() {
+        let convention = Convention::AppleArm64;
+        let send = |at: u64, args: Vec<Expr>, undecided: bool| {
+            let through = Expr::load(Expr::address(0x4000), 8);
+            let call = Call {
+                message: Some(vlk_ir::ir::Message {
+                    selector: Some(0x3000),
+                    returns_in_memory: false,
+                }),
+                undecided,
+                outputs: vlk_ir::ir::fallback_call_outputs(convention, Isa::AArch64, None),
+                ..Call::through(through, convention).with_args(args)
+            };
+            Stmt::from(call).with_origin(Some(at))
+        };
+        let words = || vec![Expr::reg(19, 64), Expr::reg(20, 64)];
+        for undecided in [false, true] {
+            let first = send(0x10, words(), false);
+            let mut passed = words();
+            passed.push(Expr::reg(32, 64));
+            let stmts = vec![
+                first.clone(),
+                send(0x14, passed, undecided),
+                Stmt::ret(Expr::number(0)),
+            ];
+            let found = read(&FunctionIr::single_block(Isa::AArch64, stmts));
+            let results = of(&found, &first).unwrap_or_default();
+            assert_eq!(results.len(), usize::from(!undecided));
+        }
     }
 }

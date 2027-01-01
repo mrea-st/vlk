@@ -694,7 +694,7 @@ fn render_with(
     }
     let goroutine = super::goroutine::Goroutine::of(ir, &mut taken);
     let liveness = OnceCell::new();
-    let mut call_outputs = calls::Outputs::new(
+    let call_outputs = calls::Outputs::new(
         printed.as_ref().unwrap_or(ir),
         || match &printed {
             Some(printed) => Liveness::of(printed),
@@ -704,9 +704,6 @@ fn render_with(
         goroutine.as_ref(),
         &mut taken,
     );
-    if !symbols.objc_selectors.is_empty() {
-        call_outputs.find_selector_slots(ir);
-    }
     let exception_providers = exception_providers(&mut taken);
     for value in &exception_providers {
         names.insert(value.register, &value.read);
@@ -836,6 +833,7 @@ fn render_with(
         names,
         landing_pads: landing_pads.into_iter().collect(),
         strings: referenced_strings(references),
+        string_objects: string_objects(references),
         places: locals.places,
         call_returns_used: Default::default(),
         fused: Default::default(),
@@ -1207,6 +1205,15 @@ fn referenced_strings(references: &[Reference]) -> FxHashMap<u64, String> {
     references
         .iter()
         .filter(|reference| reference.pointer.is_none())
+        .filter_map(|reference| reference.text.clone().map(|text| (reference.addr, text)))
+        .collect()
+}
+
+/// The text of each referenced constant string object, by address.
+fn string_objects(references: &[Reference]) -> FxHashMap<u64, String> {
+    references
+        .iter()
+        .filter(|reference| reference.section == "__cfstring")
         .filter_map(|reference| reference.text.clone().map(|text| (reference.addr, text)))
         .collect()
 }
