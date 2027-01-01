@@ -84,11 +84,11 @@ int32_t word_low_byte(uint8_t *a0) {
 -- decompile
 /* vlk pseudo-C: flags_level @ 0x100000354 */
 int32_t flags_level(uint8_t *a0) {
-    uintptr_t v1 = (uintptr_t)a0;
-    if ((*(uint8_t *)v1 & 0x1) == 0) {
-        return *(uint8_t *)v1 >> 1 & 0x7;
+    uint8_t *v1 = a0;
+    if ((*v1 & 0x1) == 0) {
+        return *v1 >> 1 & 0x7;
     }
-    return *(uint8_t *)v1 >> 4 & 0xff;
+    return *v1 >> 4 & 0xff;
 }
 
 == 0x100000392 flags_set_mode

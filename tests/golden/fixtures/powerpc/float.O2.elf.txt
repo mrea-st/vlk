@@ -26,12 +26,12 @@ double average(const double *values, int n) {
     if (n <= 0) {
         return 0.0;
     }
-    uintptr_t v1 = (uintptr_t)(values - 0x1);
+    const double *v1 = values - 0x1;
     uint32_t v2 = n;
     double v4 = 0.0;
     while (v2 != 0) {
-        double v5 = *(double *)(v1 + 0x8);
-        v1 += 8;
+        double v5 = v1[1];
+        ++v1;
         v4 = v4 + v5;
         --v2;
     }

@@ -23,11 +23,11 @@ int matrix_trace(const int *m, int n) {
     int32_t v3 = 0;
     for (uint32_t i = 0; (int32_t)i < n; i++) {
         uint32_t v4 = v2 + i;
-        uintptr_t v5 = (uintptr_t)(m + ((int64_t)(int32_t)(i * n) + (int32_t)i));
+        uint32_t *v5 = (uint32_t *)(m + ((int64_t)(int32_t)(i * n) + (int32_t)i));
         uint32_t j = i;
         do {
             if (j == 0) {
-                v3 += *(uint32_t *)v5;
+                v3 += *v5;
             }
             --j;
         } while (v4 != j);
@@ -133,14 +133,14 @@ int find_pair(const int *p, int n, int target) {
         ++v5;
         if (v5 < n) {
             uint32_t v8 = p[v7];
-            uintptr_t v9 = v2;
+            uint32_t *v9 = (uint32_t *)v2;
             uint32_t v10 = v3;
             int32_t v11 = v6;
             do {
-                if (*(uint32_t *)v9 + v8 == target) {
+                if (*v9 + v8 == target) {
                     return v11;
                 }
-                v9 += 4;
+                ++v9;
                 --v10;
                 v11 += 1U;
             } while (v10 != 0);

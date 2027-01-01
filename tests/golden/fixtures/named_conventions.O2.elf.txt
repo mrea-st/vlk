@@ -56,7 +56,6 @@ __attribute__((ms_abi)) long stacked(long a, long b, long c, long d, long e, dou
 == 0x2012e0 swapped
 -- decompile
 /* vlk pseudo-C: swapped @ 0x2012e0 */
-/* struct: rdx +0x0:uint64_t, +0x8:uint64_t */
 __attribute__((ms_abi)) struct pair swapped(struct pair p) {
     struct pair result = {0};
 

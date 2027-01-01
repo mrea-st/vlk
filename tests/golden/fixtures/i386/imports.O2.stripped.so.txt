@@ -23,10 +23,10 @@ int32_t sub_1470(uint32_t a0);
 -- decompile
 /* vlk pseudo-C: report @ 0x13c0 */
 int32_t report(uint32_t a0) {
-    int32_t s = a0;
-    puts((const char *)(uintptr_t)(uint32_t)s);
-    uint32_t len = strlen((const char *)(uintptr_t)(uint32_t)s);
-    return (uint32_t)sub_1400((const char *)(uintptr_t)(uint32_t)s, 3) + len;
+    const char *s = (const char *)(uintptr_t)a0;
+    puts(s);
+    uint32_t len = strlen(s);
+    return (uint32_t)sub_1400(s, 3) + len;
 }
 
 == 0x1400 -
@@ -38,12 +38,12 @@ int32_t sub_1400(const char *a0, uint32_t a1) {
     if (v1 == 0) {
         return 0;
     }
-    uintptr_t v2 = (uintptr_t)(a0 + 0x1);
+    const char *v2 = a0 + 0x1;
     int32_t v3 = 0;
     while (v1 != 0) {
         v3 += v1 * a1;
         sink = v3;
-        v1 = *(uint8_t *)v2;
+        v1 = *v2;
         ++v2;
     }
     return v3;
@@ -80,11 +80,11 @@ int32_t sub_1470(uint32_t a0) {
 -- decompile
 /* vlk pseudo-C: copy @ 0x1490 */
 int32_t copy(uint32_t a0, uint32_t a1) {
-    int32_t dst = a0;
-    int32_t s = a1;
-    uint32_t len = strlen((const char *)(uintptr_t)(uint32_t)s);
-    memcpy((void *)(uintptr_t)(uint32_t)dst, (const void *)(uintptr_t)(uint32_t)s, len + 1);
-    return sub_1400((const char *)(uintptr_t)(uint32_t)dst, 1);
+    void *dst = (void *)(uintptr_t)a0;
+    const char *s = (const char *)(uintptr_t)a1;
+    uint32_t len = strlen(s);
+    memcpy(dst, s, len + 1);
+    return sub_1400(dst, 1);
 }
 
 == 0x14f0 puts

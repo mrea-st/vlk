@@ -36,13 +36,13 @@ int32_t record_total(struct record *items, int n) {
     int32_t v3 = 0;
     if (n != 1) {
         v2 = n & 0x7ffffffe;
-        uintptr_t v4 = (uintptr_t)&items[-2].value;
+        uint8_t *v4 = (uint8_t *)&items[-2].value;
         uint32_t v5 = 0;
         uint32_t v6 = ((v2 - 2) >> 1) + 1;
         uint32_t v7 = 0;
         while (v6 != 0) {
             uint32_t v8 = *(uint32_t *)(v4 + 0x18);
-            v4 += 24;
+            v4 += 0x18;
             v5 += v8 * *(int16_t *)(v4 + 0x4);
             v7 += *(uint32_t *)(v4 + 0xc) * *(int16_t *)(v4 + 0x10);
             --v6;
@@ -52,11 +52,11 @@ int32_t record_total(struct record *items, int n) {
             return v3;
         }
     }
-    uintptr_t v9 = (uintptr_t)&items[(int32_t)v2 - 1].value;
+    uint8_t *v9 = (uint8_t *)&items[(int32_t)v2 - 1].value;
     uint32_t i = n - v2;
     do {
         uint32_t v11 = *(uint32_t *)(v9 + 0xc);
-        v9 += 12;
+        v9 += 0xc;
         v3 += v11 * *(int16_t *)(v9 + 0x4);
         --i;
     } while (i != 0);

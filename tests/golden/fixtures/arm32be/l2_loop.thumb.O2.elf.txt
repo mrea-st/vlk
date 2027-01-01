@@ -160,9 +160,9 @@ int find_first(const int *p, int n, int v) {
     }
     uintptr_t v1 = (uintptr_t)p;
     uint32_t v2 = -(uint32_t)n;
-    uintptr_t v3 = (uintptr_t)(p + 0x3);
+    const int *v3 = p + 0x3;
     for (uint32_t i = 0; v2 != -i; i += 4) {
-        if (*(uint32_t *)(v3 - 0xc) == v) {
+        if (v3[-3] == v) {
             return i;
         }
         uint32_t v5 = v2 + i;
@@ -182,8 +182,8 @@ int find_first(const int *p, int n, int v) {
         if (v5 == 0xfffffffd) {
             break;
         }
-        int32_t v8 = *(uint32_t *)v3;
-        v3 += 16;
+        int32_t v8 = *v3;
+        v3 += 0x4;
         if (v8 == v) {
             return i + 3;
         }

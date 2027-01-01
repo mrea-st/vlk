@@ -77,9 +77,9 @@ int truncate_to_int(double x) {
 -- decompile
 /* vlk pseudo-C: widen @ 0x201f8 */
 double widen(float x) {
-    uint64_t v1; /* r1 on entry */
+    uint32_t v1; /* r1 on entry */
 
-    return ((union { uint64_t bits; double value; }){ .bits = ((union { float value; uint32_t bits; }){ .value = x }).bits | v1 << 32 }).value;
+    return ((union { uint64_t bits; double value; }){ .bits = ((union { float value; uint32_t bits; }){ .value = x }).bits | (uint64_t)v1 << 32 }).value;
 }
 
 == 0x20208 compare_doubles

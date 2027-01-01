@@ -26,12 +26,12 @@ void copy_bytes(unsigned char *dst, const unsigned char *src, uint32_t n) {
     if (n == 0) {
         return;
     }
-    uintptr_t v1 = (uintptr_t)(src - 0x1);
-    uintptr_t v2 = (uintptr_t)(dst - 0x1);
+    const unsigned char *v1 = src - 0x1;
+    unsigned char *v2 = dst - 0x1;
     for (uint32_t i = n; i != 0; i--) {
-        uint8_t v4 = *(uint8_t *)(v1 + 0x1);
+        uint8_t v4 = v1[1];
         ++v1;
-        *(uint8_t *)(v2 + 0x1) = v4;
+        v2[1] = v4;
         ++v2;
     }
 }

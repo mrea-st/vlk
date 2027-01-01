@@ -222,12 +222,12 @@ int32_t sum_varargs(int32_t a0, ...) {
         v10 = v1;
     }
     uint32_t v18 = a0 - v7;
-    uintptr_t v19 = (uint64_t)(uint32_t)v10 + 4;
+    uint32_t *v19 = (uint32_t *)((uint64_t)(uint32_t)v10 + 4);
     do {
-        local_0.f_0 = v19;
+        local_0.f_0 = (uintptr_t)v19;
         --v18;
-        uint32_t v23 = *(uint32_t *)((v19 - 4) & 0xffffffff);
-        v19 += 4;
+        uint32_t v23 = v19[-1];
+        ++v19;
         v11 += v23;
     } while (v18 != 0);
     va_end(varargs);

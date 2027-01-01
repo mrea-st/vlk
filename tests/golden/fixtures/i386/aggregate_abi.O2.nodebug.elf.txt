@@ -63,9 +63,9 @@ int32_t abi_mixed_adjust(struct S_abi_mixed_adjust_s1 *a0, double a1, uint32_t a
 -- decompile
 /* vlk pseudo-C: abi_hfa1_adjust @ 0x4012d0 */
 int32_t abi_hfa1_adjust(uint64_t *a0, double a1, double a2) {
-    uintptr_t v1 = (uintptr_t)a0;
+    uint64_t *v1 = a0;
     *(double *)v1 = a1 + a2;
-    return v1;
+    return (uintptr_t)v1;
 }
 
 == 0x4012f0 abi_hfa2_adjust

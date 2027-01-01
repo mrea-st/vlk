@@ -43,12 +43,12 @@ int sum_till_neg(const int *p, int n) {
     if (n < 1) {
         return 0;
     }
-    uintptr_t v1 = (uintptr_t)p;
+    const int *v1 = p;
     uint32_t v2 = n;
     int32_t v3 = 0;
     while (v2 != 0) {
-        int32_t v4 = *(uint32_t *)v1;
-        v1 += 4;
+        int32_t v4 = *v1;
+        ++v1;
         if (v4 <= -1) {
             return v3;
         }
@@ -65,11 +65,11 @@ int sum_until_zero(const int *p, int n) {
     if (n < 1) {
         return 0;
     }
-    uintptr_t v1 = (uintptr_t)p;
+    const int *v1 = p;
     int32_t v2 = 0;
     while (true) {
-        int32_t v3 = *(uint32_t *)v1;
-        v1 += 4;
+        int32_t v3 = *v1;
+        ++v1;
         if (v3 == 0) break;
         --n;
         v2 += v3 & (v3 >> 31 ^ 0xffffffff);

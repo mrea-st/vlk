@@ -25,32 +25,32 @@ void copy_bytes(unsigned char *dst, const unsigned char *src, uint32_t n) {
     }
     int32_t v1 = 0;
     if (n >= 16 && (uint32_t)((uintptr_t)src - (uintptr_t)dst) <= 0xfffffff0) {
-        uintptr_t v2 = (uintptr_t)src;
-        uintptr_t v3 = (uintptr_t)dst;
+        uint64_t *v2 = (uint64_t *)src;
+        uint64_t *v3 = (uint64_t *)dst;
         v1 = n & 0xfffffff0;
         uint32_t v4 = v1;
         do {
             {
                 unsigned char transfer[16];
-                __builtin_memcpy(transfer, (void *)v2, 16);
-                v2 += 16;
+                __builtin_memcpy(transfer, v2, 16);
+                v2 += 0x2;
                 v4 -= 16;
-                __builtin_memcpy((void *)v3, transfer, 16);
+                __builtin_memcpy(v3, transfer, 16);
             }
-            v3 += 16;
+            v3 += 0x2;
         } while (v4 != 0);
         if (n == v1) {
             return;
         }
     }
-    uintptr_t v7 = (uintptr_t)(src + v1);
-    uintptr_t v8 = (uintptr_t)(dst + v1);
+    uint8_t *v7 = (uint8_t *)(src + v1);
+    uint8_t *v8 = dst + v1;
     uint32_t v9 = n - v1;
     do {
-        uint8_t v10 = *(uint8_t *)v7;
+        uint8_t v10 = *v7;
         ++v7;
         --v9;
-        *(uint8_t *)v8 = v10;
+        *v8 = v10;
         ++v8;
     } while (v9 != 0);
 }

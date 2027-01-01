@@ -134,17 +134,17 @@ int32_t pointer_distance(const int *begin, const int *end) {
 -- decompile
 /* vlk pseudo-C: read_volatile @ 0x4013d0 */
 int read_volatile(volatile int *p) {
-    uintptr_t v1 = (uintptr_t)p;
-    return *(uint32_t *)v1 + *(uint32_t *)v1;
+    uint32_t *v1 = (uint32_t *)p;
+    return *v1 + *v1;
 }
 
 == 0x4013e0 swap_ints
 -- decompile
 /* vlk pseudo-C: swap_ints @ 0x4013e0 */
 void swap_ints(int *a, int *b) {
-    uintptr_t v1 = (uintptr_t)b;
-    uintptr_t v2 = (uintptr_t)a;
-    int32_t v3 = *(uint32_t *)v2;
-    *(uint32_t *)v2 = *(uint32_t *)v1;
-    *(uint32_t *)v1 = v3;
+    uint32_t *v1 = (uint32_t *)b;
+    uint32_t *v2 = (uint32_t *)a;
+    int32_t v3 = *v2;
+    *v2 = *v1;
+    *v1 = v3;
 }

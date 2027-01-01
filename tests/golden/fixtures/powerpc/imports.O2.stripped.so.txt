@@ -23,9 +23,9 @@ int32_t sub_10464(uint32_t a0);
 -- decompile
 /* vlk pseudo-C: report @ 0x10360 */
 int32_t report(const char *s) {
-    uintptr_t s_2 = (uintptr_t)s;
+    const char *s_2 = s;
     puts(s);
-    uint32_t len = strlen((const char *)s_2);
+    uint32_t len = strlen(s_2);
     return (uint32_t)sub_103b4((uint8_t *)s_2, 3) + len;
 }
 
@@ -76,11 +76,11 @@ int32_t sub_10464(uint32_t a0) {
 -- decompile
 /* vlk pseudo-C: copy @ 0x104a8 */
 int32_t copy(void *a0, const char *s) {
-    uintptr_t dst = (uintptr_t)a0;
-    uintptr_t src = (uintptr_t)s;
+    void *dst = a0;
+    const void *src = s;
     uint32_t len = strlen(s);
-    memcpy((void *)dst, (const void *)src, len + 1);
-    return sub_103b4((uint8_t *)dst, 1);
+    memcpy(dst, src, len + 1);
+    return sub_103b4(dst, 1);
 }
 
 == 0x10500 puts

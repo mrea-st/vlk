@@ -138,12 +138,12 @@ int32_t sum_varargs(int32_t a0, int32_t a1, int32_t a2, int32_t a3) {
     if (a0 <= 0) {
         return 0;
     }
-    uintptr_t v1 = (uintptr_t)&local_1;
+    uint32_t *v1 = &local_1;
     int32_t v3 = 0;
     uint32_t v5 = 0;
     while (v5 != ((uint32_t)a0 - 1 & 0x3fffffff) + 1) {
-        local_3 = (uint8_t *)(v1 + ((uint64_t)(int32_t)v5 << 2));
-        uint32_t v4 = *(uint32_t *)(v1 + ((uint64_t)(int32_t)v5 << 2) - 0x4);
+        local_3 = (uint8_t *)(v1 + (int32_t)v5);
+        uint32_t v4 = v1[(int64_t)(int32_t)v5 - 1];
         ++v5;
         v3 += v4;
     }

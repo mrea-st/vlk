@@ -69,7 +69,6 @@ struct big big_make(int32_t seed) {
 == 0x180001110 big_sum
 -- decompile
 /* vlk pseudo-C: big_sum @ 0x180001110 */
-/* struct: rcx +0x0:uint32_t, +0x4:uint32_t, +0x8:uint32_t, +0xc:uint32_t */
 int32_t big_sum(struct big value) {
     return (uint32_t)value.a + value.b + value.c + value.d;
 }
@@ -80,7 +79,7 @@ int32_t big_sum(struct big value) {
 uint8_t word_low_byte(union word w) {
     uint64_t w_bits = 0;
     __builtin_memcpy(&w_bits, &w, 4);
-    uint64_t v1; /* rax on entry */
+    uint8_t v1; /* rax on entry */
 
     return v1 & 0xffffffffffffff00 | w_bits;
 }

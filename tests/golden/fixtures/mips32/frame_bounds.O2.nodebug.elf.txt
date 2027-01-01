@@ -12,23 +12,23 @@ uint64_t frame_bounds(uint64_t a0) {
 
     uint32_t v7 = a0;
     uint32_t v8 = a0 >> 32;
-    uintptr_t i = (uintptr_t)(local_0);
+    uint32_t *v1 = (uint32_t *)(local_0);
     do {
         uint64_t v2 = (uint64_t)v7 * 0x19660d;
         uint32_t v3 = v2;
-        *(uint32_t *)i = v7;
-        *(uint32_t *)(i + 0x4) = v8;
+        *v1 = v7;
+        v1[1] = v8;
         v7 = v3 + 0x3c6ef35f;
         v8 = (v2 >> 32) + v8 * 0x19660d + (v7 < v3);
-        i += 8;
-    } while (i != (uintptr_t)(local_0 + 0x200));
+        v1 += 0x2;
+    } while (v1 != (void *)(local_0 + 0x200));
     int32_t v4 = 0;
-    uintptr_t v5 = (uintptr_t)(local_0);
+    uint32_t *v5 = (uint32_t *)(local_0);
     uint32_t v6 = 0;
     do {
-        v6 ^= *(uint32_t *)(v5 + 0x4);
-        v4 ^= *(uint32_t *)v5;
-        v5 += 8;
-    } while (v5 != (uintptr_t)(local_0 + 0x200));
+        v6 ^= v5[1];
+        v4 ^= *v5;
+        v5 += 0x2;
+    } while (v5 != (void *)(local_0 + 0x200));
     return (uint32_t)v4 | (uint64_t)v6 << 32;
 }

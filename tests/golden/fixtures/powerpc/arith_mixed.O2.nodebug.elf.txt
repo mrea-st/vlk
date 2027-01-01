@@ -47,15 +47,15 @@ int32_t sum_arr(uint32_t *a0, int32_t a1) {
     int32_t v3 = 0;
     if (a1 != 1) {
         v2 = a1 & 0x7ffffffe;
-        uintptr_t v4 = (uintptr_t)(a0 - 0x2);
+        uint32_t *v4 = a0 - 0x2;
         uint32_t v5 = 0;
         uint32_t v6 = ((v2 - 2) >> 1) + 1;
         uint32_t v7 = 0;
         while (v6 != 0) {
-            uint32_t v8 = *(uint32_t *)(v4 + 0x8);
-            v4 += 8;
+            uint32_t v8 = v4[2];
+            v4 += 0x2;
             v5 += v8;
-            v7 += *(uint32_t *)(v4 + 0x4);
+            v7 += v4[1];
             --v6;
         }
         v3 = v7 + v5;
@@ -63,11 +63,11 @@ int32_t sum_arr(uint32_t *a0, int32_t a1) {
             return v3;
         }
     }
-    uintptr_t v9 = (uintptr_t)(a0 + ((int32_t)v2 - 0x1));
+    uint32_t *v9 = a0 + ((int32_t)v2 - 0x1);
     uint32_t i = a1 - v2;
     do {
-        uint32_t v11 = *(uint32_t *)(v9 + 0x4);
-        v9 += 4;
+        uint32_t v11 = v9[1];
+        ++v9;
         v3 += v11;
         --i;
     } while (i != 0);

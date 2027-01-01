@@ -61,7 +61,7 @@ int sum_arr(const int *p, int n) {
     if (v1 <= 0) {
         return 0;
     }
-    uintptr_t v2 = (uintptr_t)p;
+    uint8_t *v2 = (uint8_t *)p;
     int32_t v3 = 0;
     uint32_t v4 = 0;
     if ((uint32_t)v1 < 8) {
@@ -74,9 +74,9 @@ int sum_arr(const int *p, int n) {
         struct vlk_vector vector_2 = { .low.u64 = 0, .high.u64 = 0 };
         do {
             vector_2.low.u64 = vlk_add_lanes32(vector_2.low.u64, *(uint64_t *)(v2 + (int64_t)v7 * 0x4));
-            vector_2.high.u64 = vlk_add_lanes32(vector_2.high.u64, *(uint64_t *)(v2 + (int64_t)v7 * 0x4 + 0x8));
-            vector.low.u64 = vlk_add_lanes32(vector.low.u64, *(uint64_t *)(v2 + (int64_t)v7 * 0x4 + 0x10));
-            vector.high.u64 = vlk_add_lanes32(vector.high.u64, *(uint64_t *)(v2 + (int64_t)v7 * 0x4 + 0x18));
+            vector_2.high.u64 = vlk_add_lanes32(vector_2.high.u64, *(uint64_t *)(v2 + (int64_t)((uint64_t)((int64_t)v7 * 0x4) + 0x8)));
+            vector.low.u64 = vlk_add_lanes32(vector.low.u64, *(uint64_t *)(v2 + (int64_t)((uint64_t)((int64_t)v7 * 0x4) + 0x10)));
+            vector.high.u64 = vlk_add_lanes32(vector.high.u64, *(uint64_t *)(v2 + (int64_t)((uint64_t)((int64_t)v7 * 0x4) + 0x18)));
             v7 += 8U;
         } while (v3 != v7);
         uint64_t v11 = vlk_add_lanes32(vlk_add_lanes32(vector.high.u64, vector_2.high.u64), vlk_add_lanes32(vector.low.u64, vector_2.low.u64));

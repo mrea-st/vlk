@@ -295,11 +295,11 @@ fn thread_local_variables_have_their_distance_from_the_thread_pointer() {
         ("aarch64-linux-gnu", " + 0x14)"),
         ("armv7-linux-gnueabihf", " + 12)"),
         ("thumbv7-linux-gnueabihf", " + 12)"),
-        ("armv5te-linux-gnueabi", " + 12)"),
-        ("riscv64-linux-gnu", " + 0x4)"),
-        ("riscv32-linux-gnu", " + 4)"),
-        ("powerpc64le-linux-gnu", " - 0x6ffc)"),
-        ("powerpc-linux-gnu", " - 0x6ffc)"),
+        ("armv5te-linux-gnueabi", "[3]"),
+        ("riscv64-linux-gnu", "[1]"),
+        ("riscv32-linux-gnu", "[1]"),
+        ("powerpc64le-linux-gnu", "[-7167]"),
+        ("powerpc-linux-gnu", "[-7167]"),
         ("mips-linux-gnu", " - 0x6ffc)"),
         ("mipsel-linux-gnu", " - 0x6ffc)"),
         ("mips64el-linux-gnu", " - 0x6ffc)"),
@@ -351,9 +351,9 @@ fn a_shared_object_asks_for_its_thread_local_variables() {
 fn local_dynamic_code_adds_the_place_in_the_block() {
     for (target, reads) in [
         ("x86_64-linux-gnu", "[1]"),
-        ("i386-linux-gnu", " + 4)"),
+        ("i386-linux-gnu", "[1]"),
         ("powerpc64le-linux-gnu", "[-8191]"),
-        ("mips-linux-gnu", " - 0x7ffc)"),
+        ("mips-linux-gnu", "[-8191]"),
         ("mips64el-linux-gnu", "[-8191]"),
     ] {
         let target = format!("--target={target}");

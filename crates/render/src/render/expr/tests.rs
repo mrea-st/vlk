@@ -920,7 +920,11 @@ fn an_update_of_an_address_keeps_only_the_word_that_is_read() {
             block(
                 10,
                 vec![
-                    Stmt::store(Expr::reg(counter, 32), Expr::number(1), 4),
+                    Stmt::store(
+                        Expr::reg(counter, 32),
+                        Expr::bin(BinOp::Mul, Expr::reg(counter, 32), Expr::number(3)),
+                        4,
+                    ),
                     assign(next.clone()),
                     Stmt::brif(
                         Cond::Ne,

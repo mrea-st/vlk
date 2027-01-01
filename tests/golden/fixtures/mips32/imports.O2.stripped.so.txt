@@ -22,10 +22,10 @@ int32_t sub_10410(uint32_t a0);
 /* ref: 0x204c0 .got */
 /* ref: 0x204c4 .got */
 int32_t report(const char *s) {
-    uintptr_t s_2 = (uintptr_t)s;
+    const char *s_2 = s;
     puts(s);
-    uint32_t len = strlen((const char *)s_2);
-    return (uint32_t)sub_10364((const char *)s_2, 3) + len;
+    uint32_t len = strlen(s_2);
+    return (uint32_t)sub_10364(s_2, 3) + len;
 }
 -- references
 0x204c0 .got
@@ -40,12 +40,12 @@ int32_t sub_10364(const char *a0, uint32_t a1) {
     if (v1 == 0) {
         return 0;
     }
-    uintptr_t v2 = (uintptr_t)(a0 + 0x1);
+    const char *v2 = a0 + 0x1;
     int32_t v3 = 0;
     while (v1 != 0) {
         v3 += a1 * (int8_t)v1;
         sink = v3;
-        v1 = *(uint8_t *)v2;
+        v1 = (uint8_t)*v2;
         ++v2;
     }
     return v3;
@@ -87,10 +87,10 @@ int32_t sub_10410(uint32_t a0) {
 /* ref: 0x204c4 .got */
 /* ref: 0x204cc .got */
 int32_t copy(char *a0, const char *s) {
-    uintptr_t dst = (uintptr_t)a0;
+    void *dst = a0;
     uint32_t len = strlen(s);
-    memcpy((void *)dst, s, len + 1);
-    return sub_10364((const char *)dst, 1);
+    memcpy(dst, s, len + 1);
+    return sub_10364(dst, 1);
 }
 -- references
 0x204c4 .got

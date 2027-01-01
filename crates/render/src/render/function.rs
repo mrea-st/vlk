@@ -573,6 +573,16 @@ fn render_with(
         &registers_read_narrow,
         &mut variable_types,
     );
+    let general = vlk_arch::arch::integer_registers(ir.isa);
+    let on_entry: Vec<RegisterIndex> = (machine.iter().map(|(index, _)| *index))
+        .filter(|index| general.contains(index) && !written_registers.contains(index))
+        .filter(|index| ir.declaration.convention.goroutine() != Some(*index))
+        .collect();
+    variable_types.extend(vlk_analysis::types::variables::entry_types(
+        ir,
+        &registers_read_narrow,
+        &on_entry,
+    ));
     variable_types.extend(annotated.types.clone());
     let original_word_types = variable_types
         .iter()
@@ -802,7 +812,8 @@ fn render_with(
     let entered = machine
         .iter()
         .map(|(index, _)| *index)
-        .filter(|index| !variable_types.contains_key(index) && !float_entries.contains(index))
+        .filter(|index| !variable_types.contains_key(index) || on_entry.contains(index))
+        .filter(|index| !float_entries.contains(index))
         .filter(|index| !ir.code.blocks.is_empty() && live().enters(0, *index))
         .collect();
     let transfer_values = super::transfers::single_use_loads(ir, || live().clone());

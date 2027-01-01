@@ -503,11 +503,8 @@ double far_edge(int64_t a0) {
 /* vlk pseudo-C: _weight @ 0x100000e68 */
 /* ref: 0x100004090 __got */
 /* ref: 0x100008208 -> 0x1000012c6 "weight" */
-int64_t weight(int64_t a0) {
-    uint64_t v7;
-
-    ((double (*)(void *, void *))objc_msgSend)((void *)a0, (void *)g_100008208 /* @selector(weight) */);
-    int64_t v1 = v7; /* also returned by the call */
+double weight(int64_t a0) {
+    double v1 = ((double (*)(void *, void *))objc_msgSend)((void *)a0, (void *)g_100008208 /* @selector(weight) */);
     return v1;
 }
 -- references

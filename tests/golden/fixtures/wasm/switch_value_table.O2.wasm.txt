@@ -16,9 +16,9 @@ void __wasm_call_ctors(void) {
 /* vlk pseudo-C: dispatch @ 0x100000188 */
 int32_t dispatch(uint8_t *a0) {
     int32_t result = 0;
-    uintptr_t v2 = (uintptr_t)(a0 - 0xa);
-    if (v2 <= 4) {
-        result = *(uint8_t *)(v2 + 0x10000);
+    uint8_t *v2 = a0 - 0xa;
+    if ((uint32_t)(uintptr_t)v2 <= 4) {
+        result = v2[0x10000];
     }
     return result;
 }

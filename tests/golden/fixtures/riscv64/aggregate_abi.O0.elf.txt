@@ -94,7 +94,6 @@ struct abi_hfa2 abi_hfa2_adjust(struct abi_hfa2 value, double bias) {
 == 0x113d4 abi_hfa3_adjust
 -- decompile
 /* vlk pseudo-C: abi_hfa3_adjust @ 0x113d4 */
-/* struct: a1 +0x0:uint64_t, +0x8:uint64_t, +0x10:uint64_t */
 struct abi_hfa3 abi_hfa3_adjust(struct abi_hfa3 value, double bias) {
     struct abi_hfa3 result = {0};
     uint64_t bias_bits = 0;
@@ -112,7 +111,6 @@ struct abi_hfa3 abi_hfa3_adjust(struct abi_hfa3 value, double bias) {
 == 0x11406 abi_hfa4_adjust
 -- decompile
 /* vlk pseudo-C: abi_hfa4_adjust @ 0x11406 */
-/* struct: a1 +0x0:uint64_t, +0x8:uint64_t, +0x10:uint64_t, +0x18:uint64_t */
 struct abi_hfa4 abi_hfa4_adjust(struct abi_hfa4 value, double bias) {
     struct abi_hfa4 result = {0};
     uint64_t bias_bits = 0;

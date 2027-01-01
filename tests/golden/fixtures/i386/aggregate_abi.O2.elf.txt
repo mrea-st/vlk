@@ -79,9 +79,9 @@ int32_t abi_hfa1_adjust(uint64_t *a0, uint32_t a1, uint32_t a2, uint32_t a3, uin
     __builtin_memcpy(incoming_bytes + 0xc, &(uint32_t){(uint32_t)a3}, 4);
     __builtin_memcpy(incoming_bytes + 0x10, &(uint32_t){(uint32_t)a4}, 4);
 
-    uintptr_t v1 = (uintptr_t)a0;
+    uint64_t *v1 = a0;
     *(double *)v1 = ((union { uint64_t bits; double value; }){ .bits = *(uint64_t *)__builtin_memcpy((uint64_t[1]){0}, incoming_bytes + 0x4, 8) }).value + ((union { uint64_t bits; double value; }){ .bits = *(uint64_t *)__builtin_memcpy((uint64_t[1]){0}, incoming_bytes + 0xc, 8) }).value;
-    return v1;
+    return (uintptr_t)v1;
 }
 
 == 0x4012f0 abi_hfa2_adjust

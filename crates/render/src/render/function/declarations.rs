@@ -173,8 +173,10 @@ fn declare_machine_registers(
         ..
     } = input;
     for (index, name) in machine {
-        if mentions.contains(name) && !variable_types.contains_key(index) {
-            declared.insert(*index, None);
+        let ty = variable_types.get(index);
+        if mentions.contains(name) && (ty.is_none() || entered.contains(index)) {
+            let ty = ty.map(|ty| held_type(*index, ty, ctx));
+            declared.insert(*index, ty.clone());
             if float_entries.contains(index) {
                 let param = ctx
                     .interface
@@ -200,9 +202,20 @@ fn declare_machine_registers(
                 } else {
                     String::new()
                 };
-                out.push(Declaration::Fixed(format!("uint64_t {name};{note}")));
+                let text = declaration(&ty.unwrap_or(CType::U64), name);
+                out.push(Declaration::Fixed(format!("{text};{note}")));
             }
         }
+    }
+}
+
+/// What `index`, of type `ty`, is declared as: an integer that holds an address of the host
+/// is as wide as one.
+fn held_type(index: RegisterIndex, ty: &CType, ctx: &Ctx<'_>) -> CType {
+    if ctx.known(index).address && ty.integer().is_some_and(|(bits, _)| bits <= 32) {
+        CType::Named("uintptr_t".to_owned())
+    } else {
+        ty.clone()
     }
 }
 
@@ -232,6 +245,7 @@ fn declare_variables(input: Input<'_>, out: &mut Vec<Declaration>, declared: &mu
         go_groups,
         vector_groups,
         variable_types,
+        entered,
         ..
     } = input;
     for (index, ty) in variable_types {
@@ -242,6 +256,7 @@ fn declare_variables(input: Input<'_>, out: &mut Vec<Declaration>, declared: &mu
             .any(|param| param.index == *index)
             || ctx.known(*index).parameter.is_some()
             || ctx.known(*index).bound
+            || entered.contains(index)
         {
             continue;
         }
@@ -264,12 +279,7 @@ fn declare_variables(input: Input<'_>, out: &mut Vec<Declaration>, declared: &mu
         {
             continue;
         }
-        let address_type = CType::Named("uintptr_t".to_owned());
-        let ty = if ctx.known(*index).address && ty.integer().is_some_and(|(bits, _)| bits <= 32) {
-            &address_type
-        } else {
-            ty
-        };
+        let ty = &held_type(*index, ty, ctx);
         declared.insert(*index, Some(ty.clone()));
         let text = declaration(ty, &name);
         out.push(if matches!(ty, CType::Array(_)) {

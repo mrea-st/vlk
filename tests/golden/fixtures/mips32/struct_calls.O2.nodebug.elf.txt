@@ -6,7 +6,7 @@
 /* vlk prelude */
 #include <stdint.h>
 
-struct S_state_fill_s1 { uint32_t f_0; uint32_t f_4; };
+struct S_state_fill_s1 { uint32_t f_0; /* uint8_t * */ uint32_t f_4; };
 struct S_state_tally_a0 {
     uint32_t f_0; /* struct S_state_fill_s1 * */
     uint32_t f_4;
@@ -35,8 +35,8 @@ void state_tally(struct S_state_tally_a0 *a0, int32_t a1);
 -- decompile
 /* vlk pseudo-C: state_tally @ 0x20150 */
 void state_tally(struct S_state_tally_a0 *a0, int32_t a1) {
-    uintptr_t v1 = (uintptr_t)((uint8_t *)a0 + ((a1 & 0xf) << 2));
-    ++*(uint16_t *)(v1 + 0x18);
+    uint16_t *v1 = (uint16_t *)((uint8_t *)a0 + ((a1 & 0xf) << 2));
+    ++v1[12];
     ++a0->f_8;
 }
 
@@ -54,9 +54,9 @@ int32_t state_fill(struct S_state_tally_a0 *a0, int32_t a1) {
         if (v3 == 0) {
             return a1;
         }
-        uintptr_t v4 = v2->f_0;
-        v2->f_0 = v4 + 1;
-        *(uint8_t *)(uintptr_t)(a0->f_4 + a0->f_14 + v1) = *(uint8_t *)v4;
+        uint8_t *v4 = (uint8_t *)(uintptr_t)v2->f_0;
+        v2->f_0 = (uintptr_t)(v4 + 0x1);
+        *(uint8_t *)(uintptr_t)(a0->f_4 + a0->f_14 + v1) = *v4;
         v2 = (struct S_state_fill_s1 *)(uintptr_t)a0->f_0;
         v3 = v2->f_4 - 1;
         v2->f_4 = v3;

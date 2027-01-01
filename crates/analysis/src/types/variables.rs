@@ -27,31 +27,6 @@ pub fn types(ir: &FunctionIr) -> BTreeMap<RegisterIndex, CType> {
     )
 }
 
-/// Whether `index` is known to hold an address where the target's pointers are no wider than
-/// 32 bits, so the register holding it is as wide as a pointer: structure recovery found it
-/// to point to one of its structures, or it is memory of the stack.
-fn recovered_pointer(ir: &FunctionIr, index: RegisterIndex) -> bool {
-    let allocated = |stmt: &vlk_ir::ir::Stmt| {
-        matches!(&stmt.kind, StmtKind::Machine {
-            instruction: vlk_ir::ir::MachineInstruction::Allocate,
-            outputs,
-            ..
-        } if outputs[0].index == index)
-    };
-    vlk_arch::arch::pointer_bytes(ir.isa) == 4
-        && (ir
-            .types
-            .value_types
-            .get(&index)
-            .is_some_and(|ty| ty.pointee_struct().is_some())
-            || ir
-                .types
-                .structures
-                .iter()
-                .any(|structure| structure.elements.contains(&index))
-            || (ir.code.blocks.iter()).any(|block| block.stmts.iter().any(allocated)))
-}
-
 /// A float when float operations compute or read it, a pointer when it addresses
 /// memory and is only offset, and otherwise an integer as wide as its reads.
 pub fn variable_types(
@@ -60,7 +35,39 @@ pub fn variable_types(
     float_return: Option<Precision>,
     mixed: MixedAccess,
 ) -> BTreeMap<RegisterIndex, CType> {
-    let mut uses = Uses::default();
+    types_of(ir, narrow, float_return, mixed, vlk_ir::ir::is_temp)
+}
+
+/// The types of those of `registers`, which hold what they held on entry, that the code uses
+/// as pointers or reads no more than 32 bits of.
+pub fn entry_types(
+    ir: &FunctionIr,
+    narrow: &FxHashSet<RegisterIndex>,
+    registers: &[RegisterIndex],
+) -> BTreeMap<RegisterIndex, CType> {
+    if registers.is_empty() {
+        return BTreeMap::new();
+    }
+    let mut types = types_of(ir, narrow, None, MixedAccess::Bytes, |index| {
+        registers.contains(&index)
+    });
+    types.retain(|_, ty| ty.integer().is_none_or(|(bits, _)| bits <= 32));
+    types
+}
+
+fn types_of(
+    ir: &FunctionIr,
+    narrow: &FxHashSet<RegisterIndex>,
+    float_return: Option<Precision>,
+    mixed: MixedAccess,
+    typed: impl Fn(RegisterIndex) -> bool,
+) -> BTreeMap<RegisterIndex, CType> {
+    // Reads of 32 bits are reads of a whole pointer where pointers have no more.
+    let whole_word = vlk_arch::arch::pointer_bytes(ir.isa) == 4;
+    let mut uses = Uses {
+        indexes: whole_word,
+        ..Uses::default()
+    };
     let mut pointer_copies = Vec::new();
     let mut integer_copies = FxHashSet::default();
     let literal_offsets = literal_offsets(ir);
@@ -271,18 +278,16 @@ pub fn variable_types(
             .filter_map(|(index, used)| Some((index, used.named?)))
             .collect(),
     );
+    let partial = |index: RegisterIndex| !whole_word && narrow.contains(&index);
     let mut types = BTreeMap::new();
     let mut ints = FxHashSet::default();
     for (index, used) in uses.registers.iter() {
-        if !used.seen || !vlk_ir::ir::is_temp(index) {
+        if !used.seen || !typed(index) {
             continue;
         }
         let ty = if let Some(Some(precision)) = used.float {
             CType::Named(precision.name().to_owned())
-        } else if !used.addresses.is_empty()
-            && !used.arithmetic
-            && (!narrow.contains(&index) || recovered_pointer(ir, index))
-        {
+        } else if !used.addresses.is_empty() && !used.arithmetic && !partial(index) {
             match ir
                 .types
                 .structures
@@ -307,10 +312,7 @@ pub fn variable_types(
                     _ => CType::Pointer(Box::new(element(ir, index, used, mixed))),
                 },
             }
-        } else if ir.types.pointer_values.contains(&index)
-            && !used.arithmetic
-            && !narrow.contains(&index)
-        {
+        } else if ir.types.pointer_values.contains(&index) && !used.arithmetic && !partial(index) {
             match ir.types.value_types.get(&index) {
                 Some(given)
                     if given.is_pointer()
@@ -340,7 +342,7 @@ pub fn variable_types(
     let whole = |index: RegisterIndex| {
         let used = uses.registers.get(index);
         used.is_some_and(|used| !used.arithmetic && !used.wrapping)
-            && !narrow.contains(&index)
+            && !partial(index)
             && ints.contains(&index)
     };
     for index in given_addresses(ir, whole) {
@@ -1322,6 +1324,8 @@ struct Use {
 
 #[derive(Default)]
 struct Uses {
+    /// Whether what is as wide as an address may be an index as well.
+    indexes: bool,
     registers: RegisterMap<Use>,
     /// Each register that is assigned a value with one the value reads.
     dependencies: Vec<(RegisterIndex, RegisterIndex)>,
@@ -1424,7 +1428,9 @@ impl Uses {
 
     fn address(&mut self, addr: &Expr, width: u8) {
         for_each_expr_read(addr, &mut |index| self.of(index).address_value = true);
-        if let Some(base) = base(addr) {
+        if let Some(base) = base(addr)
+            && !(self.indexes && starts_far(addr))
+        {
             self.of(base).addresses.push(width);
         }
     }
@@ -1535,6 +1541,17 @@ pub fn base(addr: &Expr) -> Option<RegisterIndex> {
     (registers.next().is_none() && rest_are_offsets).then_some(register)
 }
 
+/// Whether the constant in the sum `addr` may be where a table is rather than a distance in
+/// an object: no small number.
+fn starts_far(addr: &Expr) -> bool {
+    let mut terms = Vec::new();
+    sum_terms(low_word(addr), false, &mut terms);
+    terms.iter().any(|(term, _)| {
+        term.place()
+            .is_some_and(|place| (place as i32).unsigned_abs() >= 0x1_0000)
+    })
+}
+
 /// `expr` without the mask that wraps an address to 32 bits where a pointer
 /// has `pointer` bytes, four of them.
 pub(crate) fn unwrapped(expr: &Expr, pointer: u8) -> &Expr {
@@ -1548,10 +1565,8 @@ pub(crate) fn unwrapped(expr: &Expr, pointer: u8) -> &Expr {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use vlk_ir::ir::{Operation, VARIABLE_BASE};
+    use vlk_ir::ir::{Operation, Origin, VARIABLE_BASE};
 
-    /// A value read as a float in its low half and as bits above it holds
-    /// more than a float.
     #[test]
     fn what_is_added_to_a_place_in_the_image_is_no_pointer() {
         let sum = |constant| Expr::bin(BinOp::Add, Expr::reg(1, 64), constant);
@@ -1559,6 +1574,25 @@ mod tests {
         assert_eq!(base(&sum(Expr::address(0x58))), None);
     }
 
+    #[test]
+    fn a_word_that_addresses_memory_is_a_pointer_unless_it_is_an_index() {
+        let value = VARIABLE_BASE;
+        let typed = |isa, place| {
+            let word = Expr::reg(value, 32);
+            let addr = Expr::bin(BinOp::Add, word, Expr::Const(place, Origin::Unknown)).low(32);
+            let ir = FunctionIr::single_block(isa, vec![Stmt::ret(Expr::load(addr, 4))]);
+            let narrow = crate::types::widths::registers_read_narrow(&ir);
+            let types = variable_types(&ir, &narrow, None, MixedAccess::Untyped);
+            types[&value].to_string()
+        };
+        use vlk_base::target::Isa;
+        assert_eq!(typed(Isa::Arm32, 8), "uint32_t *");
+        assert_eq!(typed(Isa::Arm32, 0x1_0114), "int32_t");
+        assert_eq!(typed(Isa::AArch64, 8), "int32_t");
+    }
+
+    /// A value read as a float in its low half and as bits above it holds
+    /// more than a float.
     #[test]
     fn a_value_with_upper_bits_read_is_no_float() {
         let value = VARIABLE_BASE;

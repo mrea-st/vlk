@@ -41,11 +41,11 @@ int square(int x) {
 -- decompile
 /* vlk pseudo-C: pick_op @ 0x11312 */
 int (*pick_op(int which))(int) {
-    int32_t result = (uintptr_t)square;
+    void *result = (void *)square;
     if (which == 0) {
-        result = (uintptr_t)twice;
+        result = (void *)twice;
     }
-    return (int (*)(int))(uintptr_t)(uint32_t)result;
+    return (int (*)(int))result;
 }
 
 == 0x11342 apply_table

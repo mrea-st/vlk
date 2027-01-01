@@ -121,7 +121,7 @@ void sub_180001000(struct S_180001000_a0 *a0, int32_t a1) {
 -- decompile
 /* vlk pseudo-C: sub_180001020 @ 0x180001020 */
 int32_t sub_180001020(uint32_t *a0) {
-    uint64_t v1;
+    int32_t v1;
 
     return a0[2];
 L_180001024:
@@ -167,7 +167,7 @@ int64_t sub_180001070(uint64_t *a0) {
 -- decompile
 /* vlk pseudo-C: sub_180001090 @ 0x180001090 */
 int32_t sub_180001090(void) {
-    uint64_t v1;
+    int32_t v1;
 
     return 7;
 L_180001096:
@@ -203,7 +203,7 @@ int32_t sub_1800010f0(uint32_t *a0) {
 -- decompile
 /* vlk pseudo-C: sub_180001100 @ 0x180001100 */
 int32_t sub_180001100(uint32_t *a0) {
-    uint64_t v1;
+    int32_t v1;
 
     return a0[-2] + 3;
 L_180001107:

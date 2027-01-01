@@ -82,12 +82,12 @@ int find_first(const int *p, int n, int v) {
     if (n <= 0) {
         return -1;
     }
-    uintptr_t v2 = (uintptr_t)(p - 0x1);
+    const int *v2 = p - 0x1;
     uint32_t v3 = n;
     int32_t v4 = 0;
     while (v3 != 0) {
-        int32_t v5 = *(uint32_t *)(v2 + 0x4);
-        v2 += 4;
+        int32_t v5 = v2[1];
+        ++v2;
         if (v5 == v) {
             return v4;
         }

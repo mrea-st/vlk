@@ -136,15 +136,15 @@ int32_t sum_skip_odd(int32_t a0) {
 -- decompile
 /* vlk pseudo-C: find_first @ 0x100000478 */
 int32_t find_first(uint32_t *a0, int32_t a1, int32_t a2) {
-    uintptr_t v1 = (uintptr_t)a0;
+    uint32_t *v1 = a0;
     if (a1 < 1) {
         return -1;
     }
     for (int32_t i = 0; a1 != i; i++) {
-        if (*(uint32_t *)v1 == a2) {
+        if (*v1 == a2) {
             return i;
         }
-        v1 += 4;
+        ++v1;
     }
     return -1;
 }

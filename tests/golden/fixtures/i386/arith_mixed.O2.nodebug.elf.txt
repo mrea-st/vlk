@@ -61,11 +61,11 @@ int32_t sum_arr(uint32_t a0, int32_t a1) {
     if (v1 <= 0) {
         return 0;
     }
-    uintptr_t v2 = a0;
+    uint8_t *v2 = (uint8_t *)(uintptr_t)a0;
     int32_t v3 = 0;
     uint32_t v4 = 0;
     if ((uint32_t)v1 < 8) {
-        v4 += *(uint32_t *)((v2 + (uint32_t)v3 * 4) & 0xffffffff);
+        v4 += *(uint32_t *)(v2 + (int64_t)v3 * 0x4);
         v3 += 1U;
     } else {
         v3 = v1 & 0x7ffffff8;
@@ -73,10 +73,10 @@ int32_t sum_arr(uint32_t a0, int32_t a1) {
         int32_t v7 = 0;
         struct vlk_vector vector_2 = { .low.u64 = 0, .high.u64 = 0 };
         do {
-            vector_2.low.u64 = vlk_add_lanes32(vector_2.low.u64, *(uint64_t *)((v2 + (uint32_t)v7 * 4) & 0xffffffff));
-            vector_2.high.u64 = vlk_add_lanes32(vector_2.high.u64, *(uint64_t *)(((v2 + (uint32_t)v7 * 4) & 0xffffffff) + 0x8));
-            vector.low.u64 = vlk_add_lanes32(vector.low.u64, *(uint64_t *)((v2 + (uint32_t)v7 * 4 + 16) & 0xffffffff));
-            vector.high.u64 = vlk_add_lanes32(vector.high.u64, *(uint64_t *)(((v2 + (uint32_t)v7 * 4 + 16) & 0xffffffff) + 0x8));
+            vector_2.low.u64 = vlk_add_lanes32(vector_2.low.u64, *(uint64_t *)(v2 + (int64_t)v7 * 0x4));
+            vector_2.high.u64 = vlk_add_lanes32(vector_2.high.u64, *(uint64_t *)(v2 + (int64_t)((uint64_t)((int64_t)v7 * 0x4) + 0x8)));
+            vector.low.u64 = vlk_add_lanes32(vector.low.u64, *(uint64_t *)(v2 + (int64_t)((uint64_t)((int64_t)v7 * 0x4) + 0x10)));
+            vector.high.u64 = vlk_add_lanes32(vector.high.u64, *(uint64_t *)(v2 + (int64_t)((uint64_t)((int64_t)v7 * 0x4) + 0x18)));
             v7 += 8U;
         } while (v3 != v7);
         uint64_t v11 = vlk_add_lanes32(vlk_add_lanes32(vector.high.u64, vector_2.high.u64), vlk_add_lanes32(vector.low.u64, vector_2.low.u64));
@@ -84,7 +84,7 @@ int32_t sum_arr(uint32_t a0, int32_t a1) {
         v4 = vlk_add_lanes32(t1 | (uint64_t)t1 << 32, v11);
     }
     while (v1 != v3) {
-        v4 += *(uint32_t *)((v2 + (uint32_t)v3 * 4) & 0xffffffff);
+        v4 += *(uint32_t *)(v2 + (int64_t)v3 * 0x4);
         v3 += 1U;
     }
     return v4;

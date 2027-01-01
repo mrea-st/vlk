@@ -51,7 +51,7 @@ int32_t record_total(struct record *items, int n) {
     if ((uint32_t)n >> 2 == 0) {
         v3 = 0;
     } else {
-        uintptr_t v6 = v1 + 44;
+        uint8_t *v6 = (uint8_t *)(v1 + 44);
         uint32_t v7 = -((uint64_t)(n >> 2) << 2);
         v3 = 0;
         do {
@@ -59,7 +59,7 @@ int32_t record_total(struct record *items, int n) {
             v3 = v3 + *(uint32_t *)(v6 - 0x28) * *(int16_t *)(v6 - 0x24) + *(uint32_t *)(v6 - 0x1c) * *(int16_t *)(v6 - 0x18) + *(uint32_t *)(v6 - 0x10) * *(int16_t *)(v6 - 0xc);
             uint32_t v10 = *(uint32_t *)(v6 - 0x4);
             int16_t v11 = *(int16_t *)v6;
-            v6 += 48;
+            v6 += 0x30;
             v3 += v10 * v11;
         } while (v7 != v5);
         if (v2 == 0) {

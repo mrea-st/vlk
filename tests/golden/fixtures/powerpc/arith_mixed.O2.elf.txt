@@ -47,15 +47,15 @@ int sum_arr(const int *p, int n) {
     int32_t v3 = 0;
     if (n != 1) {
         v2 = n & 0x7ffffffe;
-        uintptr_t v4 = (uintptr_t)(p - 0x2);
+        const int *v4 = p - 0x2;
         uint32_t v5 = 0;
         uint32_t v6 = ((v2 - 2) >> 1) + 1;
         uint32_t v7 = 0;
         while (v6 != 0) {
-            uint32_t v8 = *(uint32_t *)(v4 + 0x8);
-            v4 += 8;
+            uint32_t v8 = v4[2];
+            v4 += 0x2;
             v5 += v8;
-            v7 += *(uint32_t *)(v4 + 0x4);
+            v7 += v4[1];
             --v6;
         }
         v3 = v7 + v5;
@@ -63,11 +63,11 @@ int sum_arr(const int *p, int n) {
             return v3;
         }
     }
-    uintptr_t v9 = (uintptr_t)(p + ((int32_t)v2 - 0x1));
+    uint32_t *v9 = (uint32_t *)(p + ((int32_t)v2 - 0x1));
     uint32_t i = n - v2;
     do {
-        uint32_t v11 = *(uint32_t *)(v9 + 0x4);
-        v9 += 4;
+        uint32_t v11 = v9[1];
+        ++v9;
         v3 += v11;
         --i;
     } while (i != 0);

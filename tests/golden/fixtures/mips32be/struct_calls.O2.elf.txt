@@ -36,8 +36,8 @@ void state_tally(struct state *s, unsigned char symbol);
 -- decompile
 /* vlk pseudo-C: state_tally @ 0x20150 */
 void state_tally(struct state *s, unsigned char symbol) {
-    uintptr_t v1 = (uintptr_t)((uint8_t *)s + ((symbol & 0xf) << 2));
-    ++*(uint16_t *)(v1 + 0x18);
+    uint16_t *v1 = (uint16_t *)((uint8_t *)s + ((symbol & 0xf) << 2));
+    ++v1[12];
     ++s->pending;
 }
 
@@ -55,9 +55,9 @@ int state_fill(struct state *s, int flush) {
         if (v3 == 0) {
             return flush;
         }
-        uintptr_t v4 = v2->next;
-        v2->next = v4 + 1;
-        *(uint8_t *)(uintptr_t)(s->window + s->position + v1) = *(uint8_t *)v4;
+        uint8_t *v4 = (uint8_t *)(uintptr_t)v2->next;
+        v2->next = (uintptr_t)(v4 + 0x1);
+        *(uint8_t *)(uintptr_t)(s->window + s->position + v1) = *v4;
         v2 = (struct stream *)(uintptr_t)s->owner;
         v3 = v2->avail - 1;
         v2->avail = v3;

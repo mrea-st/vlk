@@ -123,12 +123,17 @@ fn assigned_value(output: &CallOutput, value: Printed, ctx: &Ctx<'_>) -> Printed
             expr::bits_to_float(bits, precision)
         };
     }
+    // An address of a 32-bit target is a whole pointer in C.
+    let address = value.is_pointer() && width >= vlk_arch::arch::pointer_bits(ctx.isa);
     if let Some(CType::Pointer(target)) = ctx.known(index).pointer.as_ref() {
-        return if width == 64 && value.is_pointer() {
+        return if address {
             value.converted_to(target)
         } else {
             projected(value, width).converted_to(target)
         };
+    }
+    if address && ctx.known(index).address {
+        return value.address_integer();
     }
     match ctx.known(index).declared {
         // A byte may be a `_Bool`, whose conversion tests the whole value.

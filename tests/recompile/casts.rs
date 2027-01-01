@@ -497,7 +497,7 @@ fn a_pointer_on_a_32_bit_target_reads_as_its_whole_address() {
     let code = binary
         .decompile(addr, None)
         .expect("decompile short_circuit");
-    assert!(code.contains(" = (uintptr_t)p;"), "{code}");
+    assert!(code.contains("const int *v1 = p;"), "{code}");
 }
 
 /// The variable holds the host's address, so the end of the array it walks to is not cut
@@ -510,7 +510,7 @@ fn a_walk_over_a_stack_array_of_a_32_bit_target_ends() {
     let code = binary
         .decompile(addr, None)
         .expect("decompile frame_bounds");
-    let end = "!= (uintptr_t)(values + 0x40)";
+    let end = "!= (void *)(values + 0x40)";
     assert_eq!(code.matches(end).count(), 2, "{code}");
 }
 

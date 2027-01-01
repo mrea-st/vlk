@@ -17,24 +17,15 @@ uint64_t nine();
 -- decompile
 /* vlk pseudo-C: reversed @ 0x0 */
 int32_t reversed(uint32_t *a0, uint32_t a1) {
-    _Alignas(16) struct __attribute__((packed)) { uint8_t gap_0[0x8]; uint32_t *f_8; uint8_t gap_10[0x4]; uint32_t f_14; uint32_t f_18; uint32_t f_1c; int64_t f_20; uint8_t *f_28; uint8_t gap_30[0x4]; uint32_t f_34; uint32_t *f_38; } local_0; /* [sp-48] */
-
-    local_0.f_38 = a0;
-    local_0.f_34 = a1;
-    uint64_t v3 = a1 + 1;
-    local_0.f_28 = local_0.gap_0;
-    int64_t v2 = (uintptr_t)__builtin_alloca(v3 * 0x4 + 0xf & 0xfffffffffffffff0);
-    local_0.f_8 = (uint32_t *)v2;
-    local_0.f_20 = v3;
-    __builtin_memset((uint8_t *)&local_0 + 0x18, 0x0, 8);
-    while (local_0.f_18 < local_0.f_34) {
-        local_0.f_8[local_0.f_34 - 1 - local_0.f_18] = local_0.f_38[local_0.f_18];
-        ++local_0.f_18;
+    uint32_t *v2 = __builtin_alloca((uint64_t)(a1 + 1) * 0x4 + 0xf & 0xfffffffffffffff0);
+    int32_t result = 0;
+    for (uint32_t i = 0; i < a1; i++) {
+        v2[a1 - 1 - i] = a0[i];
     }
-    for (local_0.f_14 = 0; local_0.f_14 < local_0.f_34; local_0.f_14++) {
-        local_0.f_1c = local_0.f_1c * 3 + local_0.f_8[local_0.f_14];
+    for (uint32_t i_2 = 0; i_2 < a1; i_2++) {
+        result = (uint32_t)result * 3 + v2[i_2];
     }
-    return local_0.f_1c;
+    return result;
 }
 
 == 0xc0 either

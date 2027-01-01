@@ -116,9 +116,9 @@ int32_t sum_varargs(int32_t a0, uint32_t *a1) {
     uintptr_t v2 = (uintptr_t)a1;
     int32_t result = 0;
     for (int32_t i = 0; i < a0; i++) {
-        uintptr_t v1 = v2;
-        v2 = v1 + 4;
-        result += *(uint32_t *)v1;
+        uint32_t *v1 = (uint32_t *)v2;
+        v2 = (uintptr_t)(v1 + 0x1);
+        result += *v1;
     }
     return result;
 }

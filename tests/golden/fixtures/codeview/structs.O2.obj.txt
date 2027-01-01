@@ -117,7 +117,6 @@ struct big big_make(int32_t seed) {
 == 0x100 big_sum
 -- decompile
 /* vlk pseudo-C: big_sum @ 0x100 */
-/* struct: rcx +0x0:uint64_t, +0x8:uint64_t */
 int32_t big_sum(struct big value) {
     uint8_t *value_address = (uint8_t *)&value;
 

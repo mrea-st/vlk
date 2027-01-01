@@ -171,15 +171,15 @@ int32_t call_sum9(int32_t x) {
 int sum_varargs(int count, ...) {
     va_list varargs;
     va_start(varargs, count);
-    uint64_t v14; /* r11 on entry */
+    int32_t v14; /* r11 on entry */
     int32_t v3;
     int32_t v8;
     _Alignas(16) struct __attribute__((packed)) { uint32_t f_0; uint8_t gap_4[0x10]; } local_0; /* [sp-14] */
-    uint32_t local_1; /* [sp-18] */
+    uint32_t *local_1; /* [sp-18] */
 
     local_0.f_0 = v14;
     uint32_t v5 = *(uint32_t *)&varargs;
-    local_1 = v5;
+    local_1 = (uint32_t *)(uintptr_t)v5;
     if (count < 1) {
         va_end(varargs);
         return 0;
@@ -222,12 +222,12 @@ int sum_varargs(int count, ...) {
         v8 = v1;
     }
     uint32_t v20 = count - v2;
-    uintptr_t v21 = (uint64_t)(uint32_t)v8 + 4;
+    uint32_t *v21 = (uint32_t *)((uint64_t)(uint32_t)v8 + 4);
     do {
         local_1 = v21;
         --v20;
-        uint32_t v27 = *(uint32_t *)((v21 - 4) & 0xffffffff);
-        v21 += 4;
+        uint32_t v27 = v21[-1];
+        ++v21;
         v3 += v27;
     } while (v20 != 0);
     va_end(varargs);

@@ -39,8 +39,8 @@ void state_tally(struct state *s, unsigned char symbol) {
     struct state *v1 = s;
     int32_t v2 = symbol & 0xf;
     ++*(uint16_t *)((uint8_t *)v1 + v2 * 0x4 + 0x18);
-    uintptr_t t1 = (uintptr_t)&s->pending;
-    ++*(uint32_t *)t1;
+    uint32_t *t1 = &s->pending;
+    ++*t1;
 }
 
 == 0x4011b0 state_fill
@@ -52,13 +52,13 @@ int state_fill(struct state *s, int flush) {
             return flush;
         }
         struct stream *v1 = (struct stream *)(uintptr_t)s->owner;
-        uintptr_t v2 = v1->next;
-        v1->next = v2 + 1;
-        *(uint8_t *)(uintptr_t)(s->window + (s->position + s->lookahead)) = *(uint8_t *)v2;
+        uint8_t *v2 = (uint8_t *)(uintptr_t)v1->next;
+        v1->next = (uintptr_t)(v2 + 0x1);
+        *(uint8_t *)(uintptr_t)(s->window + (s->position + s->lookahead)) = *v2;
         struct stream *v4 = (struct stream *)(uintptr_t)s->owner;
         --v4->avail;
-        uintptr_t t1 = (uintptr_t)&s->lookahead;
-        ++*(uint32_t *)t1;
+        uint32_t *t1 = &s->lookahead;
+        ++*t1;
     }
     return 0;
 }
@@ -72,10 +72,10 @@ int state_step(struct state *s, int flush) {
         return -1;
     }
     state_tally(s, *(uint8_t *)(uintptr_t)(s->window + s->position));
-    uintptr_t t1 = (uintptr_t)&s->position;
-    ++*(uint32_t *)t1;
-    t1 = (uintptr_t)&s->lookahead;
-    --*(uint32_t *)t1;
+    uint32_t *t1 = &s->position;
+    ++*t1;
+    t1 = &s->lookahead;
+    --*t1;
     s->bits = s->bits << 1 | s->level & 0x1;
     if (s->start < 0) {
         s->start = s->position;
@@ -95,8 +95,8 @@ int stream_run(struct stream *strm, int flush) {
         result = 0xfffffffe;
     } else {
         int32_t v1 = state_step(s, flush);
-        uintptr_t t1 = (uintptr_t)&strm->total;
-        *(uint32_t *)t1 += s->pending;
+        uint32_t *t1 = (uint32_t *)&strm->total;
+        *t1 += s->pending;
         result = v1;
     }
     return result;

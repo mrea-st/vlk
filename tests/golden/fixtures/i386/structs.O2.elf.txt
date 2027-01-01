@@ -41,13 +41,13 @@ int32_t record_total(struct record *items, int n) {
     int32_t v6 = 0;
     if ((uint32_t)v1 >= 4) {
         v1 &= 0x7ffffffc;
-        uintptr_t v8 = v2 + 44;
+        uint8_t *v8 = (uint8_t *)(v2 + 44);
         v5 = 0;
         v6 = 0;
         do {
             v6 = *(int16_t *)v8 * *(uint32_t *)(v8 - 0x4) + (*(int16_t *)(v8 - 0xc) * *(uint32_t *)(v8 - 0x10) + *(int16_t *)(v8 - 0x18) * *(uint32_t *)(v8 - 0x1c) + (v6 + *(int16_t *)(v8 - 0x24) * *(uint32_t *)(v8 - 0x28)));
             v5 += 4U;
-            v8 += 48;
+            v8 += 0x30;
         } while (v1 != v5);
         v3 = v3;
         v2 = (uintptr_t)items;

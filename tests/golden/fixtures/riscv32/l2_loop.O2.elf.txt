@@ -75,17 +75,17 @@ int sum_skip_odd(int n) {
 -- decompile
 /* vlk pseudo-C: find_first @ 0x111be */
 int find_first(const int *p, int n, int v) {
-    uintptr_t v1 = (uintptr_t)p;
+    const int *v1 = p;
     if (0 >= n) {
         return -1;
     }
     int32_t v2 = 0;
     while (n != v2) {
-        if (*(uint32_t *)v1 == v) {
+        if (*v1 == v) {
             return v2;
         }
         ++v2;
-        v1 += 4;
+        ++v1;
     }
     return -1;
 }
