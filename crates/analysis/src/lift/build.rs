@@ -155,6 +155,27 @@ fn end<M: Machine>(
     finish_block(exit, isa, start, stmts, carried, exits)
 }
 
+/// Whether the last of `blocks` ends in a branch that goes on past it when it is not taken.
+fn branch_runs_on(blocks: &[Block]) -> bool {
+    let last = blocks.last().and_then(|block| block.stmts.last());
+    last.is_some_and(|stmt| stmt.targets().next().is_some()) && vlk_ir::ir::cfg::runs_on(last)
+}
+
+/// The address closest before `end` at which neither code nor a block begins.
+fn unused_before<I>(
+    end: u64,
+    decoded: &[Decoded<I>],
+    targets: &FxHashSet<u64>,
+    blocks: &[Block],
+) -> u64 {
+    let used = |at: &u64| {
+        targets.contains(at)
+            || decoded.iter().any(|d| d.pc == *at)
+            || blocks.iter().any(|block| block.start == *at)
+    };
+    (0..end).rev().find(|at| !used(at)).unwrap_or(end)
+}
+
 /// What a function is lifted for, and with what knowledge of the rest of the program.
 #[derive(Clone, Copy)]
 pub(super) struct Request<'a> {
@@ -428,6 +449,10 @@ fn build<M: Machine>(
         // code running off the end goes on at the next address.
         if d.pc != expected {
             pending.append(&mut machine.out().stmts);
+            if block_start == expected && pending.is_empty() && branch_runs_on(&blocks) {
+                block_start = unused_before(expected, decoded, &targets, &blocks);
+                begin(&mut machine, &mut calls, carried, block_start);
+            }
             if block_start != expected || !pending.is_empty() {
                 pending.push(Stmt::branch(expected));
                 let stmts = std::mem::take(&mut pending);
@@ -543,10 +568,14 @@ fn build<M: Machine>(
     pending.append(&mut machine.out().stmts);
     if let Some(text) = stop {
         pending.push(Stmt::unsupported(text));
-    } else if (block_start != expected || !pending.is_empty())
-        && decoded.iter().any(|d| d.pc == expected)
-    {
-        pending.push(Stmt::branch(expected));
+    } else if decoded.iter().any(|d| d.pc == expected) {
+        if block_start == expected && pending.is_empty() && branch_runs_on(&blocks) {
+            block_start = unused_before(expected, decoded, &targets, &blocks);
+            begin(&mut machine, &mut calls, carried, block_start);
+        }
+        if block_start != expected || !pending.is_empty() {
+            pending.push(Stmt::branch(expected));
+        }
     }
     // A function that only passes over its bytes still runs through one block.
     if !pending.is_empty() || blocks.is_empty() {

@@ -177,6 +177,26 @@ fn branches_into_one_body_take_its_code_in_once() {
 }
 
 #[test]
+fn a_branch_before_code_listed_earlier_goes_on_there() {
+    // test edi, edi; je 0x11; js 0x14; jp 0x17; ret;
+    // 0x10: nop; 0x11: mov eax, 0x5740000; 0x16: mov eax, 0xc309b0; 0x1b: ret,
+    // with 0x14: je 0x1b and 0x17: mov al, 9; ret in the middle of these.
+    let ways: [&[u8]; 2] = [&[0x7a, 0x0f, 0xc3], &[0xc3]];
+    for last in ways {
+        let mut code = vec![0x85, 0xff, 0x74, 0x0d, 0x78, 0x0e];
+        code.extend(last);
+        let size = code.len() as u64;
+        code.resize(0x10, 0xcc);
+        code.extend([0x90, 0xb8, 0, 0, 0x74, 5, 0xb8, 0xb0, 9, 0xc3, 0, 0xc3]);
+        let functions = [(0, size), (0x10, 12)];
+        let program = vlk_program::program::Program::new(image(Isa::X86_64, code, &functions));
+        let blocks = lifted(&program);
+        let registers = [(7, 0x8000_0000)];
+        assert_eq!(returns(Isa::X86_64, blocks, &registers), 0xc3_09b0);
+    }
+}
+
+#[test]
 fn a_branch_to_padding_goes_on_to_the_code_after_it() {
     // test edi, edi; jne 7; jmp 6; 6: nop; 7: mov eax, 2; ret
     let code = vec![
