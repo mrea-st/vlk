@@ -213,6 +213,11 @@ impl Definition {
         }
     }
 
+    /// The type `name` of a structure whose members are not known.
+    pub(in crate::render) fn incomplete(name: &str) -> Self {
+        Self::of(Group::Forward, format!("typedef struct {name} {name};"))
+    }
+
     /// The record `name`, `struct s`, which holds those of `contains` by value.
     pub(in crate::render) fn record(
         name: &str,

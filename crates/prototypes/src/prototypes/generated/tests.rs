@@ -588,6 +588,25 @@ fn macos_declarations_do_not_supply_other_platforms() {
 }
 
 #[test]
+fn the_types_no_header_declares_by_default_are_listed() {
+    use super::super::headers::{Declared, EXTENSION_TYPES, Platform, header};
+    let words = |text: &str| -> Vec<String> {
+        let words = text.split(|at: char| !at.is_alphanumeric() && at != '_');
+        words.map(str::to_owned).collect()
+    };
+    let data: serde_json::Value = serde_json::from_str(include_str!("../linux.json")).unwrap();
+    for target in data["targets"].as_object().unwrap().values() {
+        let functions = target["functions"].as_object().unwrap().values();
+        let named: std::collections::BTreeSet<String> = functions
+            .flat_map(|text| words(text.as_str().unwrap()))
+            .filter(|word| target["typedefs"].get(word).is_some_and(|ty| ty == word))
+            .filter(|word| header(Platform::Linux, Declared::Type, word).is_none())
+            .collect();
+        assert!(named.iter().map(String::as_str).eq(EXTENSION_TYPES));
+    }
+}
+
+#[test]
 fn functions_the_headers_declare_have_their_prototypes() {
     let dataset = Dataset::parse(include_str!("../linux.json"));
     let library = dataset.target("x86_64-linux-gnu");

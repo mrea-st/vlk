@@ -23,7 +23,14 @@ pthread.h pwd.h regex.h sched.h semaphore.h setjmp.h signal.h spawn.h stdio.h
 stdlib.h string.h strings.h sys/event.h sys/file.h sys/ioctl.h sys/mman.h
 sys/resource.h sys/select.h sys/socket.h sys/stat.h sys/statvfs.h sys/time.h
 sys/times.h sys/uio.h sys/utsname.h sys/wait.h sys/xattr.h syslog.h termios.h
-time.h unistd.h utime.h wchar.h wctype.h arpa/inet.h net/if.h netinet/in.h""".split()
+time.h unistd.h utime.h wchar.h wctype.h arpa/inet.h net/if.h netinet/in.h
+execinfo.h fts.h ftw.h getopt.h ifaddrs.h search.h sys/ipc.h sys/mount.h sys/msg.h
+sys/ptrace.h sys/reboot.h sys/sem.h sys/shm.h utmpx.h""".split()
+# Those of a narrower purpose: a name comes from one only where no other header declares it.
+NARROW_HEADERS = set("""error.h execinfo.h fts.h ftw.h getopt.h ifaddrs.h libintl.h malloc.h
+mntent.h netinet/ether.h obstack.h pty.h resolv.h search.h shadow.h stdio_ext.h sys/auxv.h
+sys/ipc.h sys/mount.h sys/msg.h sys/ptrace.h sys/reboot.h sys/sem.h sys/shm.h sys/signalfd.h
+sys/swap.h sys/sysmacros.h sys/timerfd.h uchar.h ucontext.h utmp.h utmpx.h""".split())
 SCALARS = {"void": 0, "_Bool": 1, "char": 1, "signed char": 1,
            "unsigned char": 1, "short": 2, "unsigned short": 2, "int": 4,
            "unsigned int": 4, "long": 8, "unsigned long": 8, "long long": 8,
@@ -478,9 +485,9 @@ def header_declarations(clang, sdk, target, headers):
 
 def declaring_headers(primary, portable):
     """The headers that declare each name of `primary`: those that also declare it in
-    `portable`, then the rest, each preferred first. Preferred is one most of the
-    others include directly, as the base they share; then one whose
-    functions name it most; then one declaring fewest names. What <stddef.h>
+    `portable`, then the rest, each preferred first. Preferred is one of a wide
+    purpose; then one most of the others include directly, as the base they share; then one
+    whose functions name it most; then one declaring fewest names. What <stddef.h>
     declares comes from there."""
     candidates = {}
     for header, found in primary.items():
@@ -489,10 +496,12 @@ def declaring_headers(primary, portable):
     result = {kind: {} for kind in sorted(KINDS.values())}
     for name, headers in sorted(candidates.items()):
 
-        def rank(header, name=name, headers=headers):
+        wide = [h for h in headers if h not in NARROW_HEADERS] or headers
+
+        def rank(header, name=name, wide=wide):
             found = primary[header]
-            includers = sum(found["path"] in primary[other]["includes"] for other in headers)
-            return (header != "stddef.h", -includers, -found["names"][name][1], len(found["names"]), header)
+            includers = sum(found["path"] in primary[other]["includes"] for other in wide)
+            return (header != "stddef.h", header not in wide, -includers, -found["names"][name][1], len(found["names"]), header)
 
         headers = sorted(headers, key=rank)
         shared = [
@@ -618,8 +627,11 @@ def main():
 
 
 LINUX_HEADERS = [h for h in HEADERS if h != "sys/event.h"] + [
-    "sys/epoll.h", "sys/eventfd.h", "sys/inotify.h", "sys/prctl.h", "sys/sendfile.h",
-    "sys/sysinfo.h", "sys/vfs.h", "sys/random.h"]
+    "error.h", "libintl.h", "malloc.h", "mntent.h", "netinet/ether.h", "obstack.h", "pty.h",
+    "resolv.h", "shadow.h", "stdio_ext.h", "sys/auxv.h", "sys/epoll.h", "sys/eventfd.h",
+    "sys/inotify.h", "sys/prctl.h", "sys/random.h", "sys/sendfile.h", "sys/signalfd.h",
+    "sys/swap.h", "sys/sysinfo.h", "sys/sysmacros.h", "sys/timerfd.h", "sys/vfs.h", "uchar.h",
+    "ucontext.h", "utmp.h"]
 WINDOWS_HEADERS = """winsock2.h windows.h ws2tcpip.h wininet.h winhttp.h winternl.h
 shellapi.h shlobj.h objbase.h wincrypt.h bcrypt.h psapi.h tlhelp32.h iphlpapi.h""".split()
 CRT_HEADERS = "stdio.h stdlib.h string.h wchar.h math.h time.h process.h io.h errno.h locale.h ctype.h".split()

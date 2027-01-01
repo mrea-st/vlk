@@ -29,6 +29,10 @@ impl Platform {
     }
 }
 
+/// The structures that the declarations of Linux name by a typedef no header makes with the
+/// default feature macros.
+pub const EXTENSION_TYPES: [&str; 3] = ["Dl_info", "FTS64", "glob64_t"];
+
 /// What a header declares a name as.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Declared {

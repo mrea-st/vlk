@@ -71,14 +71,18 @@ void take_untagged(const UNTAGGED *what);
 class DefaultOutput(unittest.TestCase):
     def test_every_platform_writes_its_data_file(self):
         for platform in ["macos", "windows", "linux"]:
-            self.assertTrue(generator.default_output(platform).is_file(), platform)
+            self.assertTrue((generator.PROTOTYPES / f"{platform}.source.json").is_file(), platform)
 
     def test_only_the_records_of_the_library_itself_are_opaque(self):
         for platform in ["macos", "windows", "linux"]:
-            targets = json.loads(generator.default_output(platform).read_text())["targets"]
-            for target, data in targets.items():
-                opaque = {name for name, record in data["records"].items() if record["opaque"]}
-                internal = {name for name in data["records"] if generator.internal(name, target)}
+            targets = json.loads((generator.PROTOTYPES / f"{platform}.source.json").read_text())["targets"]
+            for target in targets:
+                table = json.loads((generator.PROTOTYPES / f"{generator.table_name(platform, target)}.json").read_text())
+                records = {name.removeprefix("record "): record
+                           for name, record in table.items() if name.startswith("record ")}
+                self.assertTrue(records, target)
+                opaque = {name for name, record in records.items() if record["opaque"]}
+                internal = {name for name in records if generator.internal(name, target)}
                 self.assertEqual(opaque, internal, target)
 
 

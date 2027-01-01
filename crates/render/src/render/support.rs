@@ -1,6 +1,8 @@
 use super::function::code_names;
 use super::unit::{Definition, Definitions};
-use vlk_prototypes::prototypes::headers::{Declared, Platform, header, needed, portable_header};
+use vlk_prototypes::prototypes::headers::{
+    Declared, EXTENSION_TYPES, Platform, header, needed, portable_header,
+};
 
 /// The definition `body` of the helper `name`, for code that may already hold it.
 pub(super) fn guarded(name: &str, body: &str) -> String {
@@ -70,9 +72,12 @@ pub(super) fn definitions(
             included.push(header);
         }
     }
-    included[known..]
-        .iter()
+    let extensions = EXTENSION_TYPES
+        .into_iter()
+        .filter(|name| platform == Platform::Linux && names_in_code.contains(name));
+    (included[known..].iter())
         .map(|header| Definition::include(header))
+        .chain(extensions.map(Definition::incomplete))
         .collect()
 }
 
