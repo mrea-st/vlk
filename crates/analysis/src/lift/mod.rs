@@ -41,7 +41,7 @@ mod scan;
 mod testing;
 pub mod wasm;
 pub use scan::scan;
-pub(crate) use scan::{arm32_direct_transfers, direct_transfers};
+pub(crate) use scan::{arm32_direct_transfers, arm32_handlers, direct_transfers};
 mod stack_probes;
 mod stack_results;
 pub(crate) mod system_calls;

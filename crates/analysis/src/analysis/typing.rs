@@ -387,10 +387,16 @@ pub(crate) fn apply_void_return(ir: &mut FunctionIr, never_returns: bool) {
     {
         return;
     }
-    ir.declaration.ret_type = CType::Void;
-    ir.declaration
-        .params
-        .retain(|param| param.index != arch::RETURN);
+    let declaration = &mut ir.declaration;
+    declaration.ret_type = CType::Void;
+    // Arguments are passed in order, so one after it shows that the register holds one too.
+    let arguments = declaration.convention.arguments();
+    let passes = |param: &Param| param.index != arch::RETURN && arguments.contains(&param.index);
+    if declaration.stack_params.is_empty() && !declaration.params.iter().any(passes) {
+        declaration
+            .params
+            .retain(|param| param.index != arch::RETURN);
+    }
 }
 
 /// What the bits around a returned byte or half-word show of the result's width.

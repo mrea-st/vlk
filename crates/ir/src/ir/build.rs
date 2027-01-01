@@ -82,6 +82,14 @@ impl Expr {
     #[must_use]
     pub fn op(op: BinOp, width: u8, lhs: Expr, rhs: Expr) -> Self {
         let bits = u32::from(width);
+        let gone =
+            |expr: &Expr| !crate::ir::visit::reads_memory(expr) && !crate::ir::visit::faults(expr);
+        // As `or edx, -1` sets edx, whatever it holds.
+        let every = semantics::mask(bits);
+        if op == BinOp::Or && rhs.known_bits().is_some_and(|set| set & every == every) && gone(&lhs)
+        {
+            return Expr::number(every);
+        }
         if bits < 64 {
             let extended = |value: Expr| Expr::SignExtend {
                 value: Box::new(value),
@@ -111,8 +119,6 @@ impl Expr {
         {
             return Expr::Const(value, origin);
         }
-        let gone =
-            |expr: &Expr| !crate::ir::visit::reads_memory(expr) && !crate::ir::visit::faults(expr);
         match (op, &lhs, &rhs) {
             (
                 BinOp::Shl
@@ -135,7 +141,8 @@ impl Expr {
             // As `sbb rdx, rdx` starts, whatever rdx holds.
             (BinOp::Sub | BinOp::Xor, a, b) if a == b && gone(a) => Expr::number(0),
             (BinOp::And | BinOp::Or, a, b) if a == b => lhs.low(width),
-            (BinOp::Mul, Expr::Const(0, _), other) | (BinOp::Mul, other, Expr::Const(0, _))
+            (BinOp::Mul, Expr::Const(0, _), other)
+            | (BinOp::Mul | BinOp::And, other, Expr::Const(0, _))
                 if gone(other) =>
             {
                 Expr::number(0)

@@ -182,6 +182,9 @@ pub struct Facts {
     /// hands the register on, or else only stores it.
     #[serde(skip)]
     pub unset: Memo<(u64, RegisterIndex, bool), bool>,
+    /// The functions that the processor itself enters.
+    #[serde(skip)]
+    pub handlers: OnceLock<FxHashSet<u64>>,
     /// Whether callers keep values in registers they know a function to leave alone.
     #[serde(skip)]
     pub values_stay_over_calls: OnceLock<bool>,

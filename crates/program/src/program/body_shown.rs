@@ -123,6 +123,7 @@ impl Callees {
 /// What a function does on its paths with a register as it was on entry.
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EnteredFirst {
+    /// It returns with it, or calls a function that is not known while it holds that.
     pub returned: bool,
     /// The functions it calls while the register still holds that.
     pub handed: Box<[u64]>,

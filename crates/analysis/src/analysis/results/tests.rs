@@ -1123,3 +1123,84 @@ fn a_function_that_returns_what_an_unknown_call_left_may_return_two_registers() 
         );
     }
 }
+
+#[test]
+fn a_value_a_call_takes_on_another_path_is_not_set_for_the_return() {
+    use vlk_arch::arch::RETURN;
+    use vlk_types::types::{CallKind, Convention};
+    let isa = vlk_base::target::Isa::AArch64;
+    let call = || {
+        Stmt::from(Call {
+            target: Some(0x1000),
+            outputs: vlk_ir::ir::fallback_call_outputs(Convention::Aapcs64, isa, None),
+            ..Call::new(CallKind::Invoke, Convention::Aapcs64)
+        })
+    };
+    let blocks = |taken: Vec<Stmt>| {
+        let zero = Expr::number(0);
+        let branch = Stmt::branch_if(vlk_ir::ir::Cond::Eq, 64, Expr::reg(9, 64), zero, 2);
+        let sets = assign(RETURN, Expr::reg(8, 64));
+        [
+            vec![sets, branch],
+            taken,
+            vec![Stmt::ret(Expr::reg(RETURN, 64))],
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(index, stmts)| Block {
+            start: index as u64,
+            stmts,
+        })
+        .collect::<Vec<_>>()
+    };
+    assert!(!super::returns_value(isa, &blocks(vec![call()])));
+    let cleared = assign(RETURN, Expr::number(0));
+    assert!(super::returns_value(isa, &blocks(vec![cleared, call()])));
+}
+
+#[test]
+fn a_register_handed_to_an_unknown_function_is_no_argument_where_no_caller_sets_it() {
+    let nothing = |before: u32| {
+        // cbz x9, 0x14; stp x29, x30, [sp, #-16]!; blr x9; ldp x29, x30, [sp], #16; ret; ret
+        // stp x29, x30, [sp, #-16]!; `before`; bl 0; mov x0, #1; ldp x29, x30, [sp], #16; ret
+        // nop; ret
+        let code = [
+            0xb400_00a9_u32,
+            0xa9bf_7bfd,
+            0xd63f_0120,
+            0xa8c1_7bfd,
+            0xd65f_03c0,
+            0xd65f_03c0,
+            0xa9bf_7bfd,
+            before,
+            0x97ff_fff8,
+            0xd280_0020,
+            0xa8c1_7bfd,
+            0xd65f_03c0,
+            0xd503_201f,
+            0xd65f_03c0,
+        ];
+        let bytes: Vec<u8> = code.iter().flat_map(|word| word.to_le_bytes()).collect();
+        let end = bytes.len() as u64;
+        let isa = vlk_base::target::Isa::AArch64;
+        let mut image = vlk_loader::loader::Image::from_code(isa, 0, bytes);
+        for (addr, end) in [(0, 0x18), (0x18, 0x34), (0x34, end)] {
+            let function = vlk_loader::loader::Function {
+                addr,
+                size: Some(end - addr),
+                size_estimated: false,
+                name: None,
+                aliases: Vec::new(),
+                library: None,
+                sources: Vec::new(),
+            };
+            image.functions.insert(addr, function);
+        }
+        let program = vlk_program::program::Program::new(image);
+        super::left_alone::passes_nothing(&program, 0)
+    };
+    // bl 0x34
+    assert!(nothing(0x9400_0006));
+    // mov x0, #5
+    assert!(!nothing(0xd280_00a0));
+}

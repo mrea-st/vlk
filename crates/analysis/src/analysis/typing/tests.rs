@@ -1248,6 +1248,29 @@ fn a_risc_v_function_with_effects_may_return_its_first_argument_at_either_width(
 }
 
 #[test]
+fn a_function_of_no_result_keeps_the_first_argument_before_a_second() {
+    let parameters = |registers: &[RegisterIndex]| {
+        let mut ir = FunctionIr::single_block(
+            Isa::Arm32,
+            vec![
+                Stmt::store(Expr::number(0x2000_0000), Expr::reg(1, 32), 4),
+                Stmt::ret(Expr::reg(0, 32)),
+            ],
+        );
+        let params = registers.iter().map(|register| {
+            vlk_types::types::Param::new(*register, format!("a{register}"), CType::int(4, true))
+        });
+        ir.declaration.params = params.collect();
+        apply_void_return(&mut ir, false);
+        assert_eq!(ir.declaration.ret_type, CType::Void);
+        let params = ir.declaration.params.iter();
+        params.map(|param| param.index).collect::<Vec<_>>()
+    };
+    assert_eq!(parameters(&[0, 1]), [0, 1]);
+    assert!(parameters(&[0]).is_empty());
+}
+
+#[test]
 fn a_bare_return_holds_a_result_only_where_the_first_argument_is_in_it() {
     // x86-64 returns in rax, which nothing has written.
     assert_eq!(returns_register(Isa::X86_64), CType::Void);

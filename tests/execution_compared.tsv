@@ -579,7 +579,7 @@ objc_arm64_O2	8
 objc_arm64_O2_stripped	8
 objc_messages_arm64	30
 objc_messages_arm64e	30
-objc_messages_x86_64	33
+objc_messages_x86_64	32
 objc_x86_64_O0	9
 objc_x86_64_O0_stripped	9
 objc_x86_64_O2	8

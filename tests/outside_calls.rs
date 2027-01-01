@@ -2123,11 +2123,7 @@ fn an_argument_put_back_for_the_return_is_returned() {
         let address = binary.find(name).unwrap().addr;
         let code = binary.decompile(address, None).unwrap();
         assert_eq!(code.contains("return a0;"), returned, "{code}");
-        assert_eq!(
-            code.contains(&format!(" {name}(int32_t a0")),
-            returned,
-            "{code}"
-        );
+        assert!(code.contains(&format!(" {name}(int32_t a0")), "{code}");
     }
 }
 

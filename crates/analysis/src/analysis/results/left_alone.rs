@@ -114,7 +114,8 @@ fn pass(found: &mut Entered, image: &Image, stmt: &Stmt) -> bool {
         StmtKind::Call(call) if call.args.is_none() => {
             match crate::lift::called(image, stmt) {
                 Some(target) => found.handed.push(target),
-                None => found.used = true,
+                // What takes it is not known: only the callers tell whether anything is there.
+                None => found.returned = true,
             }
             return true;
         }
@@ -235,7 +236,12 @@ fn by_itself(program: &Program, addr: u64) -> (FirstRegister, Depends) {
             continue;
         };
         called = true;
-        match (fate, super::declares_result(image, caller, RETURN)) {
+        let returns = if super::entered_by_processor(program, caller) {
+            Some(false)
+        } else {
+            super::declares_result(image, caller, RETURN)
+        };
+        match (fate, returns) {
             (Fate::Read, _) | (Fate::Returned, Some(true)) => {
                 read = true;
                 break;

@@ -169,3 +169,24 @@ fn the_first_part_of_an_address_makes_room_for_the_next() {
     let whole = Expr::bin(BinOp::Or, low(), Expr::number(0x1_0000));
     assert!(whole.same_origins(&Expr::address(0x1_2344)));
 }
+
+#[test]
+fn a_value_that_an_operation_replaces_is_not_read() {
+    let register = || Expr::reg(2, 64);
+    for (width, ones) in [(32, 0xffff_ffff), (64, u64::MAX)] {
+        let set = Expr::op(BinOp::Or, width, register(), Expr::number(u64::MAX));
+        assert_eq!(set, Expr::number(ones));
+    }
+    let part = Expr::op(BinOp::Or, 64, register(), Expr::number(0xffff_ffff));
+    assert!(matches!(part, Expr::Bin { .. }));
+    let cleared = Expr::op(BinOp::And, 32, register(), Expr::number(0));
+    assert_eq!(cleared, Expr::number(0));
+    // A load may fault, and is not left out.
+    let loaded = Expr::op(
+        BinOp::Or,
+        64,
+        Expr::load(register(), 8),
+        Expr::number(u64::MAX),
+    );
+    assert!(matches!(loaded, Expr::Bin { .. }));
+}

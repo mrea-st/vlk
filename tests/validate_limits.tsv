@@ -12,13 +12,13 @@ analysis::typing::apply_width_types	0	0	6
 import_arguments::mark_undecided	0	0	3
 passes::call_results::take_results_directly	0	0	13
 passes::call_results::undefine_unset_reads	0	0	20
-passes::coalesce::coalesce_copies	0	1	90
+passes::coalesce::coalesce_copies	0	9	90
 passes::coalesce::reuse_pointers	0	0	4
-passes::copies::copy_propagate	5	23	261
+passes::copies::copy_propagate	5	27	261
 passes::copies::inline_local_copies	10	1	114
 passes::copies::integer_expression_candidate	0	0	1
 passes::cse::cse	0	0	36
-passes::dce::dce	38	1	158
+passes::dce::dce	38	2	158
 passes::dce::drop_unset	0	0	16
 passes::deobfuscation::dispatcher	0	0	10
 passes::division::recover_divisions	0	16	4
@@ -26,10 +26,10 @@ passes::frame::drop_dead_frame_stores	17	2	60
 passes::frame::elide_callee_saves	12	1	137
 passes::frame_objects::place	0	0	6932
 passes::frame_slots::name_addresses	1	0	95
-passes::frame_slots::settle	87	70	137
+passes::frame_slots::settle	87	76	137
 passes::induction::count_stepped_loops	0	3	0
 passes::memory::forward_stored_values	220	32	73
-passes::memory::promote_frame_slots	16	87	41
+passes::memory::promote_frame_slots	16	90	41
 passes::parameters::drop_unused_parameter_outputs	7	0	2
 passes::parameters::fold_parameter_copies	76	8	7
 passes::parameters::keep_entry_values	0	0	12
@@ -41,5 +41,5 @@ passes::va_list::recover	11	0	26
 passes::word_arithmetic::join	2	40	0
 render::structure::merge_exits	0	0	64
 ssa::demand::narrow_partial_writes	3	0	38
-ssa::ranges::simplify	0	27	324
-ssa::split_variables	7	2	198
+ssa::ranges::simplify	0	31	324
+ssa::split_variables	7	11	198

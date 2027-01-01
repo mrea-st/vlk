@@ -20,12 +20,25 @@ pub(crate) fn ignored_by_callers(program: &Program, addr: u64) -> bool {
     let Some(shown) = body_shown::of_code(program, addr) else {
         return false;
     };
-    if shown.returns_value || callers(program, addr).is_empty() {
+    if callers(program, addr).is_empty() {
+        return entered_by_processor(program, addr);
+    }
+    if shown.returns_value {
         return false;
     }
     let result = Followed::integer(program.image());
     !reads(program, addr, result, &mut FxHashSet::default()).0
         || left_alone::passes_nothing(program, addr)
+}
+
+/// Whether the processor enters the function at `addr` on an exception or an interrupt: it
+/// passes it nothing, and gives every register back what it had once it returns.
+fn entered_by_processor(program: &Program, addr: u64) -> bool {
+    let image = program.image();
+    image.isa == Isa::Arm32
+        && (program.facts().handlers)
+            .get_or_init(|| crate::lift::arm32_handlers(image))
+            .contains(&addr)
 }
 
 /// Whether the known callers of `addr` all leave alone what it returns with in
@@ -752,6 +765,7 @@ fn reads(
                 // there.
                 let returns_other = || {
                     declares_result(program.image(), caller, result.register) == Some(false)
+                        || entered_by_processor(program, caller)
                         || followed && left_alone::passes_nothing(program, caller)
                 };
                 if returned && caller != addr && !returns_other() {
@@ -848,7 +862,8 @@ fn writes_result(blocks: &[Block]) -> bool {
 /// where the store needs none for it. What the lift computes of the value and
 /// nothing reads, as a flag, is no use of it.
 pub(super) fn returns_value(isa: Isa, blocks: &[Block]) -> bool {
-    let predecessors = vlk_ir::ir::cfg::Cfg::normal(blocks).predecessors;
+    let cfg = vlk_ir::ir::cfg::Cfg::normal(blocks);
+    let predecessors = &cfg.predecessors;
     let mut pending: Vec<_> = (0..blocks.len())
         .filter(|index| {
             matches!(
@@ -885,7 +900,7 @@ pub(super) fn returns_value(isa: Isa, blocks: &[Block]) -> bool {
         }
         let mut defined = false;
         let mut needed = handed_on.clone();
-        for stmt in blocks[index].stmts.iter().rev() {
+        for (position, stmt) in blocks[index].stmts.iter().enumerate().rev() {
             if matches!(&stmt.kind, StmtKind::Ret { .. }) {
                 continue;
             }
@@ -909,6 +924,7 @@ pub(super) fn returns_value(isa: Isa, blocks: &[Block]) -> bool {
                     && matches!(&stmt.kind, StmtKind::Assign { value, .. }
                     if !used || matches!(value, Expr::Const(value, _)
                         if vlk_arch::arch::stores_constant(isa, *value)))
+                    && !hands_on(blocks, &cfg, (index, position + 1))
                 {
                     return true;
                 }
@@ -929,6 +945,19 @@ pub(super) fn returns_value(isa: Isa, blocks: &[Block]) -> bool {
         }
     }
     false
+}
+
+/// Whether a path from `from`, a block and a position in it, gets to a call that may take as an
+/// argument what the return register holds there.
+fn hands_on(blocks: &[Block], cfg: &vlk_ir::ir::cfg::Cfg, from: (usize, usize)) -> bool {
+    returned::reaches(blocks, cfg, from, &|stmt| match stmt.call() {
+        Some(call)
+            if call.args.is_none() && call.convention.arguments().first() == Some(&RETURN) =>
+        {
+            Some(true)
+        }
+        _ => vlk_ir::ir::visit::statement_writes_register(stmt, RETURN).then_some(false),
+    })
 }
 
 /// Whether some caller of `addr` itself computes with what a call leaves in `register`.

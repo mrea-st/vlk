@@ -104,27 +104,55 @@ fn sweep(image: &Image, bytes: &[u8], base: u64) -> (Sweep, bool) {
     (sweep, true)
 }
 
-/// The vector table of an M-profile image, which opens its lowest section:
-/// the initial stack pointer, then the reset handler and the other handlers
-/// of the 15 system exceptions and the interrupts, each the Thumb address of
-/// code or zero where none is used. Returns where the table is, its size,
-/// and the handlers it gives, each with its Thumb bit.
+/// The functions that the processor itself enters, on a reset, an exception or an interrupt: the
+/// handlers of an M-profile vector table.
+pub(crate) fn handlers(image: &Image) -> FxHashSet<u64> {
+    let table = vector_table(image, &|at| executable(image, at));
+    let handlers = table.into_iter().flat_map(|(_, _, handlers)| handlers);
+    handlers.map(|handler| handler & !1).collect()
+}
+
+/// The vector table of an M-profile image, which opens its lowest section, or fills one of its
+/// own where the program keeps it elsewhere. Returns where the table is, its size, and the
+/// handlers it gives, each with its Thumb bit.
 fn vector_table(image: &Image, code: &dyn Fn(u64) -> bool) -> Option<(u64, u64, Vec<u64>)> {
-    const SYSTEM: usize = 15;
-    const MOST: usize = SYSTEM + 496;
-    let section = image
+    // The processor takes the address of a table that is aligned to this at least.
+    const ALIGNMENT: u64 = 128;
+    let mut sections: Vec<_> = image
         .sections
         .iter()
         .filter(|section| section.loaded && section.file_size > 0)
-        .min_by_key(|section| section.vaddr)?;
-    let bytes = image.bytes_from(section.vaddr, 4 * (MOST as u64 + 1))?;
+        .map(|section| (section.vaddr, section.size))
+        .collect();
+    sections.sort_unstable();
+    let (lowest, others) = sections.split_first()?;
+    vectors_at(image, lowest.0, code).or_else(|| {
+        others.iter().find_map(|&(start, size)| {
+            vectors_at(image, start, code)
+                .filter(|(_, filled, _)| start % ALIGNMENT == 0 && *filled == size)
+        })
+    })
+}
+
+/// The vector table at `start`: the initial stack pointer, then the reset handler and the other
+/// handlers of the 15 system exceptions and the interrupts, each the Thumb address of code or
+/// zero where none is used.
+fn vectors_at(
+    image: &Image,
+    start: u64,
+    code: &dyn Fn(u64) -> bool,
+) -> Option<(u64, u64, Vec<u64>)> {
+    const SYSTEM: usize = 15;
+    const MOST: usize = SYSTEM + 496;
+    let bytes = image.bytes_from(start, 4 * (MOST as u64 + 1))?;
     let mut words = bytes
         .as_chunks::<4>()
         .0
         .iter()
         .map(|word| image.value(word));
-    let stack = words.next()?;
-    if stack == 0 || stack & 3 != 0 || code(stack) {
+    // The processor clears the two lowest bits.
+    let stack = words.next()? & !3;
+    if stack == 0 || code(stack) {
         return None;
     }
     let entries: Vec<u64> = words
@@ -137,7 +165,7 @@ fn vector_table(image: &Image, code: &dyn Fn(u64) -> bool) -> Option<(u64, u64, 
     let mut handlers: Vec<u64> = entries.into_iter().filter(|entry| *entry != 0).collect();
     handlers.sort_unstable();
     handlers.dedup();
-    Some((section.vaddr, size, handlers))
+    Some((start, size, handlers))
 }
 
 /// What a sweep over the instructions of a section learns.
@@ -970,6 +998,19 @@ mod tests {
         code.extend(halves(&[0x2001, 0x4770, 0x4800, 0x4770, 0x1000, 0x0000]));
         let image = Image::from_code(vlk_base::target::Isa::Arm32, 0x1000, code.clone());
         assert_eq!(function_starts(&image, &code, 0x1000), [0x1041, 0x1045]);
+    }
+
+    #[test]
+    fn the_handlers_of_a_vector_table_are_entered_by_the_processor() {
+        // The stack, 15 handlers at 0x1040 | bx lr
+        let mut code: Vec<u8> = 0x2000_0fffu32.to_le_bytes().to_vec();
+        code.extend(0x1041u32.to_le_bytes().repeat(15));
+        code.extend(halves(&[0x4770, 0xbf00]));
+        let image = Image::from_code(vlk_base::target::Isa::Arm32, 0x1000, code.clone());
+        assert_eq!(handlers(&image), FxHashSet::from_iter([0x1040]));
+        code[4] = 0;
+        let image = Image::from_code(vlk_base::target::Isa::Arm32, 0x1000, code);
+        assert!(handlers(&image).is_empty());
     }
 
     #[test]

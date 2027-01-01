@@ -9,6 +9,7 @@ mod arm32;
 mod entries;
 pub(super) mod starts;
 pub(crate) use arm32::direct_transfers as arm32_direct_transfers;
+pub(crate) use arm32::handlers as arm32_handlers;
 #[cfg(test)]
 mod tests;
 mod x86;

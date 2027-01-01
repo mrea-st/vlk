@@ -458,6 +458,8 @@ pub(super) fn recover_for(
     let unset = |register, handed| {
         if handed {
             super::import_arguments::handed_unset(program, function.addr, register)
+                || register == vlk_arch::arch::RETURN
+                    && super::results::left_alone::passes_nothing(program, function.addr)
         } else {
             super::import_arguments::left_unset(program, function.addr, register)
         }
