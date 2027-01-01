@@ -1333,6 +1333,16 @@ fn the_distance_between_two_places_counted_from_one_is_a_number() {
     let distance = |from, to| super::algebraic(Expr::bin(BinOp::Sub, from, to));
     assert_eq!(distance(at(4, -17), at(4, -20)), Expr::number(3));
     assert_eq!(distance(Expr::reg(4, 64), at(4, -20)), Expr::number(20));
+    let less = |base, by| Expr::bin(BinOp::Sub, at(base, by), Expr::reg(6, 64));
+    assert_eq!(distance(at(4, -64), less(4, -64)), Expr::reg(6, 64));
+    assert_eq!(distance(at(4, -64), less(4, -80)), at(6, 16));
+    // Whole pages of a size, then the rest of it.
+    let part = |mask: u64| Expr::bin(BinOp::And, Expr::reg(6, 64), Expr::number(mask));
+    let pages = Expr::bin(BinOp::Sub, at(4, -64), part(!0xfff));
+    let all = Expr::bin(BinOp::Sub, pages, part(0xff0));
+    assert_eq!(distance(at(4, -64), all), part(!0xf));
+    let apart = Expr::bin(BinOp::Sub, at(4, -64), less(5, -64));
+    assert_eq!(super::algebraic(apart.clone()), apart);
     let halved = |from: i64| {
         let narrow = |by: i64| Expr::bin(BinOp::Add, Expr::reg(4, 32), Expr::number(by as u64));
         let apart = Expr::bin(BinOp::Sub, narrow(from), narrow(8));

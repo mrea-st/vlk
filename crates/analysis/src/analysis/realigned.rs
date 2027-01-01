@@ -37,7 +37,7 @@ pub(super) fn choose_alignment(ir: &mut FunctionIr) {
         return;
     }
     let sp = vlk_arch::arch::stack_pointer(ir.isa);
-    let mut roundings = ir.code.blocks.iter().enumerate().flat_map(|(block, code)| {
+    let roundings = ir.code.blocks.iter().enumerate().flat_map(|(block, code)| {
         (0..code.stmts.len()).filter_map(move |at| {
             let place = Place {
                 block,
@@ -46,7 +46,9 @@ pub(super) fn choose_alignment(ir: &mut FunctionIr) {
             Some((place, rounding(&code.stmts, at, sp)?))
         })
     });
-    let (Some((place, rounding)), None) = (roundings.next(), roundings.next()) else {
+    // Memory taken from the stack may be rounded as well, below the rounded frame.
+    let (taken, frame): (Vec<_>, Vec<_>) = roundings.partition(|(_, rounding)| rounding.taken);
+    let (([(place, rounding)], _) | ([], [(place, rounding)])) = (&frame[..], &taken[..]) else {
         return;
     };
     let rounded = rounding.multiple;
@@ -56,7 +58,7 @@ pub(super) fn choose_alignment(ir: &mut FunctionIr) {
         sp,
         narrow,
         multiple: rounded,
-        masked: rounding.masked.then_some(place),
+        masked: rounding.masked.then_some(*place),
         saved: Saved::default(),
     };
     if u64::from(rounded) > known
@@ -71,6 +73,8 @@ struct Rounding {
     multiple: u32,
     /// Whether it masks the stack pointer, or else adds what takes it to the multiple.
     masked: bool,
+    /// Whether it lowers the stack pointer by what is not known before.
+    taken: bool,
 }
 
 /// How the statement `at` of a block rounds the stack pointer down, by a mask or by the bits
@@ -97,6 +101,7 @@ fn rounding(stmts: &[Stmt], at: usize, sp: RegisterIndex) -> Option<Rounding> {
             return Some(Rounding {
                 multiple,
                 masked: true,
+                taken: super::allocations::subtracts(lhs),
             });
         }
         masked = lhs;
@@ -148,6 +153,7 @@ fn rounding(stmts: &[Stmt], at: usize, sp: RegisterIndex) -> Option<Rounding> {
             Some(Rounding {
                 multiple: mask + 1,
                 masked: false,
+                taken: false,
             })
         }
         _ => None,

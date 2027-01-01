@@ -135,6 +135,15 @@ done
 "${CC[@]}" $A64 -O2 -c "$CASES/c/l5_switch.c" -o "$OUT/l5_switch.o"
 ld.lld -m aarch64elf -e dense -o "$OUT/l5_switch.elf" "$OUT/l5_switch.o"
 
+# Memory of a computed size on the stack. This gcc takes it page by page.
+allocations="$CASES/c/allocations.c"
+"${CC[@]}" $A64 -O2 -c "$allocations" -o "$OUT/allocations_a64.o"
+"${CC[@]}" $X64 -O2 -c "$allocations" -o "$OUT/allocations_x64.o"
+"${CC[@]}" $X64 -O0 -c "$allocations" -o "$OUT/allocations0_x64.o"
+gcc "-ffile-prefix-map=$ROOT=." -O2 -c "$allocations" -o "$OUT/allocations_gcc_x64.o"
+aarch64-linux-gnu-gcc "-ffile-prefix-map=$ROOT=." -O2 -c "$allocations" -o "$OUT/allocations_gcc_a64.o"
+"${CC[@]}" --target=armv7a-linux-gnueabihf -O2 -c "$allocations" -o "$OUT/arm32/allocations.arm.O2.o"
+
 # Go function names from pclntab.
 for case in add probe; do
   name=go_probe; [ "$case" = add ] && name=go_stripped

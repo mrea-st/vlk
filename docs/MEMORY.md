@@ -4,7 +4,8 @@ Three operations read the loaded image: search for bytes, text or an integer (`-
 reads (`--read-memory`), and detection of standard constant tables and immediate groups
 (`--detect-constants`). All three return JSON in the CLI. The JavaScript methods `b.search`,
 `b.readMemory` and `b.detectConstants` also work through MCP's `vlk_run_script` tool. The last
-section describes how inlined copy, fill and string code prints as standard function calls.
+sections describe how inlined copy, fill and string code prints as standard function calls, and
+how memory taken from the stack prints.
 
 ## Search
 
@@ -156,3 +157,13 @@ provenance. The compiler fixtures cover `-O2` and `-O3` for x86-64 and AArch64, 
 debug information; rebuild them with
 `sh tests/scripts/make_library_function_fixtures.sh inline_functions` and the same with
 `string_functions`, which need cross compilers for both targets.
+
+## Memory taken from the stack
+
+Variable-length arrays and `alloca` lower the stack pointer by a size that the code computes. Such
+memory prints as `p = __builtin_alloca(size)`, and the other locals of the function as usual. The
+size is the one the code takes, which is rounded up to the alignment of the stack. Code that takes
+the memory page by page and touches each page prints as one call.
+
+Where a function moves its stack pointer in another way, such as to the stack of another task, its
+output starts from `vlk_entry_stack_pointer()` and counts from there.

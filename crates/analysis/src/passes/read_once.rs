@@ -13,7 +13,8 @@ use vlk_ir::ir::visit::{
     statement_reads_register, statement_writes_register,
 };
 use vlk_ir::ir::{
-    BinOp, Call, Expr, FunctionIr, Operation, Stmt, StmtKind, TEMP_BASE, VALUE_BASE, VARIABLE_BASE,
+    BinOp, Call, Expr, FunctionIr, MachineInstruction, Operation, Stmt, StmtKind, TEMP_BASE,
+    VALUE_BASE, VARIABLE_BASE,
 };
 use vlk_types::types::CType;
 
@@ -135,6 +136,17 @@ fn fold(ir: &mut FunctionIr, frame_loads: FrameLoads, declared: &FxHashSet<Regis
                 continue;
             }
             super::simplify::cancel_in_comparisons(&mut folded);
+            // A size taken in two steps may be one again.
+            if let StmtKind::Machine {
+                instruction: MachineInstruction::Allocate,
+                inputs,
+                ..
+            } = &mut folded.kind
+            {
+                for size in inputs {
+                    *size = super::simplify::algebraic(size.clone());
+                }
+            }
             // A register or constant in place of a variable is as short as that.
             let longer = !matches!(value, Expr::Reg { .. } | Expr::Const(..));
             if longer && !readable(&folded, sp) {

@@ -1,4 +1,5 @@
 pub(crate) mod abi;
+mod allocations;
 mod body_shown;
 pub(crate) mod call_arguments;
 mod call_return;

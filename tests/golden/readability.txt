@@ -1,4 +1,9 @@
 # fixture: function lines, prelude lines, declared variables, casts, register names, unsigned comments, traps, gotos, indirect calls, unknown values, deepest nesting summed over functions
+allocations0_x64.o: 61 lines, 6 prelude lines, 12 variables, 12 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 2 nesting
+allocations_a64.o: 62 lines, 7 prelude lines, 17 variables, 11 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 1 unknowns, 2 nesting
+allocations_gcc_a64.o: 71 lines, 8 prelude lines, 23 variables, 15 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 2 nesting
+allocations_gcc_x64.o: 60 lines, 7 prelude lines, 18 variables, 17 casts, 2 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 1 unknowns, 2 nesting
+allocations_x64.o: 97 lines, 6 prelude lines, 27 variables, 31 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 3 nesting
 alt.o: 12 lines, 3 prelude lines, 1 variables, 4 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 1 nesting
 apple_narrow_arguments_arm64.o: 16 lines, 3 prelude lines, 0 variables, 4 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 0 nesting
 apple_object_references_arm64.o: 22 lines, 8 prelude lines, 0 variables, 1 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 0 nesting
@@ -7,6 +12,7 @@ arm32/aggregate_abi.arm.O0.elf: 225 lines, 16 prelude lines, 139 variables, 116 
 arm32/aggregate_abi.arm.O2.elf: 213 lines, 16 prelude lines, 129 variables, 110 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 0 nesting
 arm32/aggregate_abi.thumb.O0.elf: 267 lines, 16 prelude lines, 164 variables, 136 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 0 nesting
 arm32/aggregate_abi.thumb.O2.elf: 254 lines, 16 prelude lines, 155 variables, 143 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 0 nesting
+arm32/allocations.arm.O2.o: 71 lines, 7 prelude lines, 25 variables, 15 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 2 unknowns, 2 nesting
 arm32/alt_names.arm.O0.elf: 12 lines, 3 prelude lines, 2 variables, 2 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 1 nesting
 arm32/alt_names.arm.O2.elf: 13 lines, 3 prelude lines, 2 variables, 6 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 1 nesting
 arm32/alt_names.thumb.O0.elf: 12 lines, 3 prelude lines, 2 variables, 2 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 1 nesting
@@ -1485,9 +1491,9 @@ objc_arm64_O0: 41 lines, 10 prelude lines, 0 variables, 5 casts, 0 registers, 0 
 objc_arm64_O0_stripped: 41 lines, 10 prelude lines, 0 variables, 5 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 0 nesting
 objc_arm64_O2: 36 lines, 7 prelude lines, 0 variables, 4 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 0 nesting
 objc_arm64_O2_stripped: 36 lines, 7 prelude lines, 0 variables, 4 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 0 nesting
-objc_messages_arm64: 245 lines, 40 prelude lines, 34 variables, 35 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 2 indirect calls, 0 unknowns, 3 nesting
-objc_messages_arm64e: 245 lines, 40 prelude lines, 34 variables, 35 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 2 indirect calls, 0 unknowns, 3 nesting
-objc_messages_x86_64: 262 lines, 39 prelude lines, 38 variables, 30 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 1 indirect calls, 0 unknowns, 4 nesting
+objc_messages_arm64: 275 lines, 42 prelude lines, 42 variables, 42 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 2 indirect calls, 0 unknowns, 5 nesting
+objc_messages_arm64e: 275 lines, 42 prelude lines, 42 variables, 42 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 2 indirect calls, 0 unknowns, 5 nesting
+objc_messages_x86_64: 285 lines, 41 prelude lines, 40 variables, 31 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 1 indirect calls, 0 unknowns, 5 nesting
 objc_x86_64_O0: 41 lines, 10 prelude lines, 0 variables, 5 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 0 nesting
 objc_x86_64_O0_stripped: 41 lines, 10 prelude lines, 0 variables, 5 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 0 nesting
 objc_x86_64_O2: 36 lines, 7 prelude lines, 0 variables, 4 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 0 nesting
@@ -1845,10 +1851,10 @@ riscv64/tail_indirect.O0.elf: 11 lines, 3 prelude lines, 1 variables, 2 casts, 0
 riscv64/tail_indirect.O2.elf: 11 lines, 3 prelude lines, 1 variables, 2 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 0 nesting
 riscv64/tail_indirect.O2.nodebug.elf: 8 lines, 3 prelude lines, 0 variables, 2 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 1 indirect calls, 0 unknowns, 0 nesting
 rust_demo: 50900 lines, 3724 prelude lines, 9693 variables, 11340 casts, 3 registers, 0 unsigned, 33 traps, 733 gotos, 110 indirect calls, 21 unknowns, 1383 nesting
-rust_demo_arm64: 46368 lines, 4347 prelude lines, 9437 variables, 8749 casts, 0 registers, 0 unsigned, 31 traps, 765 gotos, 111 indirect calls, 24 unknowns, 1369 nesting
+rust_demo_arm64: 46368 lines, 4352 prelude lines, 9437 variables, 8751 casts, 0 registers, 0 unsigned, 31 traps, 765 gotos, 111 indirect calls, 24 unknowns, 1369 nesting
 rust_probe: 50900 lines, 3724 prelude lines, 9693 variables, 11340 casts, 3 registers, 0 unsigned, 33 traps, 733 gotos, 110 indirect calls, 21 unknowns, 1383 nesting
-rust_probe_arm64: 46368 lines, 4347 prelude lines, 9437 variables, 8749 casts, 0 registers, 0 unsigned, 31 traps, 765 gotos, 111 indirect calls, 24 unknowns, 1369 nesting
-rust_probe_arm64_stripped: 46332 lines, 4042 prelude lines, 9419 variables, 8730 casts, 0 registers, 0 unsigned, 31 traps, 765 gotos, 111 indirect calls, 26 unknowns, 1369 nesting
+rust_probe_arm64: 46368 lines, 4352 prelude lines, 9437 variables, 8751 casts, 0 registers, 0 unsigned, 31 traps, 765 gotos, 111 indirect calls, 24 unknowns, 1369 nesting
+rust_probe_arm64_stripped: 46332 lines, 4047 prelude lines, 9419 variables, 8732 casts, 0 registers, 0 unsigned, 31 traps, 765 gotos, 111 indirect calls, 26 unknowns, 1369 nesting
 rust_probe_stripped: 50674 lines, 3468 prelude lines, 9519 variables, 11351 casts, 3 registers, 0 unsigned, 33 traps, 730 gotos, 110 indirect calls, 21 unknowns, 1382 nesting
 seh.O0.dll: 92 lines, 8 prelude lines, 15 variables, 11 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 0 nesting
 seh.O2.dll: 66 lines, 8 prelude lines, 4 variables, 2 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 0 nesting

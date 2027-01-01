@@ -651,6 +651,13 @@ pub(super) fn render(
             output(0)
         ),
         MachineInstruction::Kept { .. } => String::new(),
+        MachineInstruction::Allocate => {
+            let to = match ctx.known(outputs[0].index).pointer {
+                Some(_) => "",
+                None => "(uintptr_t)",
+            };
+            return assign(0, format!("{to}__builtin_alloca({})", input(0)));
+        }
         MachineInstruction::VaStart(_)
         | MachineInstruction::VaCopy(_)
         | MachineInstruction::VaEnd(_) => {

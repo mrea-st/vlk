@@ -24,7 +24,8 @@
 
 ## Searching and comparing
 
-- [Memory queries](MEMORY.md): byte search, typed reads and standard constants.
+- [Memory queries](MEMORY.md): byte search, typed reads, standard constants, and memory functions and
+  stack memory in the output.
 - [Indicators](IOCS.md): URLs, domains, addresses, paths and registry keys.
 - [Similar functions](SIMILARITY.md)
 - [Program comparison](COMPARISON.md): differences between two versions, and copying annotations.

@@ -1067,7 +1067,10 @@ fn library_declarations_agree_with_system_headers() {
     // arguments converted and the rest passed as they are.
     let code = printed("run_clean");
     assert!(code.contains("#include <unistd.h>"), "{code}");
-    assert!(code.contains("return execle(path, path, 0, a1);"), "{code}");
+    assert!(
+        code.contains("return execle(path, path, (const char *)0, a1);"),
+        "{code}"
+    );
     let code = printed("wait_signal");
     assert!(
         code.contains("pthread_condattr_init((pthread_condattr_t *)"),

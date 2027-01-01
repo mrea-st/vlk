@@ -1552,6 +1552,9 @@ pub enum MachineInstruction {
     },
     /// Wakes as many of those that sleep on the first input as the second says: how many.
     WasmNotify,
+    /// No instruction of the code but what several do: takes as many bytes of the stack as
+    /// the input says, which stay until the function returns. The output is where they start.
+    Allocate,
     /// `va_start`, as [`va_list::Start`] describes its inputs.
     VaStart(va_list::Start),
     /// `va_arg`, as [`va_list::Arg`] describes its input and output.
@@ -1688,6 +1691,7 @@ impl MachineInstruction {
             | Self::Rdtscp
             | Self::ReadFlags
             | Self::WriteFlags
+            | Self::Allocate
             | Self::WasmMemory { grow: false } => MachineAccess::None,
         }
     }
@@ -1750,6 +1754,7 @@ impl MachineInstruction {
             | Self::ReadFlags
             | Self::WriteFlags
             | Self::WasmMemory { .. }
+            | Self::Allocate
             | Self::VaStart(_)
             | Self::VaArg(_)
             | Self::VaCopy(_)

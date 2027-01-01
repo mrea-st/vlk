@@ -1,4 +1,8 @@
 fixture	compared
+allocations0_x64.o	5
+allocations_a64.o	4
+allocations_gcc_a64.o	5
+allocations_x64.o	5
 alt.o	2
 apple_narrow_arguments_arm64.o	4
 apple_object_references_arm64.o	2

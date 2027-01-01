@@ -27,10 +27,17 @@ pub fn types(ir: &FunctionIr) -> BTreeMap<RegisterIndex, CType> {
     )
 }
 
-/// Whether structure recovery found `index` to point to one of its structures where the
-/// target's pointers are no wider than 32 bits, so the register holding it is as wide
-/// as a pointer.
+/// Whether `index` is known to hold an address where the target's pointers are no wider than
+/// 32 bits, so the register holding it is as wide as a pointer: structure recovery found it
+/// to point to one of its structures, or it is memory of the stack.
 fn recovered_pointer(ir: &FunctionIr, index: RegisterIndex) -> bool {
+    let allocated = |stmt: &vlk_ir::ir::Stmt| {
+        matches!(&stmt.kind, StmtKind::Machine {
+            instruction: vlk_ir::ir::MachineInstruction::Allocate,
+            outputs,
+            ..
+        } if outputs[0].index == index)
+    };
     vlk_arch::arch::pointer_bytes(ir.isa) == 4
         && (ir
             .types
@@ -41,7 +48,8 @@ fn recovered_pointer(ir: &FunctionIr, index: RegisterIndex) -> bool {
                 .types
                 .structures
                 .iter()
-                .any(|structure| structure.elements.contains(&index)))
+                .any(|structure| structure.elements.contains(&index))
+            || (ir.code.blocks.iter()).any(|block| block.stmts.iter().any(allocated)))
 }
 
 /// A float when float operations compute or read it, a pointer when it addresses
@@ -199,6 +207,11 @@ pub fn variable_types(
                     }
                 }
             }
+            StmtKind::Machine {
+                instruction: vlk_ir::ir::MachineInstruction::Allocate,
+                outputs,
+                ..
+            } => uses.of(outputs[0].index).seen = true,
             StmtKind::Machine { outputs, .. } => {
                 if let Some((addr, accessed)) = stmt.machine_memory() {
                     uses.address(addr, accessed.element);

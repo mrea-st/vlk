@@ -1143,6 +1143,7 @@ pub(super) fn lift_function(program: &Program, function: &Function) -> Result<Li
     clear_direction(&mut ir);
     super::extensions::apply(image, &mut ir);
     super::realigned::choose_alignment(&mut ir);
+    super::allocations::recover(&mut ir);
     super::extensions::narrow_stack_reads(image, &mut ir);
     add_indirect_result_parameter(&mut ir);
     add_returned_parameters(&mut ir);

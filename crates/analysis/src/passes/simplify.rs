@@ -1267,6 +1267,7 @@ pub fn algebraic(expr: Expr) -> Expr {
             }
             BinOp::Sub if **lhs == Expr::number(0) => negated_twice(rhs),
             BinOp::Sub => distance(lhs, rhs),
+            BinOp::Add => parts_of_one(lhs, rhs),
             BinOp::And => kept_or_none(lhs, rhs)
                 .or_else(|| kept_or_none(rhs, lhs))
                 .or_else(|| masked(lhs, rhs.known_bits()?)),
@@ -1297,11 +1298,64 @@ fn negated_twice(rhs: &Expr) -> Option<Expr> {
     }
 }
 
-/// The distance between two places counted from one.
+/// The distance between two places counted from one, the second also less other values: `x - (x - y)`.
 fn distance(lhs: &Expr, rhs: &Expr) -> Option<Expr> {
     let ((base, start), (other, end)) = (split_offset(lhs), split_offset(rhs));
-    let by = start.wrapping_sub(end);
-    (base == other && !vlk_ir::ir::visit::reads_memory(base)).then_some(Expr::number(by as u64))
+    if vlk_ir::ir::visit::reads_memory(base) {
+        return None;
+    }
+    let mut by = start.wrapping_sub(end);
+    let (mut other, mut taken) = (other, None);
+    while base != other {
+        let Expr::Bin {
+            op: BinOp::Sub,
+            lhs,
+            rhs: less,
+            ..
+        } = other
+        else {
+            return None;
+        };
+        let less = less.as_ref().clone();
+        taken = Some(match taken {
+            Some(taken) => algebraic(Expr::bin(BinOp::Add, less, taken)),
+            None => less,
+        });
+        let (from, further) = split_offset(lhs);
+        by = by.wrapping_sub(further);
+        other = from;
+    }
+    let by = Expr::number(by as u64);
+    Some(match taken {
+        Some(taken) if by == Expr::number(0) => taken,
+        Some(taken) => Expr::bin(BinOp::Add, taken, by),
+        None => by,
+    })
+}
+
+/// The sum of two parts of a value that share no bit as one part of it.
+fn parts_of_one(lhs: &Expr, rhs: &Expr) -> Option<Expr> {
+    fn part(expr: &Expr) -> Option<(&Expr, u64)> {
+        let Expr::Bin {
+            op: BinOp::And,
+            lhs,
+            rhs,
+            ..
+        } = expr
+        else {
+            return None;
+        };
+        let kept = rhs.known_bits()?;
+        Some(part(lhs).map_or((lhs, kept), |(value, inner)| (value, inner & kept)))
+    }
+    let ((value, kept), (other, also)) = (part(lhs)?, part(rhs)?);
+    (value == other && kept & also == 0 && !vlk_ir::ir::visit::reads_memory(value)).then(|| {
+        algebraic(Expr::bin(
+            BinOp::And,
+            value.clone(),
+            Expr::number(kept | also),
+        ))
+    })
 }
 
 /// `x | ((x >> k) & m) << k` sets only bits of `x` that `x` sets: `x`.

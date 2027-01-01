@@ -29,6 +29,9 @@ use vlk_ir::ir::{self, Block, Expr, FunctionIr, RegRef, Stmt, StmtKind};
 use vlk_types::types::Registers;
 
 pub const STACK_TOP: u64 = 0x7fff_ff00_0000;
+/// How much of the stack a function may take by sizes it computes, less than the stacks of
+/// real threads have.
+const ALLOCATABLE: u64 = 1 << 20;
 
 #[must_use]
 pub fn stack_top(isa: vlk_base::target::Isa) -> u64 {
@@ -238,6 +241,9 @@ struct Interpreter<'a> {
     blocks: &'a [Block],
     block_indices_by_address: FxHashMap<u64, usize>,
     result_extensions: &'a vlk_ir::ir::ResultExtensions,
+    /// Below what the function took of the stack by the sizes it computed, in memory apart
+    /// from its frame.
+    allocated: u64,
 }
 
 /// Supplies raw instruction outputs in their declared order. For `WriteFlags`,
@@ -371,6 +377,7 @@ impl<'a> Interpreter<'a> {
             blocks: &ir.code.blocks,
             block_indices_by_address: vlk_ir::ir::cfg::index(&ir.code.blocks),
             result_extensions: &ir.calls.result_extensions,
+            allocated: allocatable(ir.isa).end,
         }
     }
 }
@@ -389,8 +396,13 @@ fn memory_outside_stack(
 /// Whether an address is in the stack of a function that is run.
 #[must_use]
 pub fn in_stack(addr: u64, isa: vlk_base::target::Isa) -> bool {
-    let entry = entry_stack(isa);
-    (entry - vlk_arch::arch::STACK_SPAN..entry + vlk_arch::arch::STACK_SPAN).contains(&addr)
+    (allocatable(isa).start..entry_stack(isa) + vlk_arch::arch::STACK_SPAN).contains(&addr)
+}
+
+/// Where the memory is that a function takes of the stack by sizes it computes, below any frame.
+fn allocatable(isa: vlk_base::target::Isa) -> std::ops::Range<u64> {
+    let end = entry_stack(isa) - vlk_arch::arch::STACK_SPAN;
+    end - ALLOCATABLE..end
 }
 
 #[must_use]
@@ -720,6 +732,16 @@ impl Interpreter<'_> {
         let mut arguments = Vec::new();
         for input in inputs {
             arguments.push(self.machine.eval(input)?);
+        }
+        if *instruction == vlk_ir::ir::MachineInstruction::Allocate {
+            self.allocated = self
+                .allocated
+                .checked_sub(arguments[0])
+                .map(|start| start & !0xf)
+                .filter(|start| *start >= allocatable(self.machine.isa).start)
+                .ok_or("takes more memory than the stack has")?;
+            self.machine.assign(outputs[0], self.allocated);
+            return Ok(());
         }
         let mut values = (self.source)(*instruction, &arguments)?;
         if values.len() != outputs.len() {

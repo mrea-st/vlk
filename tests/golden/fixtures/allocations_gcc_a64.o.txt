@@ -1,0 +1,122 @@
+# allocations_gcc_a64.o: elf aarch64 no entry, 8 functions, 3 lift failures, 0 unsupported, 0 gotos
+0x0 232 reversed symtab,unwind
+0xf0 188 either symtab,unwind
+0x1b0 188 below symtab,unwind
+0x270 264 scoped symtab,unwind
+0x380 204 aligned symtab,unwind
+0x1000 16 __stack_chk_fail plt
+0x1010 16 fill plt
+0x1020 16 nine plt
+/* vlk prelude */
+#include <stdint.h>
+
+extern uint8_t __stack_chk_guard; /* address: 0x2000 */
+
+uint64_t fill();
+uint64_t nine();
+/* end vlk prelude */
+
+== 0x0 reversed
+-- decompile
+/* vlk pseudo-C: reversed @ 0x0 */
+/* ref: 0x2000 .extern */
+int32_t reversed(uint32_t *a0, uint32_t a1) {
+    uint64_t v4 = ((uint64_t)(a1 + 1) << 2) + 15;
+    uint32_t *v3 = __builtin_alloca(v4 & 0x7fffffff0);
+    if (a1 == 0) {
+        return 0;
+    }
+    uint32_t v7 = a1 - 1;
+    while (v7 != 0xffffffff) {
+        uint64_t v8 = v7;
+        int32_t v9 = *a0;
+        ++a0;
+        --v7;
+        v3[v8] = v9;
+    }
+    uint32_t v15 = 0;
+    int32_t v11 = 0;
+    while (a1 != v15) {
+        uint64_t v12 = v15;
+        ++v15;
+        v11 = (uint32_t)v11 * 3 + v3[v12];
+    }
+    return v11;
+}
+-- references
+0x2000 .extern
+
+== 0xf0 either
+-- decompile
+/* vlk pseudo-C: either @ 0xf0 */
+/* ref: 0x2000 .extern */
+/* struct: a0 +0x0:uint8_t */
+int32_t either(int64_t a0, uint64_t a1) {
+    void *v4 = &__stack_chk_guard;
+    uint8_t *v3 = (uint8_t *)a0;
+    if (a1 <= 255) {
+        v4 = 0;
+        v3 = __builtin_alloca(a1 + 0x10 & 0xfff0);
+    }
+    *v3 = 1;
+    uint32_t v8 = /* unknown call arguments */ fill(v3, a1, v4, 0);
+    return *v3 + v8;
+}
+-- references
+0x2000 .extern
+
+== 0x1b0 below
+-- decompile
+/* vlk pseudo-C: below @ 0x1b0 */
+/* ref: 0x2000 .extern */
+int64_t below(uint64_t a0) {
+    int64_t v3 = (uintptr_t)__builtin_alloca(a0 + 0xf & 0xfffffffffffffff0);
+    return nine(1, 2, 3, 4, 5, 6, 7, 8, v3);
+}
+-- references
+0x2000 .extern
+
+== 0x270 scoped
+-- decompile
+/* vlk pseudo-C: scoped @ 0x270 */
+/* ref: 0x2000 .extern */
+int32_t scoped(uint64_t a0, int64_t a1) {
+    uint64_t v7 = a0 + 16;
+    int64_t v2 = v7 & 0xffffffffffff0000;
+    int64_t v12 = v7 & 0xfffffffffffffff0 & 0xffff;
+    int64_t v3 = (uintptr_t)__builtin_alloca((int64_t)((uint64_t)v2 + v12));
+    uint32_t v17 = /* unknown call arguments */ fill(v3, a0, v12, &__stack_chk_guard, v2);
+    int64_t v6 = (uintptr_t)__builtin_alloca((int64_t)((uint64_t)a1 + 0x10) & 0xfffffffffffffff0);
+    return (uint32_t)/* unknown call arguments */ fill(v6, a1) + v17;
+}
+-- references
+0x2000 .extern
+
+== 0x380 aligned
+-- decompile
+/* vlk pseudo-C: aligned @ 0x380 */
+/* ref: 0x2000 .extern */
+int32_t aligned(int64_t a0) {
+    _Alignas(16) uint8_t local_0[0x41]; /* [sp-61] */
+
+    uint64_t v6 = (uint64_t)a0 + 63;
+    int64_t v2 = v6 & 0xffffffffffff0000;
+    int64_t v10 = v6 & 0xfffffffffffffff0 & 0xffff;
+    uint64_t v3 = (uintptr_t)__builtin_alloca((int64_t)((uint64_t)v2 + v10));
+    uint32_t v5 = fill((uintptr_t)(local_0) & 0xffffffffffffffc0, 64, v10, v2, 0);
+    return v5 + (uint32_t)/* unknown call arguments */ fill(v3 + 15 & 0xffffffffffffffc0, a0);
+}
+-- references
+0x2000 .extern
+
+== 0x1000 __stack_chk_fail
+-- decompile
+error: function at 0x1000: the function's bytes are outside the file
+
+== 0x1010 fill
+-- decompile
+error: function at 0x1010: the function's bytes are outside the file
+
+== 0x1020 nine
+-- decompile
+error: function at 0x1020: the function's bytes are outside the file
