@@ -274,6 +274,44 @@ fn itanium_type_information_inside_a_list_of_bases_is_not_read() {
 }
 
 #[test]
+fn a_class_may_derive_from_one_of_another_library() {
+    const TABLE: u64 = 0x9000;
+    const COPY: u64 = 0xa000;
+    let name = u64::from_le_bytes(*b"3Abc\0\0\0\0");
+    let base = "_ZTISt9exception".to_owned();
+    for copied in [false, true] {
+        let pointer = if copied { COPY } else { 0 };
+        // Its name, its type information, and a table with a method of the base in the middle.
+        let words = [name, TABLE, 0x2000, pointer, 0, 0x2008, 0x1000, 0, 0x1008];
+        let mut image = made_up(&words);
+        let table = "_ZTVN10__cxxabiv120__si_class_type_infoE".to_owned();
+        image.data_symbols.insert(TABLE - 16, table);
+        if copied {
+            image.data_symbols.insert(COPY, base.clone());
+        } else {
+            image.imports.insert(0x2018, base.clone());
+        }
+        let what = "_ZNKSt9exception4whatEv".to_owned();
+        image.imports.insert(0x2038, what);
+        let classes = itanium::read(&image);
+        let [class] = classes.as_slice() else {
+            panic!("{classes:?}");
+        };
+        assert_eq!(
+            (&*class.name, &*class.bases[0].name),
+            ("Abc", "std::exception")
+        );
+        let methods = &class.vtables[0].methods;
+        let addresses: Vec<_> = methods.iter().map(|method| method.address).collect();
+        assert_eq!(addresses, [0x1000, 0, 0x1008]);
+        assert_eq!(
+            methods[1].name.as_deref(),
+            Some("std::exception::what() const")
+        );
+    }
+}
+
+#[test]
 fn the_place_of_a_virtual_base_is_read_in_front_of_its_own_table() {
     const TABLE: u64 = 0x9000;
     let name = u64::from_le_bytes(*b"3Abc\0\0\0\0");

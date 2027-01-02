@@ -13,7 +13,8 @@ order. Method names missing from the binary are `null`. Secondary tables keep th
 thunks as method addresses. In linked images, RTTI also adds method entry points missing from
 symbols and unwind tables to the function list, with `rtti` as their source.
 
-Each base records its name, public access and whether inheritance is virtual. A fixed byte
+Each base records its name, public access and whether inheritance is virtual. A base or a method
+of another library is known by the symbol it is bound to; such a method has the address 0. A fixed byte
 offset is `offset`; an unknown offset is `null`. For Itanium virtual inheritance,
 `vtableOffset` is the signed byte displacement of the virtual-base offset entry from the
 address point, and `offset` gives the resulting offset when the primary tables agree. For MSVC
@@ -26,7 +27,7 @@ Class recovery supports 32-bit and 64-bit ELF and Mach-O Itanium descriptors (`_
 `__si_class_type_info`, `__vmi_class_type_info`), which must be identified by symbols or relocation
 or binding names, and PE MSVC complete object locators and class hierarchies on x86 and x64. MSVC
 names are decoded, templates included; a class whose name cannot be decoded, such as one local to a
-function, keeps its decorated name. Unrecognized or malformed descriptors are skipped.
+function, keeps the name that the file has. Unrecognized or malformed descriptors are skipped.
 
 ## Virtual calls
 

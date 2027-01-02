@@ -17,11 +17,39 @@ pub(crate) fn type_name(image: &Image, address: u64) -> Option<String> {
         };
         super::text(image, pointer)
     })?;
-    let mangled = format!("_ZTS{}", name.trim_start_matches('*'));
-    let demangled = crate::loader::demangle_name(&mangled);
-    demangled
-        .strip_prefix("typeinfo name for ")
-        .map(str::to_owned)
+    let name = name.trim_start_matches('*');
+    let demangled = crate::loader::demangle_name(&format!("_ZTS{name}"));
+    if let Some(name) = demangled.strip_prefix("typeinfo name for ") {
+        return Some(name.to_owned());
+    }
+    // Some names of closures are not known to the demangler. Those of classes begin with their
+    // length or what they are in.
+    (name.len() > 2
+        && name.starts_with(|c: char| c.is_ascii_digit() || "NZS".contains(c))
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"_.$".contains(&byte)))
+    .then(|| name.to_owned())
+}
+
+/// The class whose type information the word at `at` points to. That of a class of another library
+/// is known by its symbol alone: the one the word is bound to, or the one of the place where the
+/// dynamic linker puts a copy.
+fn pointed_type(
+    image: &Image,
+    names: &BTreeMap<u64, String>,
+    at: u64,
+    width: u64,
+) -> Option<String> {
+    let address = crate::loader::image_reads::word(image, at, width)?;
+    type_name(image, address).or_else(|| {
+        let symbol = names
+            .get(&at)
+            .or_else(|| image.data_symbols.get(&address))?;
+        crate::loader::demangle_name(symbol)
+            .strip_prefix("typeinfo for ")
+            .map(str::to_owned)
+    })
 }
 
 pub fn read(image: &Image) -> Vec<Class> {
@@ -66,7 +94,7 @@ fn descriptors(image: &Image, width: u64) -> BTreeMap<u64, Class> {
             let Some(name) = type_name(image, address) else {
                 continue;
             };
-            let Some(bases) = bases(image, address, width, inheritance, &mut listed) else {
+            let Some(bases) = bases(image, &names, address, width, inheritance, &mut listed) else {
                 continue;
             };
             classes.insert(
@@ -108,6 +136,7 @@ impl Inheritance {
 /// read in `listed`. `None` when one of them cannot be read or has no name.
 fn bases(
     image: &Image,
+    names: &BTreeMap<u64, String>,
     address: u64,
     width: u64,
     inheritance: Inheritance,
@@ -117,10 +146,7 @@ fn bases(
     match inheritance {
         Inheritance::None => Some(Vec::new()),
         Inheritance::Single => {
-            let base = address
-                .checked_add(2 * width)
-                .and_then(|at| word(at, width))?;
-            let name = type_name(image, base)?;
+            let name = pointed_type(image, names, address.checked_add(2 * width)?, width)?;
             Some(vec![Base {
                 name,
                 offset: Some(0),
@@ -140,12 +166,8 @@ fn bases(
             let mut bases = Vec::new();
             for index in 0..count {
                 let at = address.checked_add(2 * width + 8 + index * 2 * width)?;
-                let (Some(base), Some(flags)) =
-                    (word(at, width), word(at.saturating_add(width), width))
-                else {
-                    return None;
-                };
-                let name = type_name(image, base)?;
+                let flags = word(at.saturating_add(width), width)?;
+                let name = pointed_type(image, names, at, width)?;
                 *listed = at.saturating_add(2 * width);
                 let is_virtual = flags & 1 != 0;
                 let offset = signed(flags, width) >> 8;

@@ -115,16 +115,13 @@ fn methods(image: &Image, address: u64) -> Vec<Method> {
         };
         let target = image.code_address(target);
         if !image.is_code(target) {
-            // Undefined pure virtual entries may still have dynamic relocations.
+            // One that is not overridden may be a function of another library.
             if image
                 .import_addends
                 .get(&at)
                 .is_none_or(|addend| *addend == 0)
                 && let Some(name) = image.imports.get(&at)
-                && matches!(
-                    name.trim_start_matches('_'),
-                    "cxa_pure_virtual" | "cxa_deleted_virtual" | "purecall"
-                )
+                && !name.trim_start_matches('_').starts_with("ZT")
             {
                 methods.push(Method {
                     slot,
