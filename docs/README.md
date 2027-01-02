@@ -42,4 +42,4 @@
 - [Testing](TESTING.md): the test suite, its binaries and how to update them.
 - [SMT checks](SMT_RULES.md): proofs of the rewrite rules.
 - [Validation](VALIDATION.md): proofs of the rewrites applied to the test binaries.
-- [Bounded verification, fuzzing and Miri](VERIFICATION.md)
+- [Bounded verification and fuzzing](VERIFICATION.md)

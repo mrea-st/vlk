@@ -264,6 +264,6 @@ fails when the builds print different text. For the throughput on another binary
 uv run tests/scripts/throughput.py target/release-test/vlk tests/fixtures/go_probe
 ```
 
-## Bounded verification, fuzzing and Miri
+## Bounded verification and fuzzing
 
-These run apart from the suite; see [Bounded verification, fuzzing and Miri](VERIFICATION.md).
+These run apart from the suite; see [Bounded verification and fuzzing](VERIFICATION.md).

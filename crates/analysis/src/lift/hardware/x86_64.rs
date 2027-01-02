@@ -87,37 +87,15 @@ fn vector_slots() -> impl Iterator<Item = RegisterIndex> {
     (XMM0..XMM0 + 16).chain(YMM_UPPER..YMM_UPPER + 16)
 }
 
-/// Test processes running at once each compile to a file of their own and rename it
-/// into place, so none runs a runner another is still writing.
 fn runner() -> Option<Command> {
     static BUILT: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
     let translated = cfg!(target_arch = "aarch64");
     let built = BUILT.get_or_init(|| {
-        let dir =
-            PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../..")).join("target/hardware");
-        if std::fs::create_dir_all(&dir).is_err() {
-            return None;
-        }
-        let source = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
-            .join("crates/analysis/src/lift/hardware/x86_64.c");
-        let binary = dir.join("x86_64_runner");
-        let partial = dir.join(format!("x86_64_runner.{}", std::process::id()));
-        let mut compile = Command::new(if translated { "clang" } else { "cc" });
         if translated {
-            compile.args(["-arch", "x86_64"]);
+            super::compiled("x86_64", "clang", &["-arch", "x86_64"])
+        } else {
+            super::compiled("x86_64", "cc", &[])
         }
-        let compiled = compile
-            .arg("-O1")
-            .arg("-o")
-            .arg(&partial)
-            .arg(&source)
-            .status()
-            .is_ok_and(|status| status.success());
-        if !compiled || std::fs::rename(&partial, &binary).is_err() {
-            std::fs::remove_file(&partial).ok();
-            return None;
-        }
-        Some(binary)
     });
     let binary = built.clone()?;
     Some(if translated {

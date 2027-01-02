@@ -100,7 +100,10 @@ fn a_closed_pipe_ends_the_output_quietly() {
         .expect("the command line runs");
     drop(child.stdout.take());
     let output = child.wait_with_output().expect("the command line ends");
-    assert!(output.stderr.is_empty(), "{output:?}");
+    assert!(
+        output.status.success() && output.stderr.is_empty(),
+        "{output:?}"
+    );
 }
 
 #[test]

@@ -317,26 +317,6 @@ fn word(index: RegisterIndex) -> usize {
     17 + number as usize * SLOTS_PER_VECTOR + part as usize
 }
 
-fn runner() -> Option<PathBuf> {
-    let root = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."));
-    let dir = root.join("target/hardware");
-    std::fs::create_dir_all(&dir).ok()?;
-    let binary = dir.join("avx512_runner");
-    let partial = dir.join(format!("avx512_runner.{}", std::process::id()));
-    let compiled = Command::new("cc")
-        .arg("-O1")
-        .arg("-o")
-        .arg(&partial)
-        .arg(root.join("crates/analysis/src/lift/hardware/avx512.c"))
-        .status()
-        .is_ok_and(|status| status.success());
-    if !compiled || std::fs::rename(&partial, &binary).is_err() {
-        std::fs::remove_file(&partial).ok();
-        return None;
-    }
-    Some(binary)
-}
-
 fn run(runner: PathBuf, cases: &[Case]) -> Vec<(Vec<u64>, u8)> {
     let mut input = Vec::new();
     for case in cases {
@@ -388,7 +368,7 @@ fn avx512_instructions_match_the_processor() {
         eprintln!("SKIP the comparison of AVX-512 instructions: this processor has none");
         return;
     }
-    let Some(runner) = runner() else {
+    let Some(runner) = super::compiled("avx512", "cc", &[]) else {
         vlk_base::skip_test("no compiler for the AVX-512 runner; the comparison did not run");
         return;
     };

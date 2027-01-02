@@ -4,6 +4,7 @@ mod cli;
 mod cli_output;
 mod terminal;
 
+use std::io::{BufWriter, ErrorKind, Write};
 use std::path::Path;
 use std::process::ExitCode;
 
@@ -23,50 +24,13 @@ mod allocator {
 
     /// Threads share two arenas and keep no freed blocks above 4 KiB, and free pages go back to
     /// the system at once: keeping more takes more memory and saves no time.
-    // SAFETY: jemalloc reads its options from a pointer to a C string of this name.
+    #[expect(
+        unsafe_code,
+        reason = "jemalloc finds its options by the name of a symbol"
+    )]
+    // SAFETY: it reads a pointer to a C string there, and nothing else has the name.
     #[unsafe(export_name = "_rjem_malloc_conf")]
-    static OPTIONS: Option<&std::ffi::c_char> = unsafe {
-        c"narenas:2,lg_tcache_max:12,dirty_decay_ms:0,muzzy_decay_ms:0"
-            .as_ptr()
-            .as_ref()
-    };
-}
-
-/// Lets a closed pipe end the process quietly, as for other command-line
-/// tools, instead of failing the next write.
-fn exit_on_closed_pipe() {
-    #[cfg(unix)]
-    // SAFETY: the default action is set; no handler of this process is involved.
-    unsafe {
-        libc::signal(libc::SIGPIPE, libc::SIG_DFL);
-    }
-}
-
-/// Blocks the signal of a closed pipe in this thread. macOS sends it to the process, and
-/// where a waiting thread takes it, the write that failed can report its error first.
-#[cfg(unix)]
-fn leave_closed_pipes_to_the_writer() {
-    let mut signals = std::mem::MaybeUninit::uninit();
-    // SAFETY: `sigemptyset` initializes the set before it is read, and only the mask of
-    // this thread changes.
-    unsafe {
-        libc::sigemptyset(signals.as_mut_ptr());
-        libc::sigaddset(signals.as_mut_ptr(), libc::SIGPIPE);
-        libc::pthread_sigmask(libc::SIG_BLOCK, signals.as_ptr(), std::ptr::null_mut());
-    }
-}
-
-/// Runs what may write to a solver, or answers more than one request: there a
-/// closed pipe is an error of the write alone.
-fn outliving_pipes<T>(work: impl FnOnce() -> T) -> T {
-    #[cfg(unix)]
-    // SAFETY: the signal is ignored; no handler of this process is involved.
-    unsafe {
-        libc::signal(libc::SIGPIPE, libc::SIG_IGN);
-    }
-    let result = work();
-    exit_on_closed_pipe();
-    result
+    static OPTIONS: &[u8; 61] = b"narenas:2,lg_tcache_max:12,dirty_decay_ms:0,muzzy_decay_ms:0\0";
 }
 
 fn parse_address(text: &str) -> std::result::Result<u64, String> {
@@ -176,17 +140,12 @@ fn main() -> ExitCode {
         .stack_size(vlk_base::parallel::STACK_BYTES)
         .spawn(run);
     match deep {
-        Ok(thread) => {
-            #[cfg(unix)]
-            leave_closed_pipes_to_the_writer();
-            thread.join().unwrap_or(ExitCode::from(101))
-        }
+        Ok(thread) => thread.join().unwrap_or(ExitCode::from(101)),
         Err(_) => run(),
     }
 }
 
 fn run() -> ExitCode {
-    exit_on_closed_pipe();
     let cli = match cli::parse() {
         Ok(cli) => cli,
         Err(code) => return code,
@@ -214,11 +173,17 @@ fn run() -> ExitCode {
         }
     }
     let (annotates, decode_strings) = (cli.annotates(), !cli.no_string_decoding);
+    // Standard output writes each line on its own.
+    let mut out = BufWriter::new(std::io::stdout());
     let result = cli
         .into_command()
-        .and_then(|command| cli::run(command, &options, decode_strings, opened));
-    match result {
+        .and_then(|command| cli::run(command, &options, decode_strings, opened, &mut out));
+    match out.flush().map_err(Error::Stdio).and(result) {
         Ok(code) => return code,
+        // Its reader has what it wanted, as `head` does.
+        Err(Error::Stdio(error)) if error.kind() == ErrorKind::BrokenPipe => {
+            return ExitCode::SUCCESS;
+        }
         Err(Error::Project(detail)) => eprintln!("{}", json!(detail)),
         Err(error) if annotates => eprintln!(
             "{}",
@@ -230,11 +195,12 @@ fn run() -> ExitCode {
 }
 
 fn decompile_functions(
+    out: &mut impl Write,
     binary: &mut Binary,
     addresses: &[u64],
     title: &str,
     json: bool,
-) -> ExitCode {
+) -> Result<ExitCode> {
     let mut status = ExitCode::SUCCESS;
     let failed = |addr: u64, error: &Error| match error {
         // It names the function itself.
@@ -247,7 +213,7 @@ fn decompile_functions(
             for &addr in addresses {
                 failed(addr, &error);
             }
-            return ExitCode::FAILURE;
+            return Ok(ExitCode::FAILURE);
         }
     };
     let units: Vec<_> = results
@@ -264,27 +230,32 @@ fn decompile_functions(
         .collect();
     // With every function failed there is no code to frame; the errors above say why.
     if units.is_empty() && !json {
-        return status;
+        return Ok(status);
     }
     let pieces = vlk::render::pieces(units);
     if !json && !Terminal::stdout().interactive() {
-        pieces.for_each(|piece| print!("{piece}"));
-        return status;
+        for piece in pieces {
+            write!(out, "{piece}").map_err(Error::Stdio)?;
+        }
+        return Ok(status);
     }
     let code: String = pieces.collect();
     let addr = addresses.first().copied().unwrap_or(0);
     if json {
-        println!(
+        writeln!(
+            out,
             "{}",
             serde_json::json!({
                 "addresses": vlk::render::instruction_addresses(&code),
                 "code": code,
             })
-        );
+        )
+        .map_err(Error::Stdio)?;
     } else {
-        cli_output::print_code(binary, addr, title, &code, Language::C);
+        cli_output::print_code(out, binary, addr, title, &code, Language::C)
+            .map_err(Error::Stdio)?;
     }
-    status
+    Ok(status)
 }
 
 fn write_json(path: &Path, value: &serde_json::Value) -> Result<()> {
@@ -302,12 +273,6 @@ mod tests {
     use std::path::PathBuf;
     use vlk::card;
     use vlk::operations::Operation;
-
-    #[cfg(all(unix, miri))]
-    #[test]
-    fn closed_pipe_signal() {
-        super::exit_on_closed_pipe();
-    }
 
     const OPERATIONS: [(&str, &str); 10] = [
         ("-f", "--functions"),

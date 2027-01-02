@@ -1,6 +1,7 @@
-use std::cell::Cell;
-use std::ffi::c_void;
-use std::sync::Once;
+//! Instructions for this processor, run by a small program (`aarch64.c`).
+
+use std::io::{BufReader, Read as _, Write as _};
+use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use vlk_arch::arch::RegisterIndex;
 
 use yaxpeax_arch::{Decoder, ReaderBuilder};
@@ -14,81 +15,18 @@ use vlk_base::target::Isa;
 use vlk_eval::eval::{self, hash};
 use vlk_ir::ir::FunctionIr;
 
-/// The general registers a case may use: the harness keeps its state
+/// The general registers a case may use: the runner keeps its state
 /// pointer in x28, x18 belongs to the platform, and x29, x30 and sp hold
 /// the frame.
 fn usable(index: RegisterIndex) -> bool {
     !matches!(index, 18 | 28 | 29 | 30)
 }
 
-/// Saves the callee-saved registers, keeps the state pointer in x28, and
-/// loads v0–v7, NZCV and x0–x27 (but x18) from it.
-const PROLOGUE: [u32; 27] = [
-    0xa9ba_7bfd,
-    0xa901_53f3,
-    0xa902_5bf5,
-    0xa903_63f7,
-    0xa904_6bf9,
-    0xa905_73fb,
-    0xaa00_03fc,
-    0xad47_8780,
-    0xad48_8f82,
-    0xad49_9784,
-    0xad4a_9f86,
-    0xf940_7380,
-    0xd51b_4200,
-    0xa940_0780,
-    0xa941_0f82,
-    0xa942_1784,
-    0xa943_1f86,
-    0xa944_2788,
-    0xa945_2f8a,
-    0xa946_378c,
-    0xa947_3f8e,
-    0xa948_4790,
-    0xa949_d393,
-    0xa94a_db95,
-    0xa94b_e397,
-    0xa94c_eb99,
-    0xf940_6f9b,
-];
-
-/// Stores v0–v7, x0–x27 (but x18) and NZCV back and returns.
-const EPILOGUE: [u32; 27] = [
-    0xad07_8780,
-    0xad08_8f82,
-    0xad09_9784,
-    0xad0a_9f86,
-    0xa900_0780,
-    0xa901_0f82,
-    0xa902_1784,
-    0xa903_1f86,
-    0xa904_2788,
-    0xa905_2f8a,
-    0xa906_378c,
-    0xa907_3f8e,
-    0xa908_4790,
-    0xa909_d393,
-    0xa90a_db95,
-    0xa90b_e397,
-    0xa90c_eb99,
-    0xf900_6f9b,
-    0xd53b_4200,
-    0xf900_7380,
-    0xa941_53f3,
-    0xa942_5bf5,
-    0xa943_63f7,
-    0xa944_6bf9,
-    0xa945_73fb,
-    0xa8c6_7bfd,
-    0xd65f_03c0,
-];
-
 const RET: u32 = 0xd65f_03c0;
 const NZCV: usize = 28;
 
 /// x0–x27 by index, then NZCV, a word of padding, and the halves of v0–v7
-/// from word 30, as the prologue and epilogue lay them out.
+/// from word 30, as the runner lays them out.
 type State = [u64; 46];
 
 const VECTORS: usize = 30;
@@ -106,140 +44,68 @@ fn registers(initial: &State) -> Vec<(RegisterIndex, u64)> {
         .collect()
 }
 
-unsafe extern "C" {
-    fn mmap(
-        addr: *mut c_void,
-        len: usize,
-        prot: i32,
-        flags: i32,
-        fd: i32,
-        offset: i64,
-    ) -> *mut c_void;
-    fn munmap(addr: *mut c_void, len: usize) -> i32;
-    fn pthread_jit_write_protect_np(enabled: i32);
-    fn sys_icache_invalidate(start: *mut c_void, len: usize);
-    fn sigaction(signal: i32, action: *const SignalAction, old: *mut SignalAction) -> i32;
+/// The registers that control floating-point arithmetic and hold its status.
+type Environment = [u64; 2];
+
+/// The program that runs each case when it is asked to.
+struct Processor {
+    child: Child,
+    cases: ChildStdin,
+    results: BufReader<ChildStdout>,
 }
 
-#[repr(C)]
-struct SignalAction {
-    handler: usize,
-    mask: u32,
-    flags: i32,
-}
-
-const SIGILL: i32 = 4;
-const SIGBUS: i32 = 10;
-const SIGSEGV: i32 = 11;
-
-thread_local! {
-    /// The code page of the case this thread runs now, and whether its
-    /// instruction turned out to be one the processor does not define or
-    /// an access it faults on.
-    static RUNNING: Cell<usize> = const { Cell::new(0) };
-    static UNDEFINED: Cell<bool> = const { Cell::new(false) };
-}
-
-/// Steps over an undefined instruction or a faulting access in the case's
-/// code, so the case ends and reports it; a fault anywhere else stays fatal.
-extern "C" fn on_instruction_fault(signal: i32, _: *mut c_void, context: *mut c_void) {
-    // The Darwin arm64 layout: the machine context pointer sits 48 bytes
-    // into the user context, and its program counter 272 bytes into that.
-    // SAFETY: the kernel passes a valid user context to the handler.
-    unsafe {
-        let machine = *(context.cast::<u8>().add(48).cast::<*mut u8>());
-        let pc = machine.add(272).cast::<u64>();
-        let base = RUNNING.with(Cell::get) as u64;
-        if base != 0 && (base..base + PAGE as u64).contains(&*pc) {
-            *pc += 4;
-            UNDEFINED.with(|undefined| undefined.set(true));
-        } else {
-            let default = SignalAction {
-                handler: 0,
-                mask: 0,
-                flags: 0,
-            };
-            sigaction(signal, &default, std::ptr::null_mut());
-        }
-    }
-}
-
-const PAGE: usize = 1 << 14;
-
-struct Page {
-    base: *mut u32,
-    len: usize,
-}
-
-impl Page {
-    fn new() -> Self {
-        const PROT_ALL: i32 = 1 | 2 | 4;
-        const MAP_PRIVATE_ANON_JIT: i32 = 0x0002 | 0x1000 | 0x0800;
-        let len = PAGE;
-        static HANDLER: Once = Once::new();
-        HANDLER.call_once(|| {
-            const SA_SIGINFO: i32 = 0x40;
-            let action = SignalAction {
-                handler: on_instruction_fault as *const () as usize,
-                mask: 0,
-                flags: SA_SIGINFO,
-            };
-            for signal in [SIGILL, SIGBUS, SIGSEGV] {
-                // SAFETY: action is valid for this call and the handler touches only
-                // the case's state. Installing signal handlers requires the OS API.
-                unsafe { sigaction(signal, &action, std::ptr::null_mut()) };
-            }
-        });
-        // SAFETY: an anonymous mapping, checked below.
-        let base = unsafe {
-            mmap(
-                std::ptr::null_mut(),
-                len,
-                PROT_ALL,
-                MAP_PRIVATE_ANON_JIT,
-                -1,
-                0,
-            )
-        };
-        assert!(base as isize != -1, "mapping a code page");
+impl Processor {
+    fn start() -> Self {
+        let runner = super::compiled("aarch64", "cc", &[]).expect("a C compiler is required");
+        let mut child = Command::new(runner)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .expect("starting the runner");
         Self {
-            base: base.cast(),
-            len,
+            cases: child.stdin.take().expect("runner input"),
+            results: BufReader::new(child.stdout.take().expect("runner output")),
+            child,
         }
     }
 
-    /// Runs `body` between the prologue and epilogue on `state`; false when
-    /// the processor does not define one of its instructions.
-    fn run(&self, body: &[u32], state: &mut State) -> bool {
-        let code: Vec<u32> = PROLOGUE
-            .iter()
-            .chain(body)
-            .chain(&EPILOGUE)
-            .copied()
-            .collect();
-        assert!(code.len() * 4 <= self.len);
-        // SAFETY: the page is this thread's to write while write protection
-        // is off, and the code saves and restores what the calling
-        // convention requires.
-        unsafe {
-            pthread_jit_write_protect_np(0);
-            std::ptr::copy_nonoverlapping(code.as_ptr(), self.base, code.len());
-            pthread_jit_write_protect_np(1);
-            sys_icache_invalidate(self.base.cast(), code.len() * 4);
-            let entry: extern "C" fn(*mut u64) = std::mem::transmute(self.base);
-            UNDEFINED.with(|undefined| undefined.set(false));
-            RUNNING.with(|running| running.set(self.base as usize));
-            entry(state.as_mut_ptr());
-            RUNNING.with(|running| running.set(0));
+    /// Runs `body` on `state`; false when the processor does not define one of its
+    /// instructions.
+    fn run(&mut self, body: &[u32], state: &mut State) -> bool {
+        self.run_with(body, state, &mut [0; 2], &mut [])
+    }
+
+    /// The same in an `environment`, and with `memory` at [`BUFFER`] unless it is empty.
+    fn run_with(
+        &mut self,
+        body: &[u32],
+        state: &mut State,
+        environment: &mut Environment,
+        memory: &mut [u8],
+    ) -> bool {
+        let with_memory = u32::from(!memory.is_empty()) << 31;
+        let mut case = Vec::from(((body.len() as u32 * 4) | with_memory).to_le_bytes());
+        case.extend(body.iter().flat_map(|word| word.to_le_bytes()));
+        let words = state.iter().chain(&*environment);
+        case.extend(words.flat_map(|word| word.to_le_bytes()));
+        case.extend_from_slice(memory);
+        self.cases.write_all(&case).expect("writing a case");
+        for word in state.iter_mut().chain(environment) {
+            let mut bytes = [0; 8];
+            self.results.read_exact(&mut bytes).expect("a register");
+            *word = u64::from_le_bytes(bytes);
         }
-        !UNDEFINED.with(Cell::get)
+        self.results.read_exact(memory).expect("the buffer");
+        let mut signal = [0];
+        self.results.read_exact(&mut signal).expect("the outcome");
+        signal == [0]
     }
 }
 
-impl Drop for Page {
+impl Drop for Processor {
     fn drop(&mut self) {
-        // SAFETY: the mapping made in `new`.
-        unsafe { munmap(self.base.cast(), self.len) };
+        self.child.kill().ok();
+        self.child.wait().ok();
     }
 }
 
@@ -336,7 +202,7 @@ fn lift_words(words: &[u32]) -> Option<FunctionIr> {
     )
 }
 
-fn check_instruction(page: &Page, seed: u64, findings: &mut Findings) {
+fn check_instruction(runner: &mut Processor, seed: u64, findings: &mut Findings) {
     // One random instruction, or two, so that one can read the flags or
     // overwrite the operands of the other.
     let mut instructions = Vec::new();
@@ -349,14 +215,14 @@ fn check_instruction(page: &Page, seed: u64, findings: &mut Findings) {
         };
         instructions.push(instruction);
     }
-    check_after_compare(page, seed, &instructions, false, findings);
+    check_after_compare(runner, seed, &instructions, false, findings);
 }
 
 /// Runs `instructions` after a random compare and checks the registers, and
 /// every condition after them; a condition the flags leave open counts as
 /// a difference when `decided` is set.
 fn check_after_compare(
-    page: &Page,
+    runner: &mut Processor,
     seed: u64,
     instructions: &[(u32, a64::Instruction)],
     decided: bool,
@@ -385,7 +251,7 @@ fn check_after_compare(
     }
     state[NZCV] = (hash(seed, 6) & 0xf) << 28;
     let initial = state;
-    if !page.run(&body, &mut state) {
+    if !runner.run(&body, &mut state) {
         findings.undefined += 1;
         return;
     }
@@ -480,17 +346,17 @@ fn check_after_compare(
 
 #[test]
 fn lifted_instructions_match_the_processor() {
-    let page = Page::new();
+    let mut processor = Processor::start();
     let mut findings = Findings::default();
     for seed in 0..200_000 {
-        check_instruction(&page, seed, &mut findings);
+        check_instruction(&mut processor, seed, &mut findings);
     }
     findings.assert_agreement(0);
 }
 
 #[test]
 fn flags_after_a_sum_or_difference_with_carry_match_the_processor() {
-    let page = Page::new();
+    let mut processor = Processor::start();
     let mut findings = Findings::default();
     // adc, adcs, sbc and sbcs, on w and x registers; the flag-setting forms
     // also into the zero register, as after a compare of the lower words.
@@ -518,7 +384,7 @@ fn flags_after_a_sum_or_difference_with_carry_match_the_processor() {
         let word = form | register(9) << 16 | register(10) << 5 | destination;
         let decoded = decode(word).expect("a defined encoding");
         check_after_compare(
-            &page,
+            &mut processor,
             seed,
             &[(word, decoded)],
             word & 1 << 29 != 0,
@@ -530,7 +396,7 @@ fn flags_after_a_sum_or_difference_with_carry_match_the_processor() {
 
 #[test]
 fn flag_changes_and_bounded_roundings_match_the_processor() {
-    let page = Page::new();
+    let mut processor = Processor::start();
     let mut findings = Findings::default();
     for word in [
         0xba02_842fu32, // rmif x1, #5, #15
@@ -552,7 +418,7 @@ fn flag_changes_and_bounded_roundings_match_the_processor() {
         assert_ne!(instruction.opcode, a64::Opcode::Invalid, "{word:#x}");
         let instruction = [(word, instruction)];
         for seed in 0..1_000 {
-            check_after_compare(&page, seed, &instruction, true, &mut findings);
+            check_after_compare(&mut processor, seed, &instruction, true, &mut findings);
         }
     }
     assert!(
@@ -565,22 +431,7 @@ fn flag_changes_and_bounded_roundings_match_the_processor() {
 
 #[test]
 fn sqdmulh_vector_results_match_the_processor() {
-    struct RestoreFpsr(u64);
-    impl Drop for RestoreFpsr {
-        fn drop(&mut self) {
-            // SAFETY: restores only this thread's saved floating-point status.
-            unsafe {
-                std::arch::asm!("msr fpsr, {}", in(reg) self.0, options(nomem, nostack, preserves_flags))
-            };
-        }
-    }
-    let saved: u64;
-    // SAFETY: reads this thread's status without changing it.
-    unsafe {
-        std::arch::asm!("mrs {}, fpsr", out(reg) saved, options(nomem, nostack, preserves_flags))
-    };
-    let _restore = RestoreFpsr(saved);
-    let page = Page::new();
+    let mut processor = Processor::start();
     let mut checked = 0;
     for (bits, full, base) in [
         (16u32, false, 0x0e60_b400),
@@ -631,7 +482,7 @@ fn sqdmulh_vector_results_match_the_processor() {
                 }
                 let initial = state;
                 assert!(
-                    page.run(&[word], &mut state),
+                    processor.run(&[word], &mut state),
                     "processor rejected {decoded} ({word:#010x})"
                 );
                 assert_eq!(state[NZCV], initial[NZCV], "{decoded}, row {row}: NZCV");
@@ -662,7 +513,8 @@ fn sqdmulh_vector_results_match_the_processor() {
 /// The pointer registers memory cases address through; they point into the
 /// middle of the buffer, and every other register holds a small value.
 const POINTERS: [RegisterIndex; 4] = [1, 2, 3, 4];
-const BUFFER: usize = 8192;
+const BUFFER: u64 = 0x5000_0000_0000;
+const BUFFER_SIZE: usize = 8192;
 
 /// Whether a load or store addresses only through a pointer register within the
 /// buffer, and is not one the architecture leaves unpredictable (a written-back base
@@ -774,10 +626,10 @@ fn memory_instruction(seed: u64) -> Option<(u32, a64::Instruction)> {
 
 #[test]
 fn lifted_memory_accesses_match_the_processor() {
-    let page = Page::new();
+    let mut runner = Processor::start();
     let mut findings = Findings::default();
-    let mut buffer = vec![0u8; BUFFER];
-    let middle = buffer.as_ptr() as u64 + (BUFFER / 2) as u64;
+    let mut buffer = vec![0u8; BUFFER_SIZE];
+    let middle = BUFFER + BUFFER_SIZE as u64 / 2;
     for seed in 0..60_000u64 {
         let Some((word, decoded)) = memory_instruction(seed) else {
             continue;
@@ -806,7 +658,7 @@ fn lifted_memory_accesses_match_the_processor() {
         }
         let initial = state;
         let before = buffer.clone();
-        if !page.run(&[word], &mut state) {
+        if !runner.run_with(&[word], &mut state, &mut [0; 2], &mut buffer) {
             findings.undefined += 1;
             continue;
         }
@@ -817,7 +669,7 @@ fn lifted_memory_accesses_match_the_processor() {
             .enumerate()
             .map(|(index, chunk)| {
                 (
-                    buffer.as_ptr() as u64 + index as u64 * 8,
+                    BUFFER + index as u64 * 8,
                     u64::from_le_bytes(chunk.try_into().expect("8 bytes")),
                 )
             })
@@ -857,7 +709,7 @@ fn lifted_memory_accesses_match_the_processor() {
             })
             .collect();
         for (offset, real) in buffer.iter().enumerate() {
-            let address = buffer.as_ptr() as u64 + offset as u64;
+            let address = BUFFER + offset as u64;
             let lifted = memory.get(&address).copied().unwrap_or(before[offset]);
             if lifted != *real {
                 differ.push(format!(
@@ -876,29 +728,6 @@ fn lifted_memory_accesses_match_the_processor() {
 
 #[test]
 fn scalar_half_immediates_match_the_processor_without_status_changes() {
-    struct RestoreEnvironment {
-        control: u64,
-        status: u64,
-    }
-    impl Drop for RestoreEnvironment {
-        fn drop(&mut self) {
-            // SAFETY: restores this thread's original floating-point environment.
-            unsafe {
-                std::arch::asm!("msr fpcr, {control}", "msr fpsr, {status}",
-                    control = in(reg) self.control, status = in(reg) self.status,
-                    options(nomem, nostack, preserves_flags));
-            }
-        }
-    }
-    let control: u64;
-    let status: u64;
-    // SAFETY: reads only this thread's floating-point environment.
-    unsafe {
-        std::arch::asm!("mrs {control}, fpcr", "mrs {status}, fpsr",
-            control = out(reg) control, status = out(reg) status,
-            options(nomem, nostack, preserves_flags));
-    }
-    let _restore = RestoreEnvironment { control, status };
     let modes = [
         0,
         1 << 22,
@@ -910,21 +739,16 @@ fn scalar_half_immediates_match_the_processor_without_status_changes() {
         1 << 26,
     ];
     let mode_mask = (3 << 22) | (1 << 25) | (1 << 19) | (1 << 24) | (1 << 26);
-    let page = Page::new();
+    let mut runner = Processor::start();
     let mut checked = 0;
     let mut observed_modes = std::collections::BTreeSet::new();
     for (profile, mode) in modes.into_iter().enumerate() {
-        let requested = (control & !mode_mask) | mode;
-        let actual_control: u64;
-        let requested_status =
-            (status & !0x0800_009f) | if profile % 2 == 0 { 0x0800_009f } else { 0 };
-        // SAFETY: changes only documented mode/status bits, restored on drop.
-        unsafe {
-            std::arch::asm!("msr fpcr, {requested}", "msr fpsr, {status}", "mrs {actual}, fpcr",
-                requested = in(reg) requested, status = in(reg) requested_status,
-                actual = out(reg) actual_control,
-                options(nomem, nostack, preserves_flags));
-        }
+        let status = if profile % 2 == 0 { 0x0800_009f } else { 0 };
+        // What the processor keeps of them.
+        let mut environment = [mode, status];
+        let nop = 0xd503_201f;
+        assert!(runner.run_with(&[nop], &mut [0; 46], &mut environment, &mut []));
+        let actual_control = environment[0];
         observed_modes.insert(actual_control & mode_mask);
         for immediate in 0u32..256 {
             let bit = u64::from(immediate >> 6 & 1);
@@ -939,26 +763,12 @@ fn scalar_half_immediates_match_the_processor_without_status_changes() {
                 let mut state: State = std::array::from_fn(|index| hash(0x5eed, index as u64));
                 state[NZCV] = (checked as u64 & 15) << 28;
                 let initial = state;
-                let before_status: u64;
-                // SAFETY: reads this thread's status immediately before execution.
-                unsafe {
-                    std::arch::asm!("mrs {}, fpsr", out(reg) before_status,
-                        options(nomem, nostack, preserves_flags));
-                }
+                let mut after = environment;
                 assert!(
-                    page.run(&[word], &mut state),
+                    runner.run_with(&[word], &mut state, &mut after, &mut []),
                     "processor rejected {word:#010x}, FPCR={actual_control:#x}"
                 );
-                let after_status: u64;
-                let after_control: u64;
-                // SAFETY: reads this thread's environment after execution.
-                unsafe {
-                    std::arch::asm!("mrs {status}, fpsr", "mrs {control}, fpcr",
-                        status = out(reg) after_status, control = out(reg) after_control,
-                        options(nomem, nostack, preserves_flags));
-                }
-                assert_eq!(after_status, before_status, "{word:#010x}: FPSR");
-                assert_eq!(after_control, actual_control, "{word:#010x}: FPCR");
+                assert_eq!(after, environment, "{word:#010x}: FPCR and FPSR");
                 assert_eq!(state[NZCV], initial[NZCV], "{word:#010x}: NZCV");
                 let registers = registers(&initial);
                 let setup = super::setup(&registers);
@@ -1005,7 +815,7 @@ fn scalar_half_immediates_match_the_processor_without_status_changes() {
 
 #[test]
 fn table_shift_and_aes_results_match_the_processor() {
-    let page = Page::new();
+    let mut processor = Processor::start();
     for word in [
         0x6ee2_4420,
         0x6e22_4420,
@@ -1135,7 +945,7 @@ fn table_shift_and_aes_results_match_the_processor() {
                     )
                 })
                 .collect();
-            assert!(page.run(&[word], &mut state), "{word:08x}");
+            assert!(processor.run(&[word], &mut state), "{word:08x}");
             let (after, _) =
                 eval::state_after(&ir, &super::setup(&registers)).expect("SIMD evaluation");
             for (index, initial) in registers {
@@ -1152,7 +962,7 @@ fn table_shift_and_aes_results_match_the_processor() {
 /// Conversions of halves, alone and in vectors, and what a compare of two decides.
 #[test]
 fn conversions_of_halves_match_the_processor() {
-    let page = Page::new();
+    let mut processor = Processor::start();
     let singles = |a: f32, b: f32| u64::from(a.to_bits()) | u64::from(b.to_bits()) << 32;
     let values = [
         0,
@@ -1209,7 +1019,7 @@ fn conversions_of_halves_match_the_processor() {
                 state[1] = a;
                 state[VECTORS..VECTORS + 6].copy_from_slice(&[b, a, a, b, b, a]);
                 let registers = registers(&state);
-                assert!(page.run(words, &mut state), "{words:08x?}");
+                assert!(processor.run(words, &mut state), "{words:08x?}");
                 let (after, _) =
                     eval::state_after(&ir, &super::setup(&registers)).expect("evaluation");
                 let v0 = vlk_arch::arch::aarch64::V0;
@@ -1232,7 +1042,7 @@ fn conversions_of_halves_match_the_processor() {
 /// halves.
 #[test]
 fn float_forms_match_the_processor() {
-    let page = Page::new();
+    let mut processor = Processor::start();
     let singles = |a: f32, b: f32| u64::from(a.to_bits()) | u64::from(b.to_bits()) << 32;
     let mut values = vec![
         0,
@@ -1421,7 +1231,7 @@ fn float_forms_match_the_processor() {
                 state[1] = a;
                 state[VECTORS..VECTORS + 8].copy_from_slice(&[c, d, a, c, b, d, d, a]);
                 let registers = registers(&state);
-                assert!(page.run(&[word], &mut state), "{word:08x}");
+                assert!(processor.run(&[word], &mut state), "{word:08x}");
                 let (after, _) =
                     eval::state_after(&ir, &super::setup(&registers)).expect("evaluation");
                 let v0 = vlk_arch::arch::aarch64::V0;
@@ -1443,7 +1253,7 @@ fn float_extremes_and_reciprocal_steps_match_the_processor() {
     const LARGEST: [u64; 2] = [0x7fef_ffff_ffff_ffff, 0x7f7f_ffff_7f7f_ffff];
     /// Signaling NaNs, as a double and as two singles.
     const SIGNALING: [u64; 2] = [0x7ff4_0000_0000_0001, 0x7fa0_0001_ffa0_0001];
-    let page = Page::new();
+    let mut processor = Processor::start();
     let doubles = VALUES.map(f64::to_bits);
     let singles = VALUES.map(|value| u64::from((value as f32).to_bits()) * 0x1_0000_0001);
     let values: Vec<u64> = doubles
@@ -1500,7 +1310,7 @@ fn float_extremes_and_reciprocal_steps_match_the_processor() {
                         )
                     })
                     .collect();
-                assert!(page.run(&[word], &mut state), "{word:08x}");
+                assert!(processor.run(&[word], &mut state), "{word:08x}");
                 let (after, _) =
                     eval::state_after(&ir, &super::setup(&registers)).expect("evaluation");
                 for half in 0..2 {
@@ -1524,7 +1334,7 @@ fn float_extremes_and_reciprocal_steps_match_the_processor() {
 
 #[test]
 fn literal_loads_match_the_processor() {
-    let page = Page::new();
+    let mut processor = Processor::start();
     for (word, expected) in [
         (0x1800_0040, 0xd503_201fu64),
         (0x5800_0040, 0xd503_201f_d503_201f),
@@ -1534,7 +1344,7 @@ fn literal_loads_match_the_processor() {
         let ir = lift_words(&[body.as_slice(), &[RET]].concat()).expect("literal load lift");
         assert!(unsupported(&ir).is_none(), "{}", ir.render());
         let mut state = [0; 46];
-        assert!(page.run(&body, &mut state));
+        assert!(processor.run(&body, &mut state));
         assert_eq!(state[0], expected);
         let memory = [(8, 0xd503_201f_d503_201f)];
         let setup = eval::Setup {

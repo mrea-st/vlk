@@ -16,7 +16,6 @@ cpp_demangle.workspace = true
 ferrosys-lzfse.workspace = true
 flate2.workspace = true
 gimli.workspace = true
-libc.workspace = true
 lzma-rs.workspace = true
 memchr.workspace = true
 object.workspace = true
@@ -31,10 +30,6 @@ vlk-types.workspace = true
 
 [dev-dependencies]
 vlk-analysis = { path = "../analysis" }
-
-[target.'cfg(target_os = "linux")'.dependencies]
-memmap2.workspace = true
-rustix.workspace = true
 
 [lints]
 workspace = true

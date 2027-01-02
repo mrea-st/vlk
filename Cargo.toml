@@ -30,17 +30,14 @@ gimli = { version = "0.34.1", features = ["read"] }
 hashbrown = { version = "0.17.2", default-features = false }
 iced-x86 = "1.22.0"
 indexmap = { version = "2.15.0", features = ["serde"] }
-libc = "0.2"
 lzma-rs = "0.3.0"
 memchr = "2.8.4"
-memmap2 = "0.9.8"
 object = { version = "0.41.1", features = ["all"] }
 postcard = { version = "1.2.0", default-features = false, features = ["use-std"] }
 rayon = "1.12.0"
 rquickjs = "0.15.0"
 rustc-demangle = "0.1.28"
 rustc-hash = "2"
-rustix = { version = "1.0.7", features = ["fs"] }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 sha2 = "0.11.3"
@@ -81,6 +78,7 @@ string_add = "deny"
 undocumented_unsafe_blocks = "deny"
 
 [workspace.lints.rust]
+unsafe_code = "deny"
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)'] }
 
 [package]
@@ -100,7 +98,7 @@ include = ["/src", "/build.rs", "/README.md", "/LICENSE"]
 [features]
 default = ["cli"]
 # The command line, with the script engine and the servers it runs.
-cli = ["dep:clap", "dep:indexmap", "dep:libc", "dep:rquickjs", "dep:tikv-jemallocator", "vlk-loader/clap"]
+cli = ["dep:clap", "dep:indexmap", "dep:rquickjs", "dep:tikv-jemallocator", "vlk-loader/clap"]
 timing = ["vlk-base/timing"]
 fuzzing = []
 # Checks each rewrite with z3 as decompilation applies it (tests/validate.rs).
@@ -122,7 +120,6 @@ vlk-types.workspace = true
 vlk-validate = { workspace = true, optional = true }
 clap = { workspace = true, optional = true }
 iced-x86.workspace = true
-libc = { workspace = true, optional = true }
 object.workspace = true
 rquickjs = { workspace = true, optional = true }
 rustc-hash.workspace = true
@@ -194,6 +191,7 @@ string_add = "deny"
 undocumented_unsafe_blocks = "deny"
 
 [lints.rust]
+unsafe_code = "deny"
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)'] }
 
 [profile.dev]

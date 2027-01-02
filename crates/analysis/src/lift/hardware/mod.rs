@@ -38,6 +38,30 @@ use vlk_eval::eval::{self, hash};
 use vlk_ir::ir::{FunctionIr, MachineInstruction, StmtKind};
 use vlk_loader::loader::Image;
 
+/// The program that `name`.c is the source of. Test processes running at once each compile
+/// to a file of their own and rename it into place, so none runs one another still writes.
+#[cfg(unix)]
+fn compiled(name: &str, compiler: &str, flags: &[&str]) -> Option<std::path::PathBuf> {
+    let root = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."));
+    let dir = root.join("target/hardware");
+    std::fs::create_dir_all(&dir).ok()?;
+    let binary = dir.join(format!("{name}_runner"));
+    let partial = dir.join(format!("{name}_runner.{}", std::process::id()));
+    let compiled = std::process::Command::new(compiler)
+        .args(flags)
+        .arg("-O1")
+        .arg("-o")
+        .arg(&partial)
+        .arg(root.join(format!("crates/analysis/src/lift/hardware/{name}.c")))
+        .status()
+        .is_ok_and(|status| status.success());
+    if !compiled || std::fs::rename(&partial, &binary).is_err() {
+        std::fs::remove_file(&partial).ok();
+        return None;
+    }
+    Some(binary)
+}
+
 fn value(seed: u64, key: u64) -> u64 {
     const EDGES: [u64; 9] = [
         0,

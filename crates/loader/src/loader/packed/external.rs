@@ -11,6 +11,7 @@ use super::{MAX_FILE_SIZE, validate};
 use vlk_base::error::{Error, Result};
 
 const TIME_LIMIT: Duration = Duration::from_secs(10);
+const MEMORY_LIMIT_KIB: u64 = 512 << 10;
 static NEXT_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 struct Scratch(PathBuf);
@@ -52,58 +53,26 @@ impl Drop for Decoder {
     }
 }
 
-fn limit_decoder(command: &mut Command) {
-    use std::os::unix::process::CommandExt;
-    // SAFETY: The child callback only calls async-signal-safe setrlimit and
-    // constructs an OS error on failure. Resource limits require an OS API.
-    unsafe {
-        command.pre_exec(|| {
-            for (resource, maximum) in [
-                (libc::RLIMIT_CPU, 5),
-                #[cfg(target_os = "linux")]
-                (libc::RLIMIT_AS, 512 << 20),
-                (libc::RLIMIT_FSIZE, MAX_FILE_SIZE),
-                (libc::RLIMIT_CORE, 0),
-            ] {
-                let limit = libc::rlimit {
-                    rlim_cur: maximum,
-                    rlim_max: maximum,
-                };
-                if libc::setrlimit(resource, &limit) != 0 {
-                    return Err(std::io::Error::last_os_error());
-                }
-            }
-            Ok(())
-        });
+/// A command that runs `program` with its time, memory and output limited.
+fn limited(program: &str) -> Command {
+    // Some shells count in 1,024 bytes, which allows twice as much.
+    let blocks = MAX_FILE_SIZE / 512;
+    let mut limits = format!("ulimit -c 0 && ulimit -t 5 && ulimit -f {blocks}");
+    if cfg!(target_os = "linux") {
+        limits += &format!(" && ulimit -v {MEMORY_LIMIT_KIB}");
     }
+    let mut command = Command::new("sh");
+    command.args(["-c", &format!("{limits} && exec \"$0\" \"$@\""), program]);
+    command
 }
 
+/// The resident memory in KiB, which macOS has no limit for. None once the process has ended.
 #[cfg(target_os = "macos")]
-fn decoder_memory(child: &Child) -> Result<u64> {
-    let mut information = std::mem::MaybeUninit::<libc::proc_taskinfo>::uninit();
-    let size = std::mem::size_of::<libc::proc_taskinfo>() as i32;
-    // SAFETY: The buffer is valid for exactly `size` bytes. The OS initializes
-    // the structure on a successful full-size return; no safe std API exposes it.
-    let read = unsafe {
-        libc::proc_pidinfo(
-            child.id() as i32,
-            libc::PROC_PIDTASKINFO,
-            0,
-            information.as_mut_ptr().cast(),
-            size,
-        )
-    };
-    if read != size {
-        let error = std::io::Error::last_os_error();
-        if error.raw_os_error() == Some(libc::ESRCH) {
-            return Ok(0);
-        }
-        return Err(Error::Packed(format!(
-            "cannot measure UPX decoder memory: {error}"
-        )));
-    }
-    // SAFETY: A full-size successful proc_pidinfo call initialized every field.
-    Ok(unsafe { information.assume_init() }.pti_resident_size)
+fn decoder_memory(child: &Child) -> Option<u64> {
+    let mut ps = Command::new("ps");
+    ps.args(["-o", "rss=", "-p", &child.id().to_string()]);
+    let output = ps.output().ok()?;
+    str::from_utf8(&output.stdout).ok()?.trim().parse().ok()
 }
 
 fn wait_decoder(child: &mut Decoder, time_limit: Duration) -> Result<()> {
@@ -117,6 +86,12 @@ fn wait_decoder(child: &mut Decoder, time_limit: Duration) -> Result<()> {
         }
         match child.0.try_wait() {
             Ok(Some(status)) if status.success() => return Ok(()),
+            // The shell did not find it.
+            Ok(Some(status)) if status.code() == Some(127) => {
+                return Err(Error::Packed(
+                    "UPX detected; install upx on PATH to recover the executable".to_owned(),
+                ));
+            }
             Ok(Some(status)) => {
                 return Err(Error::Packed(format!(
                     "UPX decoding failed ({status}); damaged, unsupported, or resource limit exceeded; no recovered image"
@@ -130,25 +105,10 @@ fn wait_decoder(child: &mut Decoder, time_limit: Duration) -> Result<()> {
             }
         }
         #[cfg(target_os = "macos")]
-        match decoder_memory(&child.0) {
-            Ok(memory) if memory > 512 << 20 => {
-                return Err(Error::Packed(
-                    "UPX decoder exceeded 512 MiB resident memory; no recovered image".to_owned(),
-                ));
-            }
-            Ok(_) => {}
-            Err(error) => {
-                // The process may have exited between try_wait and proc_pidinfo.
-                if let Ok(Some(status)) = child.0.try_wait() {
-                    if status.success() {
-                        return Ok(());
-                    }
-                    return Err(Error::Packed(format!(
-                        "UPX decoding failed ({status}); no recovered image"
-                    )));
-                }
-                return Err(error);
-            }
+        if decoder_memory(&child.0).is_some_and(|memory| memory > MEMORY_LIMIT_KIB) {
+            return Err(Error::Packed(
+                "UPX decoder exceeded 512 MiB resident memory; no recovered image".to_owned(),
+            ));
         }
         std::thread::sleep(Duration::from_millis(1));
     }
@@ -163,7 +123,7 @@ pub(super) fn unpack(bytes: &[u8]) -> Result<Vec<u8>> {
             "cannot write decoder input: {error}"
         )));
     }
-    let mut command = Command::new("upx");
+    let mut command = limited("upx");
     command.env_remove("UPX");
     command
         .args(["-qq", "-d", "-o"])
@@ -172,20 +132,11 @@ pub(super) fn unpack(bytes: &[u8]) -> Result<Vec<u8>> {
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
-    limit_decoder(&mut command);
-    let child = match command.spawn() {
-        Ok(child) => child,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return Err(Error::Packed(
-                "UPX detected; install upx on PATH to recover the executable".to_owned(),
-            ));
-        }
-        Err(error) => {
-            return Err(Error::Packed(format!(
-                "UPX detected; cannot start bounded decoder: {error}"
-            )));
-        }
-    };
+    let child = command.spawn().map_err(|error| {
+        Error::Packed(format!(
+            "UPX detected; cannot start bounded decoder: {error}"
+        ))
+    })?;
     let mut child = Decoder(child);
     wait_decoder(&mut child, TIME_LIMIT)?;
     let metadata = match fs::symlink_metadata(&output) {
@@ -215,9 +166,8 @@ mod tests {
 
     #[test]
     fn a_decoder_that_never_finishes_is_stopped_and_reaped() {
-        let mut command = Command::new("sh");
+        let mut command = limited("sh");
         command.args(["-c", "while :; do :; done"]);
-        limit_decoder(&mut command);
         let mut child = Decoder(command.spawn().unwrap());
         let start = Instant::now();
         let error = wait_decoder(&mut child, Duration::from_millis(20)).unwrap_err();
@@ -225,7 +175,27 @@ mod tests {
         let pid = child.0.id();
         drop(child);
         assert!(start.elapsed() < Duration::from_secs(2));
-        // SAFETY: kill with signal zero only queries the child's existence.
-        assert_eq!(unsafe { libc::kill(pid as i32, 0) }, -1);
+        let mut left = Command::new("sh");
+        left.args(["-c", &format!("kill -0 {pid}")]);
+        assert!(!left.output().unwrap().status.success());
+    }
+    #[test]
+    fn a_decoder_writes_no_more_than_its_limit() {
+        let scratch = scratch().unwrap();
+        let mut command = limited("dd");
+        let output = scratch.0.join("output");
+        command.args(["if=/dev/zero", "bs=1048576", "count=300"]);
+        command.arg(format!("of={}", output.display()));
+        command.stderr(Stdio::null());
+        let mut child = Decoder(command.spawn().unwrap());
+        assert!(wait_decoder(&mut child, TIME_LIMIT).is_err());
+        assert!(fs::metadata(&output).unwrap().len() <= 2 * MAX_FILE_SIZE);
+    }
+
+    #[test]
+    fn a_missing_decoder_is_named() {
+        let mut child = Decoder(limited("no-such-decoder").spawn().unwrap());
+        let error = wait_decoder(&mut child, TIME_LIMIT).unwrap_err();
+        assert!(error.to_string().contains("install upx"), "{error}");
     }
 }

@@ -1,19 +1,18 @@
-# Bounded verification, fuzzing and Miri
+# Bounded verification and fuzzing
 
-These checks are separate from the default suite, which [Testing](TESTING.md) describes. They need Kani, nightly Rust with Miri,
-`cargo-fuzz` and uv. All commands use this checkout's `target/`; do not share it between
-checkouts.
+These checks are separate from the default suite, which [Testing](TESTING.md) describes. They need
+Kani, nightly Rust, `cargo-fuzz` and uv. All commands use this checkout's `target/`; do not share
+it between checkouts.
 
 ```sh
 sh tests/scripts/verify.sh kani
 sh tests/scripts/verify.sh fuzz
-sh tests/scripts/verify.sh miri
-# Run all three, retaining failures from each:
+# Run both, retaining failures from each:
 sh tests/scripts/verify.sh all
 ```
 
 On Linux, [verify.sh](../tests/scripts/verify.sh) waits while the one-minute load exceeds twice the
-number of processors. It uses five build jobs and five test threads; set `CARGO_BUILD_JOBS=2` on
+number of processors. It uses five build jobs; set `CARGO_BUILD_JOBS=2` on
 smaller machines. Up to `CARGO_BUILD_JOBS` harnesses run at once, each with a 300-second solver
 timeout, and a timeout is a failure, not a proof. Select one harness with `cargo kani -p vlk-loader
 --lib --harness instruction_word`. Results are saved to `target/verification/kani.json`.
@@ -125,17 +124,8 @@ reaching 20 rounds without that fails the run. Per-round coverage is recorded un
 with `cargo +nightly fuzz run TARGET ARTIFACT` and add it to `tests/data/robustness/`, or write a
 regression test, before fixing the cause.
 
-## Unsafe blocks and Miri
+## Unsafe code
 
-Explicit unsafe blocks are in [src/main.rs](../src/main.rs) (`exit_on_closed_pipe`),
-[crates/analysis/src/lift/hardware/aarch64.rs](../crates/analysis/src/lift/hardware/aarch64.rs)
-(signal handling, executable pages and inline assembly for the instruction tests, built only on
-macOS AArch64), [crates/loader/src/loader/packed.rs](../crates/loader/src/loader/packed.rs)
-(resource limits and memory queries for the external decoder process) and
-[crates/loader/src/loader/bytes.rs](../crates/loader/src/loader/bytes.rs) (mapping a sealed
-snapshot of the input).
-
-Miri cannot run generated native code, inline assembly or the `signal` foreign function. The
-runner runs the instruction-word, LEB128-overflow and CodeView-record unit tests under Miri, and
-reports the unsupported-operation result of the closed-pipe signal test. Passing these tests does
-not verify the unsafe blocks above or foreign code in dependencies.
+vlk has no unsafe blocks, and the lint `unsafe_code` refuses any. The one exception is an attribute
+in [src/main.rs](../src/main.rs) that gives the memory allocator of the command line its options
+under the name it looks for. Dependencies, the allocator among them, have unsafe code of their own.

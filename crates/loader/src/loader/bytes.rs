@@ -3,27 +3,17 @@ use std::ops::{Deref, Range};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
-#[cfg(target_os = "linux")]
-use memmap2::Mmap;
-
 use vlk_base::error::{Error, Result};
 
 /// A part of a file's bytes, which its copies share.
 #[derive(Debug, Clone)]
 pub struct Bytes {
-    storage: Storage,
-    range: Range<usize>,
-}
-
-#[derive(Debug, Clone)]
-enum Storage {
-    #[cfg(target_os = "linux")]
-    Mapped(Arc<Mmap>),
     #[expect(
         clippy::rc_buffer,
         reason = "a slice would take a second copy of the file to make"
     )]
-    Owned(Arc<Vec<u8>>),
+    whole: Arc<Vec<u8>>,
+    range: Range<usize>,
 }
 
 /// What a binary is read from.
@@ -79,20 +69,13 @@ impl From<Vec<u8>> for Bytes {
     fn from(bytes: Vec<u8>) -> Self {
         Self {
             range: 0..bytes.len(),
-            storage: Storage::Owned(Arc::new(bytes)),
+            whole: Arc::new(bytes),
         }
     }
 }
 
 impl Bytes {
     pub fn read(path: &Path) -> Result<Self> {
-        #[cfg(target_os = "linux")]
-        if let Ok(map) = snapshot(path) {
-            return Ok(Self {
-                range: 0..map.len(),
-                storage: Storage::Mapped(Arc::new(map)),
-            });
-        }
         match fs::read(path) {
             Ok(bytes) => Ok(Self::from(bytes)),
             Err(source) => Err(Error::Io {
@@ -109,7 +92,7 @@ impl Bytes {
             .checked_add(usize::try_from(offset).ok()?)?;
         let end = start.checked_add(len)?;
         (end <= self.range.end).then(|| Self {
-            storage: self.storage.clone(),
+            whole: Arc::clone(&self.whole),
             range: start..end,
         })
     }
@@ -161,55 +144,18 @@ impl Deref for Bytes {
     type Target = [u8];
 
     fn deref(&self) -> &[u8] {
-        match &self.storage {
-            #[cfg(target_os = "linux")]
-            Storage::Mapped(map) => &map[self.range.clone()],
-            Storage::Owned(bytes) => &bytes[self.range.clone()],
-        }
+        &self.whole[self.range.clone()]
     }
 }
 
 /// What changes is a copy of the part alone, unless nothing else shares the bytes.
 impl std::ops::DerefMut for Bytes {
     fn deref_mut(&mut self) -> &mut [u8] {
-        let alone = match &self.storage {
-            #[cfg(target_os = "linux")]
-            Storage::Mapped(_) => false,
-            Storage::Owned(bytes) => {
-                self.range == (0..bytes.len()) && Arc::strong_count(bytes) == 1
-            }
-        };
-        if !alone {
+        if self.range != (0..self.whole.len()) || Arc::strong_count(&self.whole) != 1 {
             *self = Self::from(self.to_vec());
         }
-        match &mut self.storage {
-            Storage::Owned(bytes) => Arc::make_mut(bytes).as_mut_slice(),
-            #[cfg(target_os = "linux")]
-            Storage::Mapped(_) => unreachable!("converted to owned bytes"),
-        }
+        Arc::make_mut(&mut self.whole).as_mut_slice()
     }
-}
-
-#[cfg(target_os = "linux")]
-fn snapshot(path: &Path) -> std::io::Result<Mmap> {
-    use rustix::fs::{self, MemfdFlags, SealFlags};
-    use std::fs::File;
-    use std::io;
-
-    let mut input = File::open(path)?;
-    let descriptor =
-        fs::memfd_create("vlk-input", MemfdFlags::CLOEXEC | MemfdFlags::ALLOW_SEALING)?;
-    let mut snapshot = File::from(descriptor);
-    if io::copy(&mut input, &mut snapshot)? == 0 {
-        return Err(io::Error::new(io::ErrorKind::Unsupported, "empty input"));
-    }
-    fs::fcntl_add_seals(
-        &snapshot,
-        SealFlags::WRITE | SealFlags::GROW | SealFlags::SHRINK | SealFlags::SEAL,
-    )?;
-    // SAFETY: The sealed snapshot cannot be written or resized, including through
-    // another descriptor. A safe file API cannot provide a borrowed mapped slice.
-    unsafe { memmap2::MmapOptions::new().map(&snapshot) }
 }
 
 pub fn hex(bytes: &[u8]) -> String {
@@ -225,14 +171,12 @@ pub fn hex(bytes: &[u8]) -> String {
 mod tests {
     use super::*;
 
-    #[cfg(target_os = "linux")]
     #[test]
-    fn mapped_snapshot_survives_input_truncation() {
+    fn the_bytes_outlive_a_change_of_the_file() {
         let path = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
-            .join("target/mapped-input-test");
+            .join("target/changed-input-test");
         fs::write(&path, b"original bytes").unwrap();
         let bytes = Bytes::read(&path).unwrap();
-        assert!(matches!(bytes.storage, Storage::Mapped(_)));
         fs::write(&path, b"changed").unwrap();
         fs::remove_file(&path).unwrap();
         assert_eq!(&*bytes, b"original bytes");

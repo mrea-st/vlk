@@ -1,4 +1,4 @@
-use std::io::Write;
+use std::io::{self, Write};
 
 use crate::terminal::{Language, Terminal};
 use serde_json::json;
@@ -7,16 +7,17 @@ use vlk::service::Binary;
 use vlk_base::text::visible;
 
 pub(crate) fn print_code(
+    out: &mut impl Write,
     binary: &Binary,
     addr: u64,
     requested_name: &str,
     code: &str,
     language: Language,
-) {
+) -> io::Result<()> {
     let terminal = Terminal::stdout();
     if !terminal.interactive() {
-        print!("{code}");
-        return;
+        write!(out, "{code}")?;
+        return Ok(());
     }
     let functions = binary.functions();
     let name = functions
@@ -35,7 +36,8 @@ pub(crate) fn print_code(
         binary.image().isa,
         addr::format(addr),
     );
-    print!(
+    write!(
+        out,
         "{}",
         terminal.block(
             &format!("{title}  {}", visible(name)),
@@ -43,23 +45,31 @@ pub(crate) fn print_code(
             code,
             language
         )
-    );
+    )?;
+    Ok(())
 }
 
-fn print_functions_terminal(binary: &Binary, limit: usize, terminal: Terminal) {
+fn print_functions_terminal(
+    out: &mut impl Write,
+    binary: &Binary,
+    limit: usize,
+    terminal: Terminal,
+) -> io::Result<()> {
     let image = binary.image();
     let functions = binary.functions();
-    print_slices(image);
+    print_slices(out, image)?;
     let named = functions
         .iter()
         .filter(|function| function.name.is_some())
         .count();
-    println!(
+    writeln!(
+        out,
         "{}  {}",
         terminal.heading("Functions"),
         binary.path().display()
-    );
-    println!(
+    )?;
+    writeln!(
+        out,
         "{}",
         terminal.muted(&format!(
             "{} · {} · entry {} · {} sections",
@@ -68,19 +78,21 @@ fn print_functions_terminal(binary: &Binary, limit: usize, terminal: Terminal) {
             image.entry.map_or("-".to_owned(), addr::format),
             binary.sections().count(),
         ))
-    );
-    print_unread(image);
-    println!(
+    )?;
+    print_unread(out, image)?;
+    writeln!(
+        out,
         "{}\n",
         terminal.muted(&format!("{} functions · {named} named", functions.len()))
-    );
-    println!(
+    )?;
+    writeln!(
+        out,
         "{}",
         terminal.heading(&format!(
             "{:<18} {:>10}  {:<22}  Name",
             "Address", "Size", "Sources",
         ))
-    );
+    )?;
     for function in functions.iter().take(limit) {
         let sources = function
             .sources
@@ -88,7 +100,8 @@ fn print_functions_terminal(binary: &Binary, limit: usize, terminal: Terminal) {
             .map(ToString::to_string)
             .collect::<Vec<_>>()
             .join(",");
-        println!(
+        writeln!(
+            out,
             "{} {:>10}  {}  {}",
             terminal.address(&format!("{:<18}", addr::format(function.addr))),
             function
@@ -106,26 +119,34 @@ fn print_functions_terminal(binary: &Binary, limit: usize, terminal: Terminal) {
                         visible(&module.name)
                     ))
             ),
-        );
+        )?;
     }
-    println!();
+    writeln!(out)?;
     let shown = functions.len().min(limit);
     if shown < functions.len() {
-        println!(
+        writeln!(
+            out,
             "{}\n",
             terminal.muted(&format!("Showing {shown} of {} functions", functions.len()))
-        );
+        )?;
     }
+    Ok(())
 }
 
-fn print_sections_terminal(binary: &Binary, terminal: Terminal) {
+fn print_sections_terminal(
+    out: &mut impl Write,
+    binary: &Binary,
+    terminal: Terminal,
+) -> io::Result<()> {
     let image = binary.image();
-    println!(
+    writeln!(
+        out,
         "{}  {}",
         terminal.heading("Sections"),
         binary.path().display()
-    );
-    println!(
+    )?;
+    writeln!(
+        out,
         "{}\n",
         terminal.muted(&format!(
             "{} · {} · {} sections",
@@ -133,28 +154,35 @@ fn print_sections_terminal(binary: &Binary, terminal: Terminal) {
             image.isa,
             binary.sections().count()
         ))
-    );
-    println!(
+    )?;
+    writeln!(
+        out,
         "{}",
         terminal.heading(&format!(
             "{:<18} {:>10} {:>14}  {:<4} Section",
             "Address", "Size", "File", "Exec",
         ))
-    );
+    )?;
     for section in binary.sections() {
-        println!(
+        writeln!(
+            out,
             "{} {:>10} {:>14}  {:<4} {}",
             terminal.address(&format!("{:<18}", addr::format(section.vaddr))),
             section.size,
             section.file_offset.map_or("-".to_owned(), addr::format),
             if section.executable { "x" } else { "" },
             visible(&section.name),
-        );
+        )?;
     }
-    println!();
+    writeln!(out)?;
+    Ok(())
 }
 
-pub(crate) fn print_functions_json(binary: &Binary, limit: usize) {
+pub(crate) fn print_functions_json(
+    out: &mut impl Write,
+    binary: &Binary,
+    limit: usize,
+) -> io::Result<()> {
     let image = binary.image();
     let functions = binary.functions();
     let summary = json!({
@@ -176,18 +204,24 @@ pub(crate) fn print_functions_json(binary: &Binary, limit: usize) {
             .collect::<Vec<_>>(),
         "functions": functions.iter().take(limit).collect::<Vec<_>>(),
     });
-    println!("{summary:#}");
+    writeln!(out, "{summary:#}")?;
+    Ok(())
 }
 
-pub(crate) fn print_functions(binary: &Binary, limit: usize) {
+pub(crate) fn print_functions(
+    out: &mut impl Write,
+    binary: &Binary,
+    limit: usize,
+) -> io::Result<()> {
     let terminal = Terminal::stdout();
     if terminal.interactive() {
-        print_functions_terminal(binary, limit, terminal);
-        return;
+        print_functions_terminal(out, binary, limit, terminal)?;
+        return Ok(());
     }
     let image = binary.image();
     let functions = binary.functions();
-    println!(
+    writeln!(
+        out,
         "format: {}, arch: {}, entry: {}, sections: {}, functions: {}, named: {}",
         image.format,
         image.isa,
@@ -195,12 +229,10 @@ pub(crate) fn print_functions(binary: &Binary, limit: usize) {
         binary.sections().count(),
         functions.len(),
         functions.iter().filter(|f| f.name.is_some()).count(),
-    );
-    print_unread(image);
-    print_slices(image);
-    println!("{:<14} {:>10} {:<26} sources", "addr", "size", "name");
-    // Standard output writes each line on its own.
-    let mut out = std::io::BufWriter::new(std::io::stdout().lock());
+    )?;
+    print_unread(out, image)?;
+    print_slices(out, image)?;
+    writeln!(out, "{:<14} {:>10} {:<26} sources", "addr", "size", "name")?;
     for function in functions.iter().take(limit) {
         let sources: Vec<String> = function.sources.iter().map(ToString::to_string).collect();
         writeln!(
@@ -212,104 +244,116 @@ pub(crate) fn print_functions(binary: &Binary, limit: usize) {
                 .map_or("?".to_owned(), |size| size.to_string()),
             visible(function.name.as_deref().unwrap_or("<unnamed>")),
             format_args!("{}{}", sources.join(","), library_evidence(function)),
-        )
-        .expect("failed printing to stdout");
+        )?;
     }
-    out.flush().expect("failed printing to stdout");
+    Ok(())
 }
 
-pub(crate) fn print_sections(binary: &Binary) {
+pub(crate) fn print_sections(out: &mut impl Write, binary: &Binary) -> io::Result<()> {
     let terminal = Terminal::stdout();
     if terminal.interactive() {
-        print_sections_terminal(binary, terminal);
-        return;
+        print_sections_terminal(out, binary, terminal)?;
+        return Ok(());
     }
-    println!(
+    writeln!(
+        out,
         "{:<16} {:>12} {:>10} {:>12}  exec",
         "section", "addr", "size", "file"
-    );
+    )?;
     for section in binary.sections() {
-        println!(
+        writeln!(
+            out,
             "{:<16} 0x{:010x} {:>10} {:>12}  {}",
             visible(&section.name),
             section.vaddr,
             section.size,
             section.file_offset.map_or("-".to_owned(), addr::format),
             if section.executable { "x" } else { "" },
-        );
+        )?;
     }
+    Ok(())
 }
 
 /// What the listing lacks.
-fn print_unread(image: &vlk::loader::Image) {
+fn print_unread(out: &mut impl Write, image: &vlk::loader::Image) -> io::Result<()> {
     if !image.unresolved_relocations.is_empty() {
-        println!(
+        writeln!(
+            out,
             "relocations not applied: {}",
             image.unresolved_relocations.len()
-        );
+        )?;
     }
     for (part, count, first) in image.unread.parts() {
-        println!("not read: {part}, {count} ({first})");
+        writeln!(out, "not read: {part}, {count} ({first})")?;
     }
+    Ok(())
 }
 
-fn print_slices(image: &vlk::loader::Image) {
+fn print_slices(out: &mut impl Write, image: &vlk::loader::Image) -> io::Result<()> {
     if !image.slices.is_empty() {
         let names: Vec<&str> = image
             .slices
             .iter()
             .map(|slice| slice.arch.as_str())
             .collect();
-        println!(
+        writeln!(
+            out,
             "slices: {}, selected offset: {:#x}",
             names.join(", "),
             image.slice_offset
-        );
+        )?;
     }
     if let Some(container) = &image.container {
-        println!(
+        writeln!(
+            out,
             "{} member: {} (of {})",
             container.format,
             visible(&container.member),
             container.members.len()
-        );
+        )?;
         for note in &container.notes {
-            println!("{note}");
+            writeln!(out, "{note}")?;
         }
     }
+    Ok(())
 }
 
 pub(crate) fn print_identification(
+    out: &mut impl Write,
     binary: &Binary,
     identification: &vlk::service::Identification,
     limit: usize,
-) {
+) -> io::Result<()> {
     let terminal = Terminal::stdout();
     if terminal.interactive() {
-        println!(
+        writeln!(
+            out,
             "{}  {}",
             terminal.heading("Identified functions"),
             binary.path().display()
-        );
-        println!(
+        )?;
+        writeln!(
+            out,
             "{}\n",
             terminal.muted(&format!(
                 "{} · {}",
                 binary.image().format,
                 binary.image().isa
             ))
-        );
-        println!(
+        )?;
+        writeln!(
+            out,
             "{}",
             terminal.heading(&format!(
                 "{:<18} {:>10}  Match (current name)",
                 "Address", "Size"
             ))
-        );
+        )?;
     }
     for hit in identification.matches.iter().take(limit) {
         if terminal.interactive() {
-            println!(
+            writeln!(
+                out,
                 "{} {:>10}  {}  (currently: {})",
                 terminal.address(&format!("{:<18}", addr::format(hit.addr))),
                 hit.size.map_or("?".to_owned(), |size| size.to_string()),
@@ -319,10 +363,11 @@ pub(crate) fn print_identification(
                     evidence_text(&hit.evidence)
                 ),
                 visible(hit.current.as_deref().unwrap_or("unnamed")),
-            );
+            )?;
             continue;
         }
-        println!(
+        writeln!(
+            out,
             "{:<14} {:>6}  {}  (currently: {})",
             addr::format(hit.addr),
             hit.size.map_or("?".to_owned(), |size| size.to_string()),
@@ -337,22 +382,29 @@ pub(crate) fn print_identification(
                     .join(", ")
             ),
             visible(hit.current.as_deref().unwrap_or("unnamed"))
-        );
+        )?;
     }
     if terminal.interactive() {
-        println!();
+        writeln!(out)?;
     }
-    println!(
+    writeln!(
+        out,
         "identified {} of {} functions",
         identification.matches.len(),
         binary.functions().len()
-    );
+    )?;
     if terminal.interactive() {
-        println!();
+        writeln!(out)?;
     }
     for (address, evidence) in identification.candidates.iter().take(limit) {
-        println!("{}: {}", addr::format(*address), evidence_text(evidence));
+        writeln!(
+            out,
+            "{}: {}",
+            addr::format(*address),
+            evidence_text(evidence)
+        )?;
     }
+    Ok(())
 }
 
 fn evidence_text(evidence: &vlk::loader::library::Evidence) -> String {

@@ -144,7 +144,8 @@ Other header layouts, methods, filters or LZMA properties, and PE resources, TLS
 configuration, bound or delayed imports, CLR metadata, file overlays and other relocation encodings,
 are refused unless the file is opened with `--upx`, or with `upx: true` from a script or MCP. Then
 `upx -d` from PATH reads the file, which is untrusted input to it. It runs on Linux and macOS with a
-five-second CPU limit, a ten-second elapsed limit, core dumps disabled and a 512 MiB memory limit.
+five-second CPU limit, a ten-second elapsed limit, core dumps disabled and a 512 MiB memory limit,
+which `sh` and, for the memory on macOS, `ps` keep.
 Input and recovered files are limited to 128 MiB. Malformed sizes, truncated blocks and checksum
 mismatches return errors, and no partial file is returned. The output must parse as the same
 executable format with an entry point before normal loading begins.
