@@ -6,7 +6,7 @@ use super::stdio::Files;
 use crate::emulation::AntiAnalysisOptions;
 use std::collections::BTreeMap;
 use vlk_arch::arch::RegisterIndex;
-use vlk_ir::ir::{BinOp, Cond};
+use vlk_ir::ir::{BinOp, Cond, Operation};
 use vlk_loader::loader::Image;
 use vlk_types::types::Convention;
 
@@ -74,6 +74,13 @@ pub(super) trait Domain: Values {
     /// gives.
     fn largest(&self) -> u64;
     fn tick(&mut self) -> Result<(), Self::Error>;
+
+    /// The result of an instruction on 64-bit values.
+    fn operation(
+        &mut self,
+        op: Operation,
+        args: &[Self::Value],
+    ) -> Result<Self::Value, Self::Error>;
 
     fn stored(value: Self::Value) -> Self::Byte;
     fn loaded(byte: Self::Byte) -> Self::Value;

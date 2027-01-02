@@ -3,12 +3,18 @@
 
 mod allocation;
 mod arguments;
+mod floats;
 mod format;
 mod integers;
+mod locale;
 pub(super) mod process;
 mod scan;
 pub(super) mod streams;
 pub(super) mod strings;
+
+use std::sync::LazyLock;
+
+use rustc_hash::FxHashMap;
 
 use super::domain::Domain;
 use streams::{Operation, Text};
@@ -24,6 +30,7 @@ pub(crate) enum Hook {
     Sleep,
     MicroSleep,
     NanoSleep,
+    Process,
     ParentProcess,
     Debugger,
     RemoteDebugger,
@@ -51,7 +58,21 @@ pub(crate) enum Hook {
     StringCopyN,
     Append,
     AppendN,
+    /// `strlcpy` and `strlcat`, which take the size of the destination.
+    Fit {
+        append: bool,
+    },
+    /// The next part of a string between separators; `strsep` also gives the empty ones.
+    Separate,
+    Token {
+        /// Whether the caller keeps the place where the next call goes on.
+        kept: bool,
+    },
+    CopyEnd,
+    Clear,
     Character,
+    /// The address of a character or of the terminator.
+    CharacterOrEnd,
     ReverseCharacter,
     FindByteReverse,
     FindAny,
@@ -71,6 +92,10 @@ pub(crate) enum Hook {
         /// Whether it reads the prefix `0b`.
         binary: bool,
     },
+    /// A double as text; `strtod` also tells where the text ends.
+    Float {
+        end: bool,
+    },
     Absolute(Width),
     /// Whether a character lies in one of the ranges.
     Class(&'static [(u8, u8)]),
@@ -83,9 +108,26 @@ pub(crate) enum Hook {
     Allocate,
     AllocateZero,
     Reallocate,
+    ReallocateArray,
     Free,
     ErrnoLocation,
     SetLocale,
+    /// The table of a property or a case of each character.
+    Characters(Characters),
+    /// A function that returns one of its arguments.
+    Given(usize),
+    /// A function that always has the same result.
+    Number(u64),
+    /// `ngettext`, with the place of the first of its forms.
+    Plural(usize),
+    /// The set of no signal, or of all.
+    Signals {
+        all: bool,
+    },
+    SignalMember(Member),
+    /// A function that fails with this result where the descriptor is no terminal.
+    Terminal(u64),
+    Abort,
     GetResourceLimit,
     SetResourceLimit,
     Socket,
@@ -97,6 +139,11 @@ pub(crate) enum Hook {
     Receive,
     Sort,
     BinarySearch,
+    ThreadCreate,
+    ThreadJoin,
+    ThreadSelf,
+    /// A function that succeeds where threads run one after another.
+    Synchronize,
     Io(Operation),
 }
 
@@ -108,6 +155,21 @@ impl Hook {
         }
         self
     }
+}
+
+/// What a table of the characters holds.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Characters {
+    Classes,
+    Lower,
+    Upper,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Member {
+    Add,
+    Delete,
+    Test,
 }
 
 /// An integer type of C.
@@ -183,6 +245,18 @@ const HOOKS: &[(&str, Hook)] = &[
     ("recv", Hook::Receive),
     ("qsort", Hook::Sort),
     ("bsearch", Hook::BinarySearch),
+    ("pthread_create", Hook::ThreadCreate),
+    ("pthread_join", Hook::ThreadJoin),
+    ("pthread_self", Hook::ThreadSelf),
+    ("pthread_detach", Hook::Synchronize),
+    ("pthread_attr_init", Hook::Synchronize),
+    ("pthread_attr_destroy", Hook::Synchronize),
+    ("pthread_attr_setdetachstate", Hook::Synchronize),
+    ("pthread_attr_setstacksize", Hook::Synchronize),
+    ("pthread_mutex_init", Hook::Synchronize),
+    ("pthread_mutex_destroy", Hook::Synchronize),
+    ("pthread_mutex_lock", Hook::Synchronize),
+    ("pthread_mutex_unlock", Hook::Synchronize),
     ("sleep", Hook::Sleep),
     ("usleep", Hook::MicroSleep),
     ("nanosleep", Hook::NanoSleep),
@@ -198,6 +272,7 @@ const HOOKS: &[(&str, Hook)] = &[
     ("time", Hook::Time),
     ("clock_gettime", Hook::ClockGettime),
     ("gettimeofday", Hook::Gettimeofday),
+    ("getpid", Hook::Process),
     ("getppid", Hook::ParentProcess),
     ("IsDebuggerPresent", Hook::Debugger),
     ("CheckRemoteDebuggerPresent", Hook::RemoteDebugger),
@@ -219,6 +294,12 @@ const HOOKS: &[(&str, Hook)] = &[
     ("fileno", Hook::Io(Operation::Fileno)),
     ("feof", Hook::Io(Operation::Feof)),
     ("ferror", Hook::Io(Operation::Ferror)),
+    ("fseek", Hook::Io(Operation::Fseek)),
+    ("ftell", Hook::Io(Operation::Ftell)),
+    ("fseeko", Hook::Io(Operation::Fseek)),
+    ("ftello", Hook::Io(Operation::Ftell)),
+    ("rewind", Hook::Io(Operation::Rewind)),
+    ("lseek", Hook::Io(Operation::Lseek)),
     ("__stack_chk_fail", Hook::StackCheckFail),
     ("__stack_chk_fail_local", Hook::StackCheckFail),
     ("printf", print(Text::Standard)),
@@ -242,6 +323,8 @@ const HOOKS: &[(&str, Hook)] = &[
     ("vfprintf", print_list(Text::Stream)),
     ("vsprintf", print_list(Text::Buffer)),
     ("vsnprintf", print_list(Text::Bounded)),
+    ("asprintf", print(Text::Allocated)),
+    ("vasprintf", print_list(Text::Allocated)),
     ("vscanf", scan(Text::Standard, true)),
     ("vfscanf", scan(Text::Stream, true)),
     ("vsscanf", scan(Text::Buffer, true)),
@@ -267,6 +350,8 @@ const HOOKS: &[(&str, Hook)] = &[
     ("strtoll", integer(Width::LongLong, true)),
     ("strtoul", integer(Width::Long, false)),
     ("strtoull", integer(Width::LongLong, false)),
+    ("atof", Hook::Float { end: false }),
+    ("strtod", Hook::Float { end: true }),
     ("toupper", Hook::Upper),
     ("tolower", Hook::Lower),
     ("strcmp", Hook::Compare),
@@ -319,12 +404,71 @@ const HOOKS: &[(&str, Hook)] = &[
     ("__vsprintf_chk", print_checked(Text::Buffer, true)),
     ("__snprintf_chk", print_checked(Text::Bounded, false)),
     ("__vsnprintf_chk", print_checked(Text::Bounded, true)),
+    ("__asprintf_chk", print_checked(Text::Allocated, false)),
+    ("__vasprintf_chk", print_checked(Text::Allocated, true)),
+    ("strlcpy", Hook::Fit { append: false }),
+    ("strlcat", Hook::Fit { append: true }),
+    ("strsep", Hook::Separate),
+    ("strtok", Hook::Token { kept: false }),
+    ("strtok_r", Hook::Token { kept: true }),
+    ("strchrnul", Hook::CharacterOrEnd),
+    ("strcoll", Hook::Compare),
+    ("mempcpy", Hook::CopyEnd),
+    ("bzero", Hook::Clear),
+    ("explicit_bzero", Hook::Clear),
+    ("reallocarray", Hook::ReallocateArray),
+    ("abort", Hook::Abort),
+    ("__assert_fail", Hook::Abort),
+    ("__ctype_b_loc", Hook::Characters(Characters::Classes)),
+    ("__ctype_tolower_loc", Hook::Characters(Characters::Lower)),
+    ("__ctype_toupper_loc", Hook::Characters(Characters::Upper)),
+    ("__ctype_get_mb_cur_max", Hook::Number(1)),
+    ("getpagesize", Hook::Number(0x1000)),
+    ("gettext", Hook::Given(0)),
+    ("dgettext", Hook::Given(1)),
+    ("dcgettext", Hook::Given(1)),
+    ("ngettext", Hook::Plural(0)),
+    ("dngettext", Hook::Plural(1)),
+    ("dcngettext", Hook::Plural(1)),
+    ("sigemptyset", Hook::Signals { all: false }),
+    ("sigfillset", Hook::Signals { all: true }),
+    ("sigaddset", Hook::SignalMember(Member::Add)),
+    ("sigdelset", Hook::SignalMember(Member::Delete)),
+    ("sigismember", Hook::SignalMember(Member::Test)),
+    ("isatty", Hook::Terminal(0)),
+    ("tcgetattr", Hook::Terminal(u64::MAX)),
+    ("tcsetattr", Hook::Terminal(u64::MAX)),
 ];
 
 /// Functions whose fortified form takes the size of the destination after
 /// the arguments that the model reads.
 const CHECKED: &[&str] = &[
-    "memcpy", "memmove", "memset", "strcpy", "stpcpy", "strncpy", "strcat", "strncat", "read",
+    "memcpy",
+    "memmove",
+    "memset",
+    "strcpy",
+    "stpcpy",
+    "strncpy",
+    "strcat",
+    "strncat",
+    "read",
+    "mempcpy",
+    "strlcpy",
+    "strlcat",
+    "explicit_bzero",
+];
+
+/// Names that end in this where offsets in files have 64 bits, or where a stream is not locked
+/// while it is used.
+const VARIANTS: [(&str, &[&str]); 2] = [
+    ("64", &["open", "fopen", "lseek", "fseeko", "ftello"]),
+    (
+        "_unlocked",
+        &[
+            "fwrite", "fread", "fputs", "fputc", "putc", "putchar", "fgets", "fgetc", "getc",
+            "getchar", "fflush", "feof", "ferror", "fileno",
+        ],
+    ),
 ];
 
 /// The model of the function that a symbol names.
@@ -333,12 +477,9 @@ pub(crate) fn find(symbol: &str) -> Option<Hook> {
     if symbol == "_exit" {
         return None;
     }
-    let named = |name: &str| {
-        HOOKS
-            .iter()
-            .find(|(candidate, _)| *candidate == name)
-            .map(|(_, hook)| *hook)
-    };
+    static NAMED: LazyLock<FxHashMap<&str, Hook>> =
+        LazyLock::new(|| HOOKS.iter().copied().collect());
+    let named = |name: &str| NAMED.get(name).copied();
     let versioned = |name: &str| {
         if let Some(name) = name.strip_prefix("__isoc23_") {
             return named(name).map(Hook::reading_binary);
@@ -346,6 +487,12 @@ pub(crate) fn find(symbol: &str) -> Option<Hook> {
         ["__isoc99_", "__sysv_"]
             .iter()
             .find_map(|prefix| name.strip_prefix(prefix))
+            .or_else(|| {
+                VARIANTS.iter().find_map(|(suffix, names)| {
+                    let name = name.strip_suffix(suffix)?;
+                    names.contains(&name).then_some(name)
+                })
+            })
             .or_else(|| {
                 let name = name.strip_prefix("__")?.strip_suffix("_chk")?;
                 CHECKED.contains(&name).then_some(name)
@@ -386,7 +533,9 @@ pub(super) fn call<D: Domain>(domain: &mut D, hook: Hook) -> Result<Option<D::Va
     for model in [
         strings::call,
         integers::call,
+        floats::call,
         allocation::call,
+        locale::call,
         process::call,
     ] {
         if let Some(result) = model(domain, hook)? {
@@ -413,6 +562,9 @@ mod tests {
             ("__memcpy_chk", true),
             ("___memcpy_chk", true),
             ("__strlen_chk", false),
+            ("fopen64", true),
+            ("strlen64", false),
+            ("fwrite_unlocked", true),
             ("__strlen", false),
             ("_exit", false),
         ] {

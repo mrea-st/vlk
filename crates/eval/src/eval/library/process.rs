@@ -11,7 +11,18 @@ pub(in crate::eval) struct Process<V> {
     signal_handlers: BTreeMap<u32, V>,
     alarm: V,
     traced: bool,
+    /// The running thread and what each ended one returned, by number.
+    thread: u64,
+    ended: BTreeMap<u64, V>,
+    threads: u64,
+    /// Where `strtok` goes on.
+    pub(super) token: u64,
+    /// The places that hold the addresses of the tables of characters.
+    pub(super) characters: [u64; 3],
 }
+
+const INITIAL_THREAD: u64 = 1;
+const ESRCH: u64 = 3;
 
 impl<V> Process<V> {
     pub(in crate::eval) fn new(zero: V) -> Self {
@@ -19,7 +30,23 @@ impl<V> Process<V> {
             signal_handlers: BTreeMap::new(),
             alarm: zero,
             traced: false,
+            thread: INITIAL_THREAD,
+            ended: BTreeMap::new(),
+            threads: INITIAL_THREAD,
+            token: 0,
+            characters: [0; 3],
         }
+    }
+
+    /// Lets a new thread run. Returns the one that waits for its end.
+    pub(in crate::eval) fn start_thread(&mut self) -> u64 {
+        self.threads += 1;
+        std::mem::replace(&mut self.thread, self.threads)
+    }
+
+    pub(in crate::eval) fn end_thread(&mut self, waiting: u64, returned: V) {
+        let ended = std::mem::replace(&mut self.thread, waiting);
+        self.ended.insert(ended, returned);
     }
 
     pub(in crate::eval) fn handler(&self, signal: u32) -> Option<&V> {
@@ -27,8 +54,39 @@ impl<V> Process<V> {
     }
 }
 
+/// Begins a thread, which runs to its end before its creator goes on. Returns the thread
+/// that waits, the function it runs and the argument.
+pub(in crate::eval) fn create_thread<D: Domain>(
+    domain: &mut D,
+) -> Result<(u64, u64, D::Value), D::Error> {
+    let place = domain.argument(0)?;
+    let start = domain.argument(2)?;
+    let bits = u32::from(vlk_arch::arch::pointer_bits(domain.image().isa));
+    let argument = domain.parameter(3, bits)?;
+    let waiting = domain.process().start_thread();
+    let thread = domain.process().thread;
+    domain.store_word(place, thread)?;
+    Ok((waiting, start, argument))
+}
+
 pub(super) fn call<D: Domain>(domain: &mut D, hook: Hook) -> Result<Option<D::Value>, D::Error> {
     let result = match hook {
+        Hook::Synchronize => 0,
+        Hook::ThreadSelf => domain.process().thread,
+        Hook::ThreadJoin => {
+            let thread = domain.argument(0)?;
+            let place = domain.argument(1)?;
+            match domain.process().ended.remove(&thread) {
+                Some(returned) => {
+                    if place != 0 {
+                        let width = vlk_arch::arch::pointer_bytes(domain.image().isa);
+                        domain.store(place, &returned, width)?;
+                    }
+                    0
+                }
+                None => ESRCH,
+            }
+        }
         Hook::Signal => return signal(domain).map(Some),
         Hook::Alarm => {
             let seconds = domain.parameter(0, 32)?;
@@ -45,6 +103,7 @@ pub(super) fn call<D: Domain>(domain: &mut D, hook: Hook) -> Result<Option<D::Va
             }
             time
         }
+        Hook::Process => u64::from(domain.conditions().process_id),
         Hook::ParentProcess => parent(domain),
         Hook::Debugger => {
             domain.observe("debugger presence");
@@ -59,6 +118,7 @@ pub(super) fn call<D: Domain>(domain: &mut D, hook: Hook) -> Result<Option<D::Va
                 Some("ptrace") => trace(domain, 1)?,
                 Some("prctl") => control(domain, 1)?,
                 Some("mprotect") => protect(domain, 1)?,
+                Some("getpid") => u64::from(domain.conditions().process_id),
                 Some("getppid") => parent(domain),
                 name => return Err(domain.error(&unsupported_system_call(name, number))),
             }

@@ -16,7 +16,7 @@ impl Runner<'_> {
         right: u64,
         depth: usize,
     ) -> Result<i32, Stop> {
-        let result = self.call_callback(comparator, &[left, right], depth)?;
+        let result = self.call_callback(comparator, &[left, right], depth, 32)?;
         Ok(result as u32 as i32)
     }
 

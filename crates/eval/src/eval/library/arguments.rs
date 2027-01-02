@@ -1,22 +1,41 @@
 use crate::eval::domain::Domain;
 use vlk_base::target::{Format, Isa};
 use vlk_ir::ir::{BinOp, semantics};
+use vlk_types::types::Convention;
+use vlk_types::types::variadic::FurtherFloats;
 
 /// The arguments of a function in order, its variable ones included.
 pub(super) struct Arguments {
     index: usize,
+    /// How many floating-point registers were read.
+    floats: usize,
     list: Option<Variadic>,
 }
 
-fn big_endian<D: Domain>(domain: &D) -> bool {
+pub(super) fn big_endian<D: Domain>(domain: &D) -> bool {
     domain.image().byte_order() == Some(object::Endianness::Big)
 }
 
 /// Where a `va_list` stands.
 enum Variadic {
-    Linear { next: u64, slot: u8, alignment: u8 },
-    SysV { offset: u32, stack: u64, saved: u64 },
-    Aapcs64 { offset: i32, stack: u64, top: u64 },
+    Linear {
+        next: u64,
+        slot: u8,
+        alignment: u8,
+    },
+    SysV {
+        offset: u32,
+        floats: u32,
+        stack: u64,
+        saved: u64,
+    },
+    Aapcs64 {
+        offset: i32,
+        floats: i32,
+        stack: u64,
+        top: u64,
+        floats_top: u64,
+    },
 }
 
 fn address<D: Domain>(domain: &D, base: u64, offset: i64) -> Result<u64, D::Error> {
@@ -30,9 +49,20 @@ fn aligned<D: Domain>(domain: &D, address: u64, alignment: u64) -> Result<u64, D
         .ok_or_else(|| domain.error("va_list address overflows"))
 }
 
+/// Where the next argument on the stack is.
+fn stacked<D: Domain>(domain: &D, stack: &mut u64) -> Result<u64, D::Error> {
+    let location = aligned(domain, *stack, 8)?;
+    *stack = address(domain, location, 8)?;
+    Ok(location)
+}
+
 impl Arguments {
     pub(super) fn from(index: usize) -> Self {
-        Self { index, list: None }
+        Self {
+            index,
+            floats: 0,
+            list: None,
+        }
     }
 
     /// The variable arguments of the list at `base`.
@@ -46,13 +76,16 @@ impl Arguments {
         let list = match isa {
             Isa::X86_64 if format != Format::Pe => Variadic::SysV {
                 offset: field(0, 4)? as u32,
+                floats: field(4, 4)? as u32,
                 stack: field(8, 8)?,
                 saved: field(16, 8)?,
             },
             Isa::AArch64 if format == Format::Elf => Variadic::Aapcs64 {
                 offset: field(24, 4)? as i32,
+                floats: field(28, 4)? as i32,
                 stack: field(0, 8)?,
                 top: field(8, 8)?,
+                floats_top: field(16, 8)?,
             },
             Isa::X86_64 | Isa::AArch64 | Isa::RiscV64 | Isa::Mips64 | Isa::PowerPc64 => {
                 Variadic::Linear {
@@ -76,15 +109,20 @@ impl Arguments {
             }
         };
         let valid = match list {
-            Variadic::SysV { offset, .. } => offset <= 48 && offset.is_multiple_of(8),
-            Variadic::Aapcs64 { offset, .. } => (-64..=0).contains(&offset) && offset % 8 == 0,
+            Variadic::SysV { offset, floats, .. } => {
+                offset <= 48 && offset.is_multiple_of(8) && floats.is_multiple_of(16)
+            }
+            Variadic::Aapcs64 { offset, floats, .. } => {
+                (-64..=0).contains(&offset) && offset % 8 == 0 && floats % 16 == 0
+            }
             Variadic::Linear { .. } => true,
         };
         if !valid {
-            return Err(domain.error("invalid va_list general register offset"));
+            return Err(domain.error("invalid va_list register offset"));
         }
         Ok(Self {
             index: 0,
+            floats: 0,
             list: Some(list),
         })
     }
@@ -139,9 +177,7 @@ impl Arguments {
                 (location, 8)
             }
             Variadic::SysV { stack, .. } | Variadic::Aapcs64 { stack, .. } => {
-                let location = aligned(domain, *stack, 8)?;
-                *stack = address(domain, location, 8)?;
-                (location, 8)
+                (stacked(domain, stack)?, 8)
             }
         };
         // A narrower argument is in the low bytes of its slot.
@@ -152,6 +188,42 @@ impl Arguments {
         };
         let location = address(domain, location, before.into())?;
         domain.load(location, width)
+    }
+
+    /// The bits of the next argument, a double, as the only value it can have.
+    pub(super) fn double<D: Domain>(&mut self, domain: &mut D) -> Result<u64, D::Error> {
+        let location = match &mut self.list {
+            None => {
+                let image = domain.image();
+                let convention = Convention::of(image.isa, image.format, false);
+                let variadic = convention.variadic();
+                if variadic.is_none_or(|variadic| variadic.floats != FurtherFloats::Float) {
+                    return self.number(domain, 8);
+                }
+                let Some(&register) = convention.float_arguments().get(self.floats) else {
+                    return Err(domain.error("floating arguments on the stack are unsupported"));
+                };
+                self.floats += 1;
+                let value = domain.register(register)?;
+                return domain.resolve(&value);
+            }
+            Some(Variadic::Linear { .. }) => return self.number(domain, 8),
+            Some(Variadic::SysV { floats, saved, .. }) if *floats < 176 => {
+                *floats += 16;
+                address(domain, *saved, i64::from(*floats) - 16)?
+            }
+            Some(Variadic::Aapcs64 {
+                floats, floats_top, ..
+            }) if *floats < 0 => {
+                *floats += 16;
+                address(domain, *floats_top, i64::from(*floats) - 16)?
+            }
+            Some(Variadic::SysV { stack, .. } | Variadic::Aapcs64 { stack, .. }) => {
+                stacked(domain, stack)?
+            }
+        };
+        let value = domain.load(location, 8)?;
+        domain.resolve(&value)
     }
 
     /// The next argument, of `width` bytes, as the only value it can have.

@@ -11,7 +11,7 @@ use crate::symbolic::invalid;
 use std::collections::BTreeMap;
 use std::rc::Rc;
 use vlk_arch::arch::RegisterIndex;
-use vlk_ir::ir::{BinOp, Cond, Expr, MachineInstruction, RegRef, semantics};
+use vlk_ir::ir::{BinOp, Cond, Expr, MachineInstruction, Operation, RegRef, semantics};
 use vlk_loader::loader::Image;
 use vlk_smt::smt;
 use vlk_types::types::Convention;
@@ -60,6 +60,18 @@ impl State {
 }
 
 impl State {
+    pub(super) fn create_thread(
+        &mut self,
+        binary: &dyn crate::emulation::Executable,
+        convention: Convention,
+    ) -> Evaluation<(u64, u64, Term)> {
+        library::process::create_thread(&mut Adapter {
+            state: self,
+            binary,
+            convention,
+        })
+    }
+
     pub(super) fn library(
         &mut self,
         binary: &dyn crate::emulation::Executable,
@@ -258,6 +270,23 @@ impl Domain for Adapter<'_, '_> {
     }
     fn tick(&mut self) -> Evaluation<()> {
         self.state.tick()
+    }
+
+    fn operation(&mut self, op: Operation, args: &[Term]) -> Evaluation<Term> {
+        let known: Option<Vec<u64>> = args.iter().map(|arg| arg.concrete).collect();
+        if let Some(args) = known {
+            return Ok(Term::constant(semantics::apply(op, &args)));
+        }
+        let names = (0..args.len()).map(|index| Expr::reg(index as _, 64));
+        let applied = Expr::Apply {
+            op,
+            args: names.collect(),
+        };
+        let operands: Vec<(&Expr, &str)> = (vlk_ir::ir::visit::children(&applied).into_iter())
+            .zip(args.iter().map(|arg| arg.text.as_str()))
+            .collect();
+        let value = self.state.translate(&applied, &operands)?;
+        Ok(self.state.bind(value.term)?)
     }
 
     fn stored(value: Term) -> Term {

@@ -169,7 +169,7 @@ fn io_errors_and_reads() {
     let path = matrix::fixtures().join("x86_64.O0.io.elf");
     let binary = Binary::open(&path).expect("I/O fixture");
     for (function, options, message) in [
-        ("unsupported_format", json!({}), "%f"),
+        ("unsupported_format", json!({}), "%a"),
         ("unsupported_scan", json!({"stdin":{"text":"1"}}), "%f"),
         ("invalid_fd", json!({}), "fd 4"),
         ("invalid_stream", json!({}), "FILE pointer 0x4d2"),

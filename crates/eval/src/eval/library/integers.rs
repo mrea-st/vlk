@@ -26,7 +26,7 @@ pub(super) struct Parsed<V> {
     pub(super) matched: bool,
 }
 
-const ERANGE: u64 = 34;
+pub(super) const ERANGE: u64 = 34;
 
 pub(super) fn call<D: Domain>(domain: &mut D, hook: Hook) -> Result<Option<D::Value>, D::Error> {
     let Hook::Integer {
@@ -230,7 +230,10 @@ pub(super) fn skip_space<D: Domain>(domain: &mut D, text: &[D::Value]) -> Result
     Ok(text.len())
 }
 
-fn sign<D: Domain>(domain: &mut D, byte: Option<&D::Value>) -> Result<Option<u8>, D::Error> {
+pub(super) fn sign<D: Domain>(
+    domain: &mut D,
+    byte: Option<&D::Value>,
+) -> Result<Option<u8>, D::Error> {
     if let Some(byte) = byte {
         for sign in *b"-+" {
             if domain.equal(byte, sign.into())? {
@@ -289,7 +292,7 @@ fn is_digit<D: Domain>(domain: &mut D, byte: &D::Value, base: u64) -> Result<D::
     domain.binary(BinOp::Or, &decimal, &letter)
 }
 
-fn leading_digits<D: Domain>(
+pub(super) fn leading_digits<D: Domain>(
     domain: &mut D,
     text: &[D::Value],
     base: u64,
@@ -308,7 +311,7 @@ fn leading_digits<D: Domain>(
 
 /// The number that the digits stand for, and one where it exceeds `limit`,
 /// otherwise zero.
-fn accumulate<D: Domain>(
+pub(super) fn accumulate<D: Domain>(
     domain: &mut D,
     digits: &[D::Value],
     base: u64,

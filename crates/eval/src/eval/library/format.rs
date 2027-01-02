@@ -1,4 +1,5 @@
 use super::arguments::Arguments;
+use super::floats;
 use super::strings::string;
 use crate::emulation::HEAP_SIZE;
 use crate::eval::domain::{Domain, digits};
@@ -175,6 +176,10 @@ pub(super) fn format<D: Domain>(
                 let value = arguments.pointer(domain)?;
                 pointer(domain, layout, value)?
             }
+            b'f' | b'F' | b'e' | b'E' | b'g' | b'G' if matches!(&*spec.length, b"" | b"l") => {
+                let value = f64::from_bits(arguments.double(domain)?);
+                fraction(domain, &spec, layout, value)
+            }
             b'd' | b'i' | b'u' | b'x' | b'X' | b'o' => integer(domain, arguments, &spec, layout)?,
             _ => {
                 return Err(domain.error(&format!(
@@ -270,6 +275,36 @@ fn integer<D: Domain>(
         }
     }
     Ok(pad(domain, layout, prefix, text, true))
+}
+
+fn fraction<D: Domain>(domain: &D, spec: &Spec, mut layout: Layout, value: f64) -> Vec<D::Value> {
+    let precision = layout.precision.take().unwrap_or(6);
+    let conversion = spec.conversion.to_ascii_lowercase();
+    let mut text = if value.is_finite() {
+        floats::text(value.abs(), conversion, precision, spec.alternate)
+    } else {
+        layout.zero = false;
+        (if value.is_nan() { "nan" } else { "inf" }).to_owned()
+    };
+    if spec.conversion.is_ascii_uppercase() {
+        text.make_ascii_uppercase();
+    }
+    let constant = |byte: u8| domain.constant(byte.into());
+    let sign = if value.is_sign_negative() {
+        Some(b'-')
+    } else if spec.plus {
+        Some(b'+')
+    } else {
+        spec.space.then_some(b' ')
+    };
+    let prefix = sign.map(constant).into_iter().collect();
+    pad(
+        domain,
+        layout,
+        prefix,
+        text.bytes().map(constant).collect(),
+        true,
+    )
 }
 
 /// Brings the text of a conversion to its precision and width.

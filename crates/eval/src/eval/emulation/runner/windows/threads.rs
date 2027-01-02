@@ -168,8 +168,8 @@ impl Runner<'_> {
         let saved_facts = self.facts.clone();
         let saved_address = self.address;
         let saved_cleanup = self.return_cleanup;
-        self.machine.registers.clear();
-        self.facts.clear();
+        self.machine.registers = Default::default();
+        self.facts = Default::default();
         for register in super::super::physical_registers(self.program.image().isa) {
             self.machine.registers.insert(register, 0);
         }

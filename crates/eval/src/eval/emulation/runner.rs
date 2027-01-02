@@ -28,6 +28,7 @@ use vlk_types::types::{CallKind, Convention};
 
 use crate::eval::code::Code;
 use crate::eval::machine::Machine;
+use crate::eval::registers::RegisterFile;
 
 /// The most code lifted at once. The step limit does not count lifting, so
 /// this bounds what one step can cost.
@@ -70,7 +71,7 @@ struct Runner<'a> {
     network: Network,
     lifted: Lifted,
     machine: Machine<Memory<'a>>,
-    facts: FxHashMap<RegisterIndex, Fact>,
+    facts: RegisterFile<Fact>,
     program: &'a Program,
     options: &'a Options,
     deadline: Option<Instant>,
@@ -111,6 +112,7 @@ enum Stop {
     End,
     Trap,
     StackCheckFail,
+    Abort,
     Steps,
     Time,
     UnpackAddress,
@@ -137,8 +139,8 @@ pub(crate) fn physical_registers(isa: Isa) -> Vec<RegisterIndex> {
         Isa::AArch64 => (0..97).collect(),
         Isa::Arm32 => (0..16).chain(64..96).collect(),
         Isa::RiscV32 | Isa::RiscV64 => (0..31).chain(32..64).collect(),
-        Isa::Mips32 | Isa::Mips64 => (0..34).collect(),
-        Isa::PowerPc | Isa::PowerPc64 => (0..100).collect(),
+        Isa::Mips32 | Isa::Mips64 => (0..74).collect(),
+        Isa::PowerPc | Isa::PowerPc64 => (0..vlk_arch::arch::powerpc::V0 + 64).collect(),
         Isa::Wasm32 => (0..=vlk_arch::arch::wasm::SP).collect(),
         Isa::Unsupported => Vec::new(),
     }
@@ -270,7 +272,7 @@ fn run_with_recovery<'a>(
         },
         lifted: Lifted::default(),
         machine,
-        facts: FxHashMap::default(),
+        facts: RegisterFile::default(),
         program,
         options,
         deadline,
@@ -596,6 +598,7 @@ impl Runner<'_> {
             Stop::Exit => ("exit", None),
             Stop::End => ("end address", None),
             Stop::StackCheckFail => ("stack check failed", None),
+            Stop::Abort => ("abort", None),
             Stop::Trap => ("trap", None),
             Stop::Steps => ("step limit", None),
             Stop::Time => ("time limit", None),
@@ -997,6 +1000,11 @@ impl Runner<'_> {
                 addr, value, width, ..
             } => {
                 let address = self.eval(addr)?;
+                if self.facts.is_empty() && self.recovery.is_none() {
+                    let value = self.evaluate_concrete(value)?;
+                    self.machine.store(address, value, *width);
+                    return Ok(None);
+                }
                 let fact = self.value_fact(value)?;
                 if self.recovery.is_some() {
                     let origin = self.origin(value);
@@ -1306,8 +1314,7 @@ impl Runner<'_> {
                 value,
                 self.recovery
                     .as_ref()
-                    .and_then(|r| r.registers.get(&output.register))
-                    .copied()
+                    .and_then(|r| r.registers.get(output.register))
                     .unwrap_or(0),
             ));
         }
@@ -1382,11 +1389,7 @@ impl Runner<'_> {
         {
             // An import called and used as a value has a slot for each, which hold the
             // same function until the program writes one of them.
-            let slots = self.program.image().imports.iter();
-            let slots: Vec<u64> = slots
-                .filter(|(_, imported)| *imported == name)
-                .map(|(&address, _)| address)
-                .collect();
+            let slots = self.program.image().slots_of_import(name);
             if slots.len() > 1 && slots.iter().any(|slot| self.overwritten(*slot, width)) {
                 return Err(Stop::Error(format!("multiple import slots match {name}")));
             }
@@ -1439,9 +1442,9 @@ impl Runner<'_> {
     fn external_result(&mut self, convention: Convention, value: Option<u64>) {
         if let Some(recovery) = &mut self.recovery {
             for register in convention.clobbered() {
-                recovery.registers.remove(&register);
+                recovery.registers.remove(register);
             }
-            recovery.registers.remove(&vlk_arch::arch::RETURN);
+            recovery.registers.remove(vlk_arch::arch::RETURN);
         }
         for register in convention.clobbered() {
             self.assign_fact(
@@ -1524,6 +1527,7 @@ impl Runner<'_> {
         target: u64,
         arguments: &[u64],
         depth: usize,
+        bits: u8,
     ) -> std::result::Result<u64, Stop> {
         if self.recovery.is_some() {
             return Err(Stop::Error(
@@ -1542,7 +1546,7 @@ impl Runner<'_> {
         let result = self.call(target, convention, CallKind::Invoke, depth);
         self.assign_fact(stack_register, Fact::constant(old_stack));
         result?;
-        self.eval(&Expr::reg(vlk_arch::arch::RETURN, 32))
+        self.eval(&Expr::reg(vlk_arch::arch::RETURN, bits))
     }
 
     fn call(
@@ -1647,43 +1651,11 @@ impl Runner<'_> {
             self.recovery_control_store(callee_sp, pushed as u8);
         }
         self.memory_error()?;
-        let temporaries: FxHashMap<RegisterIndex, u64> = self
-            .machine
-            .registers
-            .iter()
-            .filter(|(index, _)| {
-                **index >= vlk_ir::ir::TEMP_BASE
-                    && **index != vlk_analysis::lift::execution::DIRECTION
-            })
-            .map(|(&index, &value)| (index, value))
-            .collect();
-        self.machine.registers.retain(|index, _| {
-            *index < vlk_ir::ir::TEMP_BASE || *index == vlk_analysis::lift::execution::DIRECTION
-        });
-        let mut temporary_facts = FxHashMap::default();
-        for (&register, &fact) in &self.facts {
-            if register >= vlk_ir::ir::TEMP_BASE
-                && register != vlk_analysis::lift::execution::DIRECTION
-            {
-                temporary_facts.insert(register, fact);
-            }
-        }
-        self.facts.retain(|register, _| {
-            *register < vlk_ir::ir::TEMP_BASE
-                || *register == vlk_analysis::lift::execution::DIRECTION
-        });
+        let temporaries = self.machine.registers.take_temporaries();
+        let facts = self.facts.take_temporaries();
+        let origins = self.recovery.as_mut();
+        let origins = origins.map(|recovery| recovery.registers.take_temporaries());
         let (caller, next) = (self.address, self.next);
-        let temporary_origins: FxHashMap<_, _> =
-            self.recovery
-                .as_ref()
-                .map_or_else(FxHashMap::default, |recovery| {
-                    recovery
-                        .registers
-                        .iter()
-                        .filter(|(index, _)| **index >= vlk_ir::ir::TEMP_BASE)
-                        .map(|(&index, &origin)| (index, origin))
-                        .collect()
-                });
         let stopped = self.execute(target, depth + 1);
         if !matches!(stopped, Stop::Return) {
             return Err(stopped);
@@ -1694,20 +1666,10 @@ impl Runner<'_> {
             recovery.depth = depth;
         }
         self.finish_candidate(candidate, target, caller, callee_sp);
-        self.machine.registers.retain(|index, _| {
-            *index < vlk_ir::ir::TEMP_BASE || *index == vlk_analysis::lift::execution::DIRECTION
-        });
-        self.machine.registers.extend(temporaries);
-        self.facts.retain(|register, _| {
-            *register < vlk_ir::ir::TEMP_BASE
-                || *register == vlk_analysis::lift::execution::DIRECTION
-        });
-        self.facts.extend(temporary_facts);
-        if let Some(recovery) = &mut self.recovery {
-            recovery
-                .registers
-                .retain(|index, _| *index < vlk_ir::ir::TEMP_BASE);
-            recovery.registers.extend(temporary_origins);
+        self.machine.registers.restore_temporaries(temporaries);
+        self.facts.restore_temporaries(facts);
+        if let (Some(recovery), Some(origins)) = (&mut self.recovery, origins) {
+            recovery.registers.restore_temporaries(origins);
         }
         self.assign_register(
             RegRef {

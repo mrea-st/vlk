@@ -120,7 +120,15 @@ name the import symbol, or the address, name and signature set behind each stati
   they can have.
 - Not modeled here: `sleep` and the clock functions, resource limits, `setlocale`, `getenv`,
   sockets, `qsort`, `bsearch` and `mprotect`.
-- `antiAnalysis` answers imported `getppid`, `IsDebuggerPresent`, `ptrace(PTRACE_TRACEME)`
+- `pthread_create` runs the new thread to its end first, as in emulation. `atof` and `strtod`
+  take up to 15 unknown digits with a power of ten up to 22.
+- A heap that is exhausted stops the path.
+- C++ streams, as in [emulation](EMULATION.md#input-and-output): word and line input keep
+  symbolic bytes, decimal input uses bounded accumulation, and output goes to `inputs.stdout`.
+- `rand`, `srand`, `time`, `signal` and `alarm` behave as in
+  [emulation](EMULATION.md#time-randomness-and-anti-analysis), except that a seed that is not
+  fixed gives symbolic random state, and no clock advances or signal arrives.
+- `antiAnalysis` answers imported `getpid`, `getppid`, `IsDebuggerPresent`, `ptrace(PTRACE_TRACEME)`
   and `prctl(PR_SET_DUMPABLE)`, also through `syscall()`. The first traced request succeeds by
   default; later ones fail.
 - `exit` flushes virtual files and stops. A call to an exit-handler registration function

@@ -231,7 +231,7 @@ int main(int argc, char **argv) {
     printf("argc=%d argv0=%s argv1=%s\n", argc, argv[0], argc > 1 ? argv[1] : "");
     return argc;
 }
-int unsupported_format(void) { return printf("%f", 1.0); }
+int unsupported_format(void) { return printf("%a", 1.0); }
 int unsupported_scan(void) { float value; return scanf("%f", &value); }
 int invalid_fd(void) { return (int)write(4, "x", 1); }
 int invalid_stream(void) { return fprintf((FILE *)1234, "x"); }

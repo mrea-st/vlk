@@ -30,6 +30,14 @@ pub(super) fn call<D: Domain>(domain: &mut D, hook: Hook) -> Result<Option<D::Va
             let size = domain.argument(1)?;
             reallocate(domain, block, size)?
         }
+        Hook::ReallocateArray => {
+            let block = domain.argument(0)?;
+            let count = domain.argument(1)?;
+            match count.checked_mul(domain.argument(2)?) {
+                Some(size) => reallocate(domain, block, size)?,
+                None => 0,
+            }
+        }
         Hook::Free => {
             let block = domain.argument(0)?;
             if block != 0 && domain.allocations().remove(&block).is_none() {

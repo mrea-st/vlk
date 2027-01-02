@@ -61,7 +61,7 @@ options.
 | `trace` | Visited instruction addresses, with `trace: true`. |
 | `antiAnalysis`, `apiCalls` | Handled anti-analysis checks and Windows API calls. |
 
-Stop reasons are `return`, `exit`, `end address`, `trap`, `stack check failed`,
+Stop reasons are `return`, `exit`, `abort`, `end address`, `trap`, `stack check failed`,
 `step limit`, `time limit` and `error`. The CLI succeeds only for `return` and
 `end address`; MCP marks other stops as errors but keeps the report. Invalid setup is an
 input error.
@@ -117,14 +117,14 @@ specifier in the error. Imported or defined `stdin`, `stdout` and `stderr` get s
 `fwrite`, and `write` on descriptors 1 and 2 append to `stdout` and `stderr`, decoded as
 UTF-8 with replacement and limited to 16 MiB each.
 
-`printf`, `fprintf`, `sprintf` and `snprintf` support `%d %i %u %x %X %o %c %s %p %%`,
-lengths `hh h l ll j z t`, flags `- + # 0`, and widths and precision including `*`. String
-precision counts bytes; `%p` prints `0x` hexadecimal, or `(nil)` for zero. `sprintf` writes a
-terminating NUL; `snprintf` returns the full length and writes at most capacity minus one
-bytes. Wide
-characters, floating conversions, positional arguments and `%n` stop with an error. The
-`v`-prefixed functions accept target `va_list` objects. Direct variadic I/O on AArch64 Mach-O
-is not implemented and stops.
+`printf`, `fprintf`, `sprintf` and `snprintf` support
+`%d %i %u %x %X %o %f %F %e %E %g %G %c %s %p %%`, lengths `hh h l ll j z t`, flags
+`- + # 0`, and widths and precision including `*`. String precision counts bytes; `%p`
+prints `0x` hexadecimal, or `(nil)` for zero. `sprintf` writes a terminating NUL; `snprintf`
+returns the full length and writes at most capacity minus one bytes. Wide characters, `%a`,
+`long double`, positional arguments and `%n` stop with an error. The `v`-prefixed functions
+accept target `va_list` objects. Direct variadic I/O on AArch64 Mach-O is not implemented
+and stops.
 
 `socket`, `connect`, `bind`, `listen`, `accept`, `send`, `recv` and `close` use an
 in-memory peer, never host sockets. `socketPeer` takes the same forms as `stdin` and supplies
@@ -161,17 +161,29 @@ Internal calls run lifted code. Library calls use these models:
   `strncmp`, `strcasecmp`, `strncasecmp`, `strchr`, `strrchr`, `strstr`, `memcmp`,
   `strcpy`, `strncpy`, `strdup` and `strndup` check mapping and permissions; overlapping
   `memcpy` is rejected, and comparisons return a byte difference with the C library's sign.
+  So do `mempcpy`, `strlcpy`, `strlcat`, `strchrnul`, `strtok`, `strtok_r` and `strsep`.
 - `atoi`, `atol`, `strtol`, `strtoll`, `strtoul` and `strtoull` support bases 0 to 36, write
   the end pointer when asked and set `errno` to `ERANGE` only on overflow. `long` is 32 bits
   on PE and COFF. The forms that C23 headers name, as `__isoc23_strtol`, also read the prefix
   `0b`.
-- `malloc`, `calloc`, `realloc` and `free` use aligned heap space; exhaustion returns zero,
+- `malloc`, `calloc`, `realloc`, `reallocarray` and `free` use aligned heap space; exhaustion returns zero,
   `realloc` copies the smaller size, and `free` validates the pointer without reusing space.
+- `atof` and `strtod` read decimal text in 64-bit programs, rounded as the standard says.
+- `asprintf` and `vasprintf` take the block they print to from the same heap.
+- The tables behind `<ctype.h>` are those of the `C` locale, `gettext` and its relatives return
+  the text they are given, and `isatty` finds no terminal.
+- `sigemptyset`, `sigfillset`, `sigaddset`, `sigdelset` and `sigismember` change a set of
+  signals in memory, in Linux ELF programs.
+- `abort` and a failed `assert` stop with `abort`.
 - `qsort` and `bsearch` call their comparator in emulated code.
+- `pthread_create` runs the new thread to its end before its creator goes on, so
+  `pthread_join` finds its result and `pthread_mutex_lock` never waits. Thread-local
+  variables are those of the initial thread.
 - `sleep`, `usleep` and `nanosleep` advance the clock; `getrlimit` starts at
   `RLIM_INFINITY` and `setrlimit` updates it per run; `setlocale` accepts `C` and `POSIX`.
 
-A write to an import slot redirects its calls. Other imported calls stop with an error
+The address of a function with a model can be stored, compared and called. A write to an import
+slot redirects its calls. Other imported calls stop with an error
 unless `callReturns` or `skipCalls` handles them. `callReturns: {"external_name": 7}`, or an
 address key, supplies a result that overrides a model and skips its effects. `skipCalls:
 true` returns zero for unhandled calls while models still run; on Windows it also lets
@@ -183,27 +195,27 @@ stops the run.
 ## File streams
 
 `files: {"input": [79, 75, 10], "output": []}` in the options makes virtual paths available.
-Paths match exactly, and every opened path, outputs included, needs an entry; no host file is
-read or written.
+Paths match exactly, and a path needs an entry unless the program creates the file empty; no
+host file is read or written.
 
 ```sh
 vlk --emulate app.elf read_file --emulation-options '{"files":{"input":[79,75,10]}}' --json
 ```
 
-`fopen`, `fclose`, `fread`, `fwrite`, `fgets`, `fputs`, `fflush`, `setvbuf`, `fileno`, `feof`
-and `ferror` support modes `r`, `w`, `a`, `r+`, `rb`, `wb`, `ab`, `r+b` and `rb+` on UTF-8
-paths, without newline translation. `w` truncates, `a` writes at the end, and `r+` reads and
-writes at one position. `setvbuf` only records the mode,
-and `setbuf` accepts only a null buffer.
+`fopen`, `fclose`, `fread`, `fwrite`, `fgets`, `fputs`, `fflush`, `fseek`, `ftell`, `rewind`,
+`setvbuf`, `fileno`, `feof` and `ferror` support the modes `r`, `w` and `a`, with `+` and `b`,
+on UTF-8 paths, without newline translation. `w` truncates, `a` writes at the end, and a
+stream reads and writes at one position. `setvbuf` only records the mode, and `setbuf` accepts
+only a null buffer.
 
 `fflush(file)`, `fflush(NULL)` and `fclose` commit contents to the report's `files`; returning
 from the selected function does not close files. Pending writes are visible to other streams
 but not in the report until committed. Contents total at most 16 MiB. Linux ELF `open`
-supports read-only files, optionally with `O_CLOEXEC` and `O_LARGEFILE`, and `read` and
-`close` accept its descriptors, which start at three and are not reused. Other flags,
-descriptor `write`, formatted I/O, seeking, clearing indicators and `getline` on virtual files
-are unsupported. Unknown paths, unsupported modes and invalid or closed `FILE *` values stop
-with a diagnostic.
+supports the access modes with `O_CREAT`, `O_TRUNC`, `O_APPEND`, `O_CLOEXEC` and
+`O_LARGEFILE`, and `read`, `write`, `lseek` and `close` accept its descriptors, which start at
+three and are not reused. Other flags, formatted input and clearing indicators on virtual
+files are unsupported. Unknown paths, unsupported modes and invalid or closed `FILE *` values
+stop with a diagnostic.
 
 ## Time, randomness and anti-analysis
 
@@ -215,16 +227,16 @@ calls a `SIGTRAP` handler and resumes after the breakpoint. `exit` flushes virtu
 stops; a call to an exit-handler registration function stops with a diagnostic, and `_exit`
 is not modeled.
 
-`antiAnalysis` sets `debuggerPresent`, `ptraceTracemeSucceeds`, `parentProcessId`,
-`tracerProcessId`, `dumpable`, `preload` and `clockTicksPerInstruction`, for example
+`antiAnalysis` sets `debuggerPresent`, `ptraceTracemeSucceeds`, `processId`,
+`parentProcessId`, `tracerProcessId`, `dumpable`, `preload` and `clockTicksPerInstruction`, for example
 `{"antiAnalysis":{"debuggerPresent":true,"parentProcessId":42,"preload":"/lib/example.so"}}`.
-By default `ptrace(PTRACE_TRACEME)` succeeds once, `getppid` returns 1,
+By default `ptrace(PTRACE_TRACEME)` succeeds once, `getpid` returns 2 and `getppid` 1,
 `prctl(PR_SET_DUMPABLE)` succeeds, `getenv("LD_PRELOAD")` is unset, `/proc/self/status` and
 `/proc/self/maps` have virtual contents, and debugger APIs return false. `rdtsc`, `rdtscp`,
 `cntvct_el0`, `clock_gettime`, `gettimeofday`, `GetTickCount` and `QueryPerformanceCounter`
 advance by `clockTicksPerInstruction` (default 1) per executed instruction. The report's
 `antiAnalysis` lists the checks handled. [Symbolic execution](SYMBOLIC.md) uses the same
-parent ID, debugger answer, dumpability and first `PTRACE_TRACEME` result.
+process numbers, debugger answer, dumpability and first `PTRACE_TRACEME` result.
 
 ## Limits and errors
 

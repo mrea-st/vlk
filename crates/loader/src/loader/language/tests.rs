@@ -206,6 +206,7 @@ fn finer_evidence_wins_over_the_image() {
             symbols: [(0x1300, Language::Cpp), (0x1050, Language::Rust)]
                 .into_iter()
                 .collect(),
+            listed: [0x1380].into_iter().collect(),
             image: Some(Language::Rust),
         })
         .unwrap();

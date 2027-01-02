@@ -2420,8 +2420,8 @@ pub(crate) fn call(
         Some(target) => crate::lift::convention_of(program, target),
         None => crate::lift::language_convention(image, caller),
     };
-    if let Some(registers) =
-        target.and_then(|target| crate::lift::write_barrier_arguments(image, target))
+    if let Some(registers) = (target.filter(|_| convention.go_write_barrier()))
+        .and_then(|target| crate::lift::write_barrier_arguments(image, target))
     {
         // One that takes the pointer to write returns no buffer.
         let clobbers = (registers.len() == 2).then(|| {

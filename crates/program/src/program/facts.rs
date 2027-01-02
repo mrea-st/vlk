@@ -270,6 +270,9 @@ pub struct Facts {
     /// Go functions called through the assembly ABI.
     #[serde(with = "whole")]
     pub go_assembly: OnceLock<FxHashSet<u64>>,
+    /// The write barriers of Go.
+    #[serde(skip)]
+    pub go_write_barriers: OnceLock<FxHashSet<u64>>,
     /// Functions the debug information declares to follow another convention than the platform's.
     #[serde(skip)]
     pub named_conventions: OnceLock<FxHashMap<u64, vlk_types::types::Convention>>,

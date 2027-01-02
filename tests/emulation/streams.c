@@ -119,7 +119,7 @@ unsigned file_errors(void) {
 unsigned invalid_file(void) { return (unsigned)feof((FILE *)0x1234); }
 unsigned closed_file(void) { FILE *file = fopen("input", "r"); fclose(file); return (unsigned)ferror(file); }
 unsigned unknown_file(void) { return fopen("missing", "r") != 0; }
-unsigned unsupported_mode(void) { return fopen("input", "w+") != 0; }
+unsigned unsupported_mode(void) { return fopen("input", "wx") != 0; }
 unsigned unflushed_file(void) { FILE *file = fopen("output", "w"); return (unsigned)fwrite("pending", 1, 7, file); }
 
 unsigned descriptor_after_append(void);

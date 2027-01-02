@@ -213,3 +213,190 @@ int scan_functions(void) {
     EXPECT(sscanf("1 ", "%d %d", &first, &second) == 1);
     return 0;
 }
+
+typedef struct FILE FILE;
+FILE *fopen(const char *, const char *);
+int fclose(FILE *);
+int fgetc(FILE *);
+int fputs(const char *, FILE *);
+int fseek(FILE *, long, int);
+long ftell(FILE *);
+void rewind(FILE *);
+
+int file_functions(void) {
+    FILE *file = fopen("created", "w+");
+    EXPECT(file && fputs("0123456789", file) >= 0 && ftell(file) == 10);
+    EXPECT(fseek(file, -3, 2) == 0 && ftell(file) == 7 && fgetc(file) == '7');
+    EXPECT(fseek(file, 1, 1) == 0 && fgetc(file) == '9' && fgetc(file) == -1);
+    rewind(file);
+    EXPECT(ftell(file) == 0 && fgetc(file) == '0');
+    EXPECT(fseek(file, 4, 0) == 0 && fputs("x", file) >= 0 && fseek(file, 0, 0) == 0);
+    EXPECT(fseek(file, -1, 0) == -1 && errno == 22 && fclose(file) == 0);
+    file = fopen("created", "a+");
+    EXPECT(file && fputs("!", file) >= 0 && ftell(file) == 11);
+    EXPECT(fseek(file, 4, 0) == 0 && fgetc(file) == 'x' && fgetc(file) == '5');
+    EXPECT(fclose(file) == 0);
+    return 0;
+}
+
+int pthread_create(unsigned long *, const void *, void *(*)(void *), void *);
+int pthread_join(unsigned long, void **);
+unsigned long pthread_self(void);
+
+static unsigned long seen;
+static void *count(void *limit) {
+    int *total = limit;
+    seen = pthread_self();
+    for (int i = *total; i > 1; --i) *total += i - 1;
+    return total;
+}
+
+int thread_functions(void) {
+    unsigned long first = 0, second = 0;
+    int one = 4, two = 10;
+    void *returned = 0;
+    EXPECT(pthread_create(&first, 0, count, &one) == 0);
+    EXPECT(pthread_join(first, &returned) == 0 && returned == &one && one == 10);
+    EXPECT(seen == first && seen != pthread_self());
+    EXPECT(pthread_create(&second, 0, count, &two) == 0);
+    EXPECT(pthread_join(second, 0) == 0 && two == 55 && seen == second);
+    return 0;
+}
+
+double atof(const char *);
+double strtod(const char *, char **);
+
+static int reads(const char *text, double value, int length) {
+    char *end;
+    errno = 0;
+    return strtod(text, &end) == value && end == text + length;
+}
+
+static int lists(char *out, const char *format, ...) {
+    va_list list;
+    va_start(list, format);
+    int length = vsnprintf(out, 400, format, list);
+    va_end(list);
+    return length;
+}
+
+#define PRINTS(text, ...) \
+    (snprintf(out, 400, __VA_ARGS__) == sizeof(text) - 1 && !strcmp(out, text) \
+     && lists(out, __VA_ARGS__) == sizeof(text) - 1 && !strcmp(out, text))
+
+int fraction_text_functions(void) {
+    char out[400];
+    volatile double zero = 0;
+    EXPECT(PRINTS("2.500000 -0.1 3", "%f %.1f %.0f", 2.5, -.1, 2.5000001));
+    EXPECT(PRINTS("0 2 2 0.12 0.38", "%.0f %.0f %.0f %.2f %.2f", .5, 1.5, 2.5, .125, .375));
+    EXPECT(PRINTS("1.000000e+00 -2.50E-07 1e+100", "%e %.2E %.0e", 1., -2.5e-7, 1e100));
+    EXPECT(PRINTS("0.0001 1e-05 100000 1e+06 1.5", "%g %g %g %g %g", 1e-4, 1e-5, 1e5, 1e6, 1.5));
+    EXPECT(PRINTS("1.235E+04 0.00012346 0", "%.4G %.5g %g", 12345.678, .000123456, zero));
+    EXPECT(PRINTS("1.00000 3. 3.e+00", "%#g %#.0f %#.0e", 1., 3., 3.));
+    EXPECT(PRINTS("   +1.5|1.5    |-0001.5| 1.5", "%+7.1f|%-7.1f|%07.1f|% .1f", 1.5, 1.5, -1.5, 1.5));
+    EXPECT(PRINTS("-0.0 inf  -INF", "%.1f %f %05F", -zero, 1 / zero, -1 / zero));
+    EXPECT(PRINTS("7 0.5 x 8 1.5 2.5 9", "%d %g %c %lld %g %lg %d", 7, .5, 'x', 8LL, 1.5, 2.5, 9));
+    EXPECT(PRINTS("179769313486231570814527423731704356798070567525844996598917476803157260780"
+                  "028538760589558632766878171540458953514382464234321326889464182768467546703"
+                  "537516986049910576551282076245490090389328944075868508455133942304583236903"
+                  "222948165808559332123348274797826204144723168738177180919299881250404026184"
+                  "124858368.0", "%.1f", 1.7976931348623157e308));
+    EXPECT(PRINTS("0.1000000000000000055511151231257827021181583404541015625000", "%.58f", .1));
+    EXPECT(lists(out, "%g %g %g %g %g %g %g %g %g %g", 1., 2., 3., 4., 5., 6., 7., 8., 9., 10.) == 20);
+    EXPECT(!strcmp(out, "1 2 3 4 5 6 7 8 9 10"));
+    return 0;
+}
+
+int fraction_functions(void) {
+    EXPECT(atof("2.5") == 2.5 && atof(" -0.1x") == -0.1 && atof("x") == 0);
+    EXPECT(reads("12", 12, 2) && reads("+.5.", .5, 3) && reads("7.", 7, 2));
+    EXPECT(reads(".", 0, 0) && reads("-", 0, 0) && reads("  e5", 0, 0));
+    EXPECT(reads("1e3", 1000, 3) && reads("1e", 1, 1) && reads("1e+", 1, 1));
+    EXPECT(reads("25E-1,", 2.5, 5) && reads("0.1e1e1", 1, 5) && errno == 0);
+    EXPECT(reads("123456789012345678901234567890", 1.2345678901234568e29, 30));
+    EXPECT(reads("2.2250738585072011e-308", 2.2250738585072011e-308, 23) && errno == 34);
+    EXPECT(reads("1e-400", 0, 6) && errno == 34);
+    EXPECT(strtod("1e400", 0) == __builtin_inf() && errno == 34);
+    EXPECT(1 / strtod("-0", 0) == -__builtin_inf());
+    return 0;
+}
+
+char *strtok(char *, const char *);
+char *strtok_r(char *, const char *, char **);
+char *strsep(char **, const char *);
+size_t strlcpy(char *, const char *, size_t);
+size_t strlcat(char *, const char *, size_t);
+char *strchrnul(const char *, int);
+void *mempcpy(void *, const void *, size_t);
+void explicit_bzero(void *, size_t);
+int asprintf(char **, const char *, ...);
+void *reallocarray(void *, size_t, size_t);
+
+int text_functions(void) {
+    char text[] = ",a,,bc;", *next = text, *kept, out[8];
+    EXPECT(!strcmp(strtok(text, ",;"), "a") && !strcmp(strtok(0, ",;"), "bc"));
+    EXPECT(!strtok(0, ",;") && !strtok(0, ",;"));
+    strcpy(text, "x y");
+    EXPECT(!strcmp(strtok_r(text, " ", &kept), "x") && !strcmp(strtok_r(0, " ", &kept), "y"));
+    EXPECT(!strtok_r(0, " ", &kept));
+    strcpy(text, "p::q");
+    EXPECT(!strcmp(strsep(&next, ":"), "p") && !*strsep(&next, ":") && !strcmp(strsep(&next, ":"), "q"));
+    EXPECT(!next && !strsep(&next, ":"));
+    EXPECT(strlcpy(out, "0123456789", sizeof out) == 10 && !strcmp(out, "0123456"));
+    EXPECT(strlcpy(out, "ab", sizeof out) == 2 && strlcat(out, "cdefghij", sizeof out) == 10);
+    EXPECT(!strcmp(out, "abcdefg") && strlcpy(out, "x", 0) == 1 && *out == 'a');
+    EXPECT(strlcat(out, "xy", 3) == 5 && !strcmp(out, "abcdefg"));
+    EXPECT(*strchrnul(out, 'c') == 'c' && strchrnul(out, 'z') == out + 7);
+    EXPECT(mempcpy(out, "zz", 2) == out + 2 && !strcmp(out, "zzcdefg"));
+    explicit_bzero(out, 2);
+    EXPECT(!out[0] && !out[1] && out[2] == 'c');
+    EXPECT(asprintf(&next, "%s-%d", "n", 42) == 4 && !strcmp(next, "n-42"));
+    next = reallocarray(next, 4, 8);
+    EXPECT(next && !strcmp(next, "n-42") && !reallocarray(next, (size_t)-1, 16));
+    free(next);
+    return 0;
+}
+
+const unsigned short **__ctype_b_loc(void);
+const int **__ctype_tolower_loc(void);
+const int **__ctype_toupper_loc(void);
+int isalpha(int), isdigit(int), isspace(int), isprint(int), iscntrl(int), ispunct(int), isalnum(int);
+int isupper(int), islower(int), isxdigit(int), isgraph(int), isblank(int);
+char *gettext(const char *);
+char *ngettext(const char *, const char *, unsigned long);
+int sigemptyset(void *), sigfillset(void *), sigaddset(void *, int), sigdelset(void *, int);
+int sigismember(const void *, int);
+
+static int bit(int place) {
+    const short one = 1;
+    return *(const char *)&one ? (place < 8 ? 256 << place : 1 << (place - 8)) : 1 << place;
+}
+
+int stored_functions(void) {
+    static size_t (*const lengths[])(const char *) = {strlen, 0};
+    size_t (*volatile length)(const char *) = lengths[0];
+    EXPECT(length == strlen && length("four") == 4);
+    return 0;
+}
+
+int locale_functions(void) {
+    const unsigned short *classes = *__ctype_b_loc();
+    for (int c = -1; c < 128; c += 3) {
+        int held[] = {isupper(c), islower(c), isalpha(c), isdigit(c), isxdigit(c), isspace(c),
+                      isprint(c), isgraph(c), isblank(c), iscntrl(c), ispunct(c), isalnum(c)};
+        for (int place = 0; place < 12; place++)
+            EXPECT(!(classes[c] & bit(place)) == !held[place]);
+    }
+    const int *lower = *__ctype_tolower_loc(), *upper = *__ctype_toupper_loc();
+    EXPECT(lower['A'] == 'a' && lower['a'] == 'a' && lower['@'] == '@' && lower[-1] == -1);
+    EXPECT(upper['z'] == 'Z' && upper['{'] == '{' && upper[200] == 200 && upper[-56] == 200);
+    EXPECT(__ctype_b_loc() == __ctype_b_loc() && classes[-128] == 0 && classes[255] == 0);
+    EXPECT(!strcmp(gettext("text"), "text"));
+    EXPECT(*ngettext("one", "many", 1) == 'o' && *ngettext("one", "many", 0) == 'm');
+    unsigned long long signals[16];
+    EXPECT(!sigemptyset(signals) && !sigaddset(signals, 2) && !sigaddset(signals, 40));
+    EXPECT(sigismember(signals, 2) == 1 && sigismember(signals, 40) == 1 && !sigismember(signals, 3));
+    EXPECT(!sigdelset(signals, 2) && !sigismember(signals, 2));
+    EXPECT(!sigfillset(signals) && sigismember(signals, 9) == 1);
+    return 0;
+}

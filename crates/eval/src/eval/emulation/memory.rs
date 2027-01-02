@@ -2,6 +2,7 @@ use rustc_hash::FxHashMap;
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 
+use vlk_base::target::Format;
 use vlk_loader::loader::{Image, Section};
 
 use super::MemoryChange;
@@ -535,8 +536,34 @@ impl<'a> Memory<'a> {
             .or_insert_with(|| self.uniform_page(start))
     }
 
+    /// What the dynamic linker writes where the program has the address of a function with a
+    /// model: one address for each function, a call of which is a call of the function.
+    fn linked_byte(&self, address: u64) -> Option<u8> {
+        if matches!(self.image.format, Format::Pe | Format::Coff) {
+            return None;
+        }
+        let (&slot, name) = self.image.imports.range(..=address).next_back()?;
+        let width = u64::from(vlk_arch::arch::pointer_bytes(self.image.isa));
+        let place = address - slot;
+        if place >= width {
+            return None;
+        }
+        crate::eval::library::find(name)?;
+        let function = self.image.import_slot(name).unwrap_or(slot);
+        let place = if self.image.byte_order() == Some(object::Endianness::Big) {
+            width - 1 - place
+        } else {
+            place
+        };
+        Some((function >> (8 * place)) as u8)
+    }
+
     fn uniform_page(&self, start: u64) -> Option<Page<'a>> {
         let end = start.checked_add(PAGE_SIZE)?;
+        let slots = self.image.imports.range(start.saturating_sub(7)..end);
+        if slots.into_iter().next().is_some() {
+            return None;
+        }
         let meets = |from: u64, to: u64| from < end && start < to;
         if self.protections.contains_key(&start) {
             return None;
@@ -736,6 +763,9 @@ impl<'a> Memory<'a> {
                 .any(|region| region.start <= address && address < region.end)
         {
             return 0;
+        }
+        if let Some(byte) = self.linked_byte(address) {
+            return byte;
         }
         let Some(section) = self.mapping_at(address) else {
             return 0;

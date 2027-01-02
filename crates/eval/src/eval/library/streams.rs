@@ -3,7 +3,7 @@ use super::format::format;
 use super::scan::{Input, scan};
 use super::strings::{check_size, string};
 use crate::eval::domain::Domain;
-use crate::eval::stdio::{default_buffering_mode, read_only_open_flags, valid_buffering_mode};
+use crate::eval::stdio::{Access, default_buffering_mode, valid_buffering_mode};
 use vlk_base::target::Format;
 
 #[derive(Clone, Copy, Debug)]
@@ -20,6 +20,10 @@ pub(crate) enum Operation {
     Fileno,
     Feof,
     Ferror,
+    Fseek,
+    Ftell,
+    Rewind,
+    Lseek,
     Puts,
     Putchar,
     Fputs,
@@ -56,13 +60,15 @@ pub(crate) enum Text {
     Buffer,
     /// A buffer whose size the caller gives.
     Bounded,
+    /// A new block, whose address the function stores.
+    Allocated,
 }
 
 impl Text {
     fn format_index(self) -> usize {
         match self {
             Self::Standard => 0,
-            Self::Stream | Self::Buffer => 1,
+            Self::Stream | Self::Buffer | Self::Allocated => 1,
             Self::Bounded => 2,
         }
     }
@@ -70,7 +76,7 @@ impl Text {
     /// How many arguments the checked form has before the format besides.
     fn checks(self) -> usize {
         match self {
-            Self::Standard | Self::Stream => 1,
+            Self::Standard | Self::Stream | Self::Allocated => 1,
             Self::Buffer | Self::Bounded => 2,
         }
     }
@@ -106,6 +112,7 @@ pub(super) fn call<D: Domain>(domain: &mut D, operation: Operation) -> Result<D:
             }
             0
         }
+        Fseek | Ftell | Rewind | Lseek => return seek(domain, operation),
         Setbuf | Setvbuf => set_buffering(domain, operation)?,
         Print { to, list, checked } => {
             let index = to.format_index() + if checked { to.checks() } else { 0 };
@@ -280,11 +287,10 @@ fn descriptor<D: Domain>(domain: &mut D) -> Result<u32, D::Error> {
 fn open<D: Domain>(domain: &mut D) -> Result<u64, D::Error> {
     let flags = domain.parameter(1, 32)?;
     let flags = domain.resolve(&flags)? as u32;
-    if domain.image().format != Format::Elf || !read_only_open_flags(domain.image().isa, flags) {
-        return Err(domain.error(&format!(
-            "open: unsupported flags 0x{flags:x}; only Linux read-only files are modeled"
-        )));
-    }
+    let access = Access::of_flags(domain.image().isa, flags);
+    let Some(access) = access.filter(|_| domain.image().format == Format::Elf) else {
+        return Err(domain.error(&format!("open: unsupported flags 0x{flags:x}")));
+    };
     let path = path(domain)?;
     if matches!(path.as_str(), "/proc/self/status" | "/proc/self/maps") {
         domain.observe(&path);
@@ -292,7 +298,7 @@ fn open<D: Domain>(domain: &mut D) -> Result<u64, D::Error> {
     let token = domain.allocate(1)?;
     domain
         .files()
-        .open_descriptor(token, path)
+        .open_descriptor(token, path, access)
         .map_err(|message| domain.error(&message))
 }
 
@@ -339,15 +345,66 @@ fn read<D: Domain>(domain: &mut D) -> Result<u64, D::Error> {
 
 fn write<D: Domain>(domain: &mut D) -> Result<u64, D::Error> {
     let descriptor = descriptor(domain)?;
-    if !matches!(descriptor, 1 | 2) {
+    let file = domain.files().descriptor(descriptor);
+    if file.is_none() && !matches!(descriptor, 1 | 2) {
         return Err(domain.error(&format!("unsupported write fd {descriptor}")));
     }
     let start = domain.argument(1)?;
     let count = domain.argument(2)?;
     let count = check_size(domain, start, Some(count))?;
     let bytes = domain.read(start, count as usize)?;
-    domain.output(descriptor as usize, bytes)?;
+    if let Some(token) = file {
+        let zero = D::stored(domain.constant(0));
+        let bytes: Vec<D::Byte> = bytes.into_iter().map(D::stored).collect();
+        let written = domain.files().write_descriptor(token, &bytes, zero);
+        written.map_err(|message| domain.error(&message))?;
+    } else {
+        domain.output(descriptor as usize, bytes)?;
+    }
     Ok(count)
+}
+
+/// Moves in a file or tells the position there.
+fn seek<D: Domain>(domain: &mut D, operation: Operation) -> Result<D::Value, D::Error> {
+    let token = if matches!(operation, Operation::Lseek) {
+        let descriptor = descriptor(domain)?;
+        let Some(token) = domain.files().descriptor(descriptor) else {
+            return Err(domain.error(&format!("lseek: unsupported descriptor {descriptor}")));
+        };
+        token
+    } else {
+        match stream_argument(domain, 0)? {
+            Stream::File(token) => token,
+            Stream::Standard(_) => {
+                return Err(domain.error("unsupported seek on a standard stream"));
+            }
+        }
+    };
+    let (offset, whence) = match operation {
+        Operation::Fseek | Operation::Lseek => {
+            let bits = super::integers::width_bits(domain, super::Width::Long);
+            let offset = domain.parameter(1, bits)?;
+            let offset = domain.sign_extend(&offset, bits)?;
+            let whence = domain.parameter(2, 32)?;
+            (
+                domain.resolve(&offset)? as i64,
+                domain.resolve(&whence)? as u32,
+            )
+        }
+        Operation::Rewind => (0, 0),
+        _ => (0, 1),
+    };
+    let moved = domain.files().seek(token, offset, whence);
+    let Some(position) = moved.map_err(|message| domain.error(&message))? else {
+        let address = domain.errno_address()?;
+        let invalid = domain.constant(22);
+        domain.store(address, &invalid, 4)?;
+        return Ok(domain.constant(u64::MAX));
+    };
+    Ok(domain.constant(match operation {
+        Operation::Ftell | Operation::Lseek => position,
+        _ => 0,
+    }))
 }
 
 fn open_stream<D: Domain>(domain: &mut D) -> Result<u64, D::Error> {
@@ -418,7 +475,7 @@ fn print<D: Domain>(domain: &mut D, to: Text, list: bool, index: usize) -> Resul
     let stream = match to {
         Text::Standard => Some(Stream::Standard(1)),
         Text::Stream => Some(stream_argument(domain, 0)?),
-        Text::Buffer | Text::Bounded => None,
+        Text::Buffer | Text::Bounded | Text::Allocated => None,
     };
     let pattern = text(domain, index)?;
     let mut arguments = variable_arguments(domain, index, list)?;
@@ -426,9 +483,18 @@ fn print<D: Domain>(domain: &mut D, to: Text, list: bool, index: usize) -> Resul
     if let Some(stream) = stream {
         return put_text(domain, stream, text);
     }
-    let destination = domain.argument(0)?;
+    let mut destination = domain.argument(0)?;
     let capacity = match to {
         Text::Bounded => domain.argument(1)?,
+        Text::Allocated => {
+            let block = domain.request(text.len() as u64 + 1, 0)?;
+            if block == 0 {
+                return Ok(EOF);
+            }
+            domain.store_word(destination, block)?;
+            destination = block;
+            u64::MAX
+        }
         _ => u64::MAX,
     };
     store_text(domain, destination, capacity, text)
@@ -509,7 +575,7 @@ fn scan_call<D: Domain>(
     mut arguments: Arguments,
     binary: bool,
 ) -> Result<u64, D::Error> {
-    if matches!(from, Text::Buffer | Text::Bounded) {
+    if matches!(from, Text::Buffer) {
         let start = domain.argument(0)?;
         let input = Input {
             text: string(domain, start, None)?,

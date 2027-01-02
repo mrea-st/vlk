@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 use vlk_analysis::ssa::ranges::Fact;
 use vlk_arch::arch::RegisterIndex;
-use vlk_ir::ir::{BinOp, Cond, Expr, MachineInstruction, RegRef, semantics};
+use vlk_ir::ir::{BinOp, Cond, Expr, MachineInstruction, Operation, RegRef, semantics};
 use vlk_loader::loader::Image;
 use vlk_types::types::{CallKind, Convention};
 
@@ -158,6 +158,10 @@ impl Domain for Adapter<'_, '_> {
     }
     fn tick(&mut self) -> Result<(), Stop> {
         self.runner.tick()
+    }
+
+    fn operation(&mut self, op: Operation, args: &[u64]) -> Result<u64, Stop> {
+        Ok(semantics::apply(op, args))
     }
 
     fn stored(value: u64) -> u8 {

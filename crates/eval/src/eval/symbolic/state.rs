@@ -15,6 +15,7 @@ use vlk_arch::arch::RegisterIndex;
 use super::solver::Assignment;
 use crate::emulation::Memory;
 use crate::eval::code::Code;
+use crate::eval::library::{self, Hook};
 use crate::eval::machine::{Machine, Seeded};
 use crate::symbolic::{Inputs, Options, Report, Solver, invalid};
 use vlk_base::error::{Error, Result};
@@ -76,6 +77,8 @@ struct ReturnFrame {
     outputs: Vec<CallOutput>,
     pushed: u64,
     return_address: u64,
+    /// The thread that waits where the function is the start of another.
+    waiting: Option<u64>,
 }
 
 #[derive(Clone)]
@@ -163,6 +166,7 @@ pub enum Step {
 pub enum Stop {
     Return,
     Exit,
+    Abort,
     Trap,
     ExceptionReturn,
     LeftCode,
@@ -177,6 +181,7 @@ impl std::fmt::Display for Stop {
         formatter.write_str(match self {
             Self::Return => "return",
             Self::Exit => "exit",
+            Self::Abort => "abort",
             Self::Trap => "trap",
             Self::ExceptionReturn => "exception return",
             Self::LeftCode => "execution left lifted code",
@@ -1996,6 +2001,9 @@ impl State {
                     self.model_diagnostics.push(diagnostic);
                 }
             }
+            if let Some(Hook::ThreadCreate) = library::find(name) {
+                return self.run_thread(binary, convention, (kind, next), outputs);
+            }
             return self.modelled_call(binary, name, convention, kind, outputs);
         }
         let code = lift(&self.lifted, binary.program(), target)?;
@@ -2035,10 +2043,34 @@ impl State {
             outputs: outputs.to_vec(),
             pushed,
             return_address,
+            waiting: None,
         });
         self.cursor = Cursor::new(code);
         self.registers.insert(sp, Term::constant(stack));
         Ok(())
+    }
+
+    /// Runs the start of a new thread in place of the call that creates it.
+    fn run_thread(
+        &mut self,
+        binary: &dyn crate::emulation::Executable,
+        convention: vlk_types::types::Convention,
+        (kind, next): (CallKind, Option<u64>),
+        outputs: &[CallOutput],
+    ) -> Evaluation<()> {
+        self.model_call_kind = kind;
+        let (waiting, start, argument) = self.create_thread(binary, convention)?;
+        let depth = self.returns.len();
+        self.call(binary, start, convention, (kind, next), outputs, &[])?;
+        let Some(frame) = self.returns.get_mut(depth) else {
+            return Err(
+                invalid("a thread that starts in a library function is unsupported").into(),
+            );
+        };
+        frame.waiting = Some(waiting);
+        let stack = self.read_register(vlk_arch::arch::stack_pointer(self.isa))?;
+        let stack = self.resolve(stack)?;
+        Ok(self.initialize_argument(binary, 0, argument, stack)?)
     }
 
     fn place_result(&mut self, place: &crate::eval::results::Place, result: &Term) -> Result<()> {
@@ -2174,6 +2206,12 @@ impl State {
             if target != frame.return_address {
                 return Err(invalid("unsupported changed return address").into());
             }
+        }
+        if let Some(waiting) = frame.waiting {
+            let returned = self.read_register(vlk_arch::arch::RETURN)?;
+            self.process.end_thread(waiting, returned);
+            let created = Term::constant(0);
+            self.registers.insert(vlk_arch::arch::RETURN, created);
         }
         let mut outputs = Vec::new();
         for output in &frame.outputs {

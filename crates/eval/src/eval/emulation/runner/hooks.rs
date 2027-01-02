@@ -4,7 +4,7 @@ use super::{CallKind, Convention, HEAP_SIZE, Runner, Stop};
 use crate::emulation::Access;
 use crate::eval::arguments::{self, Argument};
 use crate::eval::library::streams::Operation;
-use crate::eval::library::{Hook, has_exit_handlers};
+use crate::eval::library::{Hook, has_exit_handlers, process};
 use vlk_base::target::{Format, Isa};
 
 /// Errors whose numbers differ between systems.
@@ -137,6 +137,14 @@ impl Runner<'_> {
             }
             Hook::Accept => self.accept_hook(first, convention, kind),
             Hook::Send | Hook::Receive => self.socket_data(hook, first, convention, kind),
+            Hook::ThreadCreate => {
+                let mut domain = self.domain(convention, kind);
+                let (waiting, start, argument) = process::create_thread(&mut domain)?;
+                let bits = vlk_arch::arch::pointer_bits(self.program.image().isa);
+                let returned = self.call_callback(start, &[argument], depth, bits)?;
+                self.process.end_thread(waiting, returned);
+                Ok(0)
+            }
             Hook::Sort => self.sort(first, convention, kind, depth),
             Hook::BinarySearch => self.binary_search(first, convention, kind, depth),
             Hook::Seed => {
@@ -534,6 +542,7 @@ impl Runner<'_> {
         }
         match hook {
             Hook::StackCheckFail => return Err(Stop::StackCheckFail),
+            Hook::Abort => return Err(Stop::Abort),
             Hook::ErrnoLocation => return Ok(self.errno_address),
             Hook::Random => return Ok(u64::from(self.random.next())),
             Hook::Exit => {

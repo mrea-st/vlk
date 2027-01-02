@@ -1,5 +1,5 @@
 use object::{Object, ObjectSymbol};
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::loader::{Image, NameSource, dwarf, relocate, symbols};
 
@@ -96,6 +96,8 @@ pub struct Languages {
     /// The functions whose symbols a language's own scheme mangles, by
     /// address.
     symbols: FxHashMap<u64, Language>,
+    /// Where the functions that a Go function table lists start.
+    listed: FxHashSet<u64>,
     /// The language of code no finer evidence covers.
     image: Option<Language>,
 }
@@ -122,9 +124,15 @@ impl Languages {
         } else {
             unanimous()
         };
+        let listed = image.functions.iter();
+        let listed = listed
+            .filter(|(_, function)| function.sources.contains(&NameSource::Pclntab))
+            .map(|(addr, _)| *addr)
+            .collect();
         Languages {
             units,
             symbols,
+            listed,
             image: image_language,
         }
     }
@@ -148,14 +156,15 @@ impl Languages {
             return Some(unit.2);
         }
         if image.go
-            && image
-                .functions
-                .range(..=addr)
-                .rev()
-                .find(|(_, function)| function.sources.contains(&NameSource::Pclntab))
-                .is_some_and(|(start, function)| {
-                    addr == *start || function.size.is_some_and(|size| addr - start < size)
-                })
+            && (self.listed.contains(&addr)
+                || image
+                    .functions
+                    .range(..addr)
+                    .rev()
+                    .find(|(start, _)| self.listed.contains(start))
+                    .is_some_and(|(start, function)| {
+                        function.size.is_some_and(|size| addr - start < size)
+                    }))
         {
             return Some(Language::Go);
         }

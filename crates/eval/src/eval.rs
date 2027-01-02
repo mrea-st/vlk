@@ -18,6 +18,7 @@ mod library;
 mod machine;
 mod nan;
 mod random;
+mod registers;
 mod results;
 mod stdio;
 pub mod symbolic;
@@ -331,7 +332,8 @@ pub fn state_after_with_machine(
 ) -> Result<State, &'static str> {
     let mut interpreter = Interpreter::new(ir, setup, source);
     interpreter.execute(setup.step_limit, &mut Unobserved)?;
-    Ok((interpreter.machine.registers, interpreter.machine.memory))
+    let machine = interpreter.machine;
+    Ok((machine.registers.iter().collect(), machine.memory))
 }
 
 impl<'a> Interpreter<'a> {
@@ -345,7 +347,7 @@ impl<'a> Interpreter<'a> {
         }
         for param in &ir.declaration.params {
             if let Some(register) = crate::eval::trials::register_pair(ir, param)
-                && !machine.registers.contains_key(&param.index)
+                && !machine.registers.contains(param.index)
             {
                 let value = crate::eval::trials::pair_input(
                     ir.declaration.convention,
@@ -357,7 +359,7 @@ impl<'a> Interpreter<'a> {
                 machine.registers.insert(param.index, value);
             } else if let Some((register, shift)) =
                 crate::eval::trials::shared_float_register(ir, param)
-                && !machine.registers.contains_key(&param.index)
+                && !machine.registers.contains(param.index)
             {
                 let value = machine.register(register) >> shift & 0xffff_ffff;
                 machine.registers.insert(param.index, value);

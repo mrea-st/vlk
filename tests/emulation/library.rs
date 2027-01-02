@@ -237,7 +237,7 @@ int scanned_older(const char *text) { int value = 9; sscanf(text, "%i", &value);
     }
 }
 
-const MODELS: [&str; 9] = [
+const MODELS: [&str; 16] = [
     "memory_functions",
     "search_functions",
     "comparison_functions",
@@ -247,6 +247,13 @@ const MODELS: [&str; 9] = [
     "integer_functions",
     "print_functions",
     "scan_functions",
+    "file_functions",
+    "thread_functions",
+    "fraction_functions",
+    "fraction_text_functions",
+    "text_functions",
+    "locale_functions",
+    "stored_functions",
 ];
 
 /// Each function of the fixture returns zero where the library does what
@@ -260,7 +267,15 @@ fn library_models_do_what_the_standard_says_in_both_engines() {
         let explored = ["x86_64", "i386", "aarch64"]
             .iter()
             .any(|architecture| target.starts_with(architecture));
+        let wide = vlk::arch::pointer_bits(binary.image().isa) == 64;
         for function in MODELS {
+            if function == "fraction_functions" && !wide {
+                continue;
+            }
+            // The relocations of this target that have no addend are not read.
+            if function == "stored_functions" && target.starts_with("mips64el") {
+                continue;
+            }
             let line = result(&binary, function, "", "");
             assert_eq!(line, 0, "{target} {function}");
             if !solver || !explored {
@@ -275,6 +290,34 @@ fn library_models_do_what_the_standard_says_in_both_engines() {
             assert!(report.found, "{target} {function}: {report:?}");
             assert_eq!(report.paths, 1, "{target} {function}");
         }
+    }
+}
+
+/// A text that a search finds for a fraction is read as that fraction.
+#[test]
+fn the_text_of_a_fraction_is_found() {
+    if !common::solver_available("library models") {
+        return;
+    }
+    let source = "double atof(const char *);\n\
+         int matches(const char *text) { double value = atof(text); \
+         return value > 2.2 && value < 2.4; }\n";
+    for target in ["x86_64-linux-gnu", "aarch64-linux-gnu"] {
+        let binary = library_caller("fraction", source, target, &[]);
+        let options = serde_json::from_value(json!({
+            "argumentValues": ["0x10000000"],
+            "memory": [{"address": "0x10000000", "size": 3}],
+            "returns": {"eq": 1},
+        }))
+        .expect("exploration options");
+        let report = symbolic::solve(&binary, "matches", &options, None).expect("exploration");
+        assert!(report.found, "{target}: {report:?}");
+        let found = report.inputs.expect("the inputs found");
+        let text: Vec<u8> = (found.memory.into_values())
+            .take_while(|byte| *byte != 0)
+            .collect();
+        let text = String::from_utf8(text).expect("a number");
+        assert_eq!(result(&binary, "matches", &text, ""), 1, "{target}: {text}");
     }
 }
 

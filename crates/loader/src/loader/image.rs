@@ -320,7 +320,7 @@ pub struct Image {
     pub qualified_imports: FxHashMap<u64, String>,
     /// The same by name. Built on first use.
     pub(super) import_names: std::sync::OnceLock<ImportNames>,
-    pub(super) import_slots: std::sync::OnceLock<FxHashMap<String, u64>>,
+    pub(super) import_slots: std::sync::OnceLock<FxHashMap<String, Vec<u64>>>,
     /// The library of each import whose file names one, by its slot, or by its function
     /// in a WebAssembly module, where it is the module.
     pub import_libraries: FxHashMap<u64, String>,
@@ -1025,14 +1025,19 @@ impl Image {
 
     /// The first slot that holds the address of the import `name`.
     pub fn import_slot(&self, name: &str) -> Option<u64> {
+        self.slots_of_import(name).first().copied()
+    }
+
+    /// The slots that hold the address of the import `name`, in the order of their addresses.
+    pub fn slots_of_import(&self, name: &str) -> &[u64] {
         let slots = self.import_slots.get_or_init(|| {
-            let mut slots = FxHashMap::default();
+            let mut slots: FxHashMap<String, Vec<u64>> = FxHashMap::default();
             for (slot, name) in &self.imports {
-                slots.entry(name.clone()).or_insert(*slot);
+                slots.entry(name.clone()).or_default().push(*slot);
             }
             slots
         });
-        slots.get(name).copied()
+        slots.get(name).map_or(&[], Vec::as_slice)
     }
 
     /// Whether the file takes `name` from the C library of an ELF system: its version tells,

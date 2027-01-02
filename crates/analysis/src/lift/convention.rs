@@ -29,7 +29,13 @@ pub fn convention_of(program: &Program, addr: u64) -> vlk_types::types::Conventi
             vlk_types::types::Convention::GoAbi0
         };
     }
-    if write_barrier_arguments(image, addr).is_some() {
+    let barriers = program.facts().go_write_barriers.get_or_init(|| {
+        let functions = image.functions.keys().copied();
+        functions
+            .filter(|&addr| write_barrier_arguments(image, addr).is_some())
+            .collect()
+    });
+    if barriers.contains(&addr) {
         return if image.isa == Isa::AArch64 {
             vlk_types::types::Convention::GoWriteBarrierArm64
         } else {

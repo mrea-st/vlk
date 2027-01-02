@@ -5,7 +5,6 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use serde::Serialize;
 use std::collections::BTreeMap;
 use std::time::Instant;
-use vlk_arch::arch::RegisterIndex;
 
 use crate::emulation::Options;
 use vlk_analysis::ssa::ranges::Fact;
@@ -15,6 +14,7 @@ use vlk_program::program::Program;
 use vlk_types::types::{CallKind, Convention};
 
 use super::{Runner, Stop};
+use crate::eval::registers::RegisterFile;
 
 const READ: u8 = 1;
 const TRANSFORMED: u8 = 2;
@@ -24,7 +24,7 @@ const MAX_MEMORY_BYTES: usize = 65536;
 
 pub(super) struct Recovery {
     pub(super) function: u64,
-    pub(super) registers: FxHashMap<RegisterIndex, u8>,
+    pub(super) registers: RegisterFile<u8>,
     memory: BTreeMap<u64, MemoryByte>,
     writes: Vec<u64>,
     results: Vec<DecodedString>,
@@ -68,7 +68,7 @@ pub fn recover_strings(
     };
     let recovery = Recovery {
         function,
-        registers: FxHashMap::default(),
+        registers: RegisterFile::default(),
         memory: BTreeMap::new(),
         writes: Vec::new(),
         results: Vec::new(),
@@ -180,7 +180,7 @@ impl Runner<'_> {
         };
         match expression {
             Expr::Const(..) => LITERAL,
-            Expr::Reg { index, .. } => recovery.registers.get(index).copied().unwrap_or(0),
+            Expr::Reg { index, .. } => recovery.registers.get(*index).unwrap_or(0),
             Expr::Load { addr, width, .. } => {
                 let Ok(address) = self.eval(addr) else {
                     return 0;

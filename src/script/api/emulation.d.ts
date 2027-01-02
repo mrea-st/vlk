@@ -52,6 +52,7 @@ interface EmulationOptions {
   antiAnalysis?: {
     debuggerPresent?: boolean;
     ptraceTracemeSucceeds?: boolean;
+    processId?: number;
     parentProcessId?: number;
     dumpable?: boolean;
     preload?: string | null;
@@ -72,7 +73,7 @@ interface EmulationReport {
   returnValue: string;
   memory: { address: string; bytes: number[]; hex: string }[];
   steps: number;
-  reason: "return" | "exit" | "end address" | "trap" | "stack check failed" | "step limit" | "time limit" | "error";
+  reason: "return" | "exit" | "abort" | "end address" | "trap" | "stack check failed" | "step limit" | "time limit" | "error";
   address: string;
   error: string | null;
   trace: string[];

@@ -48,7 +48,7 @@ fn context_word(memory: &FxHashMap<u64, u8>, address: u64, width: u8) -> u64 {
 
 impl Runner<'_> {
     fn restore_context_register(&mut self, index: RegisterIndex, width: u8, value: u64) {
-        let fact = match self.facts.get(&index) {
+        let fact = match self.facts.get(index) {
             Some(fact) => {
                 let known = fact.zeros | fact.ones;
                 Fact::bits(!value & known, value & known)
@@ -101,7 +101,7 @@ impl Runner<'_> {
         self.store_bytes(context, &bytes)?;
         let memory = &mut self.machine.space;
         memory.restrict_write(context + flags_offset as u64, 4);
-        for (&index, fact) in &self.facts {
+        for (index, fact) in self.facts.iter() {
             if fact.singleton().is_some() {
                 continue;
             }
@@ -216,14 +216,8 @@ impl Runner<'_> {
         self.windows_state_mut().exception_active = true;
         let overwritten = std::mem::take(&mut self.windows_state_mut().overwritten);
         for (register, value, fact) in overwritten.into_iter().rev() {
-            match value {
-                Some(value) => self.machine.registers.insert(register, value),
-                None => self.machine.registers.remove(&register),
-            };
-            match fact {
-                Some(fact) => self.facts.insert(register, fact),
-                None => self.facts.remove(&register),
-            };
+            self.machine.registers.set(register, value);
+            self.facts.set(register, fact);
         }
         let context = self.exception_context()?;
         let width = vlk_arch::arch::pointer_bytes(self.program.image().isa);

@@ -92,7 +92,7 @@ fn file_streams_match_native() {
                 ("invalid_file", "0x1234"),
                 ("closed_file", "FILE pointer"),
                 ("unknown_file", "missing"),
-                ("unsupported_mode", "w+"),
+                ("unsupported_mode", "wx"),
             ] {
                 let report = matrix::run(&binary, name, json!({"files":{"input":[]}}));
                 assert_eq!(report["reason"], "error", "{report}");
@@ -273,7 +273,7 @@ fn descriptor_limits_and_symbolic_inputs() {
                 );
                 assert_eq!(matrix::value(&report), 3, "{architecture}: {report}");
             }
-            for flags in [1, 2, 64, 512, 1024, u32::MAX] {
+            for flags in [3, 128, 0x1000, u32::MAX] {
                 let report = matrix::run(
                     &binary,
                     "open_flags",

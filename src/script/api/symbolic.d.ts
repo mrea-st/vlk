@@ -7,6 +7,7 @@ interface SymbolicOptions {
   antiAnalysis?: {
     debuggerPresent?: boolean;
     ptraceTracemeSucceeds?: boolean;
+    processId?: number;
     parentProcessId?: number;
     dumpable?: boolean;
   };
@@ -98,19 +99,15 @@ interface Binary {
 // const x = s.readRegister(7); // x86-64 System V first argument (rdi)
 // s.constrain(x, "eq", s.constant(42));
 // s.evaluate(x); // ["0x2a"]
-// Limits: scalar IR expressions, branches, concrete-address memory and internal calls.
-// Bounded libc models: scanf/fscanf/sscanf (%d/%u/%x/%s/%c, widths and suppression),
-// fgets/gets/getline, getchar/read, strlen/strnlen, strcmp/strncmp/memcmp,
-// memcpy/memmove/memset, strcpy/strncpy/strchr, atoi, strtol/strtoul/strtoll/strtoull
-// (bases 0 and 2 to 36), ASCII toupper/tolower, puts/printf (%d/%i/%u/%x/%X/%o/%s/%c/%%,
-// with length modifiers for an integer that fits a register; no flags, widths or precisions).
+// The C library models are those of emulation with symbolic bytes, characters and numbers;
+// sizes, widths and format strings are concrete or take each value they can have.
 // Variadic AArch64 I/O requires ELF; on PE and COFF, long is 32 bits.
-// read uses descriptor zero or stdinDescriptors. File streams require an explicit files entry.
-// fopen/fclose/fread/fwrite/fgets/fputs/fflush/setvbuf/fileno/feof/ferror model virtual files.
-// Other imports, formats, flag-only branches, machine operations and symbolic Apply stop.
+// read uses descriptor zero or stdinDescriptors. A stream that is read needs a files entry.
+// Other imports and formats, flag-only branches and machine operations stop.
 // Models charge stepLimit. Memory/string operations are bounded to 65536 bytes;
 // unbounded string scans have a finite input-derived bound (at least 4096).
-// Symbolic addresses fork up to addressLimit; hitting the bound is reported.
+// Loads and stores at a few near addresses keep one path; other symbolic addresses fork up to
+// addressLimit, and hitting the bound is reported.
 // A failed bounded search does not prove that a target is unreachable.
 
 // Stops at imported addresses are rejected; use the call-site instruction address.

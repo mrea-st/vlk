@@ -13,11 +13,11 @@ impl Runner<'_> {
         } else {
             bits
         };
-        if let Some(fact) = self.facts.get(&register) {
+        if let Some(fact) = self.facts.get(register) {
             return Ok(fact.truncate(bits));
         }
-        match self.machine.registers.get(&register) {
-            Some(value) => Ok(Fact::constant(*value).truncate(bits)),
+        match self.machine.registers.get(register) {
+            Some(value) => Ok(Fact::constant(value).truncate(bits)),
             None => Err(Stop::Error("read of an undefined register".to_owned())),
         }
     }
@@ -28,8 +28,8 @@ impl Runner<'_> {
         if let Some(windows) = &mut self.windows {
             windows.overwritten.push((
                 dest.index,
-                self.machine.registers.get(&dest.index).copied(),
-                self.facts.get(&dest.index).copied(),
+                self.machine.registers.get(dest.index),
+                self.facts.get(dest.index),
             ));
         }
         self.machine.assign(dest, value);
@@ -39,7 +39,7 @@ impl Runner<'_> {
         let fact = fact.truncate(u32::from(dest.width));
         self.assign_register(dest, fact.ones);
         if fact.singleton().is_some() {
-            self.facts.remove(&dest.index);
+            self.facts.remove(dest.index);
         } else {
             self.facts.insert(dest.index, fact);
         }
@@ -105,11 +105,9 @@ impl Runner<'_> {
             } => {
                 let left = self.value_fact(lhs)?;
                 let right = self.value_fact(rhs)?;
-                let operation = Expr::op(*op, *width, Expr::reg(0, 64), Expr::reg(1, 64));
                 if let (Some(left), Some(right)) = (left.singleton(), right.singleton()) {
-                    return match vlk_ir::ir::semantics::evaluate(&operation, &|index| {
-                        Some(if index == 0 { left } else { right })
-                    }) {
+                    let value = vlk_ir::ir::semantics::scalar(*op, left, right, (*width).into());
+                    return match value {
                         Some(value) => Ok(Fact::constant(value)),
                         None if self.windows.is_some() => Err(self.windows_divide_fault()),
                         None => Err(Stop::Error("division by zero".to_owned())),
@@ -120,6 +118,7 @@ impl Runner<'_> {
                         "division uses an undefined register".to_owned(),
                     ));
                 }
+                let operation = Expr::op(*op, *width, Expr::reg(0, 64), Expr::reg(1, 64));
                 let result = ranges::expression(&operation, &|index, _| {
                     Some(if index == 0 { left } else { right })
                 });

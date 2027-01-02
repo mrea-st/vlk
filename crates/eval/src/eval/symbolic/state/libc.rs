@@ -95,6 +95,10 @@ impl State {
         let hook = library::find(name).ok_or_else(unsupported)?;
         match hook {
             Hook::StackCheckFail => Err(invalid("stack check failed").into()),
+            Hook::Abort => {
+                self.stop = Some(Stop::Abort);
+                Ok(Term::constant(0))
+            }
             Hook::ErrnoLocation => Ok(Term::constant(self.errno_address(binary)?)),
             Hook::Exit => {
                 if library::has_exit_handlers(binary.image()) {

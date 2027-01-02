@@ -169,6 +169,8 @@ pub struct Options {
 pub struct AntiAnalysisOptions {
     pub debugger_present: bool,
     pub ptrace_traceme_succeeds: bool,
+    /// What `getpid` returns.
+    pub process_id: u32,
     pub parent_process_id: u32,
     pub dumpable: bool,
     /// Value returned by `getenv("LD_PRELOAD")`; absent means unset.
@@ -219,6 +221,7 @@ impl Default for AntiAnalysisOptions {
         Self {
             debugger_present: false,
             ptrace_traceme_succeeds: true,
+            process_id: 2,
             parent_process_id: 1,
             dumpable: true,
             preload: None,

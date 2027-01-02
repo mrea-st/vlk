@@ -54,16 +54,62 @@ pub(super) fn buffering_flush_length(mode: u32, buffered: &[u8], buffer_size: us
 
 const LIMIT: usize = crate::emulation::HEAP_SIZE as usize;
 
-/// Whether Linux `open` flags ask to read only, with nothing but `O_LARGEFILE`
-/// and `O_CLOEXEC` beside it.
-pub(super) fn read_only_open_flags(isa: Isa, flags: u32) -> bool {
-    let large_file = match isa {
-        Isa::Arm32 | Isa::AArch64 => 1 << 17,
-        Isa::PowerPc | Isa::PowerPc64 => 1 << 16,
-        Isa::Mips32 | Isa::Mips64 => 1 << 13,
-        _ => 1 << 15,
-    };
-    flags & !(large_file | (1 << 19)) == 0
+/// What an opened file is used for.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct Access {
+    pub readable: bool,
+    pub writable: bool,
+    pub append: bool,
+    pub truncate: bool,
+    pub create: bool,
+}
+
+impl Access {
+    /// The access that a mode of `fopen` asks for.
+    fn of_mode(mode: &[u8]) -> Option<Self> {
+        let (&kind, options) = mode.split_first()?;
+        let update = match options {
+            b"" | b"b" => false,
+            b"+" | b"b+" | b"+b" => true,
+            _ => return None,
+        };
+        Some(Self {
+            readable: update || kind == b'r',
+            writable: update || kind != b'r',
+            append: kind == b'a',
+            truncate: kind == b'w',
+            create: match kind {
+                b'r' => false,
+                b'w' | b'a' => true,
+                _ => return None,
+            },
+        })
+    }
+
+    /// The access that the flags of Linux `open` ask for, None where one has no model.
+    /// `O_LARGEFILE` and `O_CLOEXEC` change nothing here.
+    pub fn of_flags(isa: Isa, flags: u32) -> Option<Self> {
+        let large_file = match isa {
+            Isa::Arm32 | Isa::AArch64 => 1 << 17,
+            Isa::PowerPc | Isa::PowerPc64 => 1 << 16,
+            Isa::Mips32 | Isa::Mips64 => 1 << 13,
+            _ => 1 << 15,
+        };
+        let (create, append) = match isa {
+            Isa::Mips32 | Isa::Mips64 => (0x100, 8),
+            _ => (0x40, 0x400),
+        };
+        let truncate = 0x200;
+        let known = 3 | create | truncate | append | large_file | (1 << 19);
+        let mode = flags & 3;
+        (flags & !known == 0 && mode != 3).then_some(Self {
+            readable: mode != 1,
+            writable: mode != 0,
+            append: flags & append != 0,
+            truncate: flags & truncate != 0,
+            create: flags & create != 0,
+        })
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -105,26 +151,33 @@ impl<T: Clone> Files<T> {
     }
 
     pub fn open(&mut self, token: u64, path: String, mode: &[u8]) -> Result<(), String> {
-        let (readable, writable, append, truncate) = match mode {
-            b"r" | b"rb" => (true, false, false, false),
-            b"r+" | b"rb+" | b"r+b" => (true, true, false, false),
-            b"w" | b"wb" => (false, true, false, true),
-            b"a" | b"ab" => (false, true, true, false),
-            _ => {
-                return Err(format!(
-                    "unsupported fopen mode {:?} for {path}",
-                    String::from_utf8_lossy(mode)
-                ));
-            }
+        let Some(access) = Access::of_mode(mode) else {
+            return Err(format!(
+                "unsupported fopen mode {:?} for {path}",
+                String::from_utf8_lossy(mode)
+            ));
         };
-        let Some(bytes) = self.contents.get_mut(&path) else {
+        self.open_as(token, path, access)
+    }
+
+    fn open_as(&mut self, token: u64, path: String, access: Access) -> Result<(), String> {
+        let Access {
+            readable,
+            writable,
+            append,
+            truncate,
+            create,
+        } = access;
+        // What an unlisted file holds is not known, unless the program empties it.
+        if !self.contents.contains_key(&path) && !(create && truncate) {
             return Err(format!("unknown file path {path}"));
-        };
+        }
+        let bytes = self.contents.entry(path.clone()).or_default();
         if truncate {
             bytes.clear();
             self.committed.insert(path.clone(), Vec::new());
         }
-        let position = if append { bytes.len() } else { 0 };
+        let position = if append && !readable { bytes.len() } else { 0 };
         let descriptor = self.reserve_descriptor()?;
         self.streams.insert(
             token,
@@ -162,8 +215,13 @@ impl<T: Clone> Files<T> {
         Ok(descriptor)
     }
 
-    pub fn open_descriptor(&mut self, token: u64, path: String) -> Result<u64, String> {
-        self.open(token, path, b"rb")?;
+    pub fn open_descriptor(
+        &mut self,
+        token: u64,
+        path: String,
+        access: Access,
+    ) -> Result<u64, String> {
+        self.open_as(token, path, access)?;
         let descriptor = self.streams[&token].descriptor;
         self.descriptors.insert(descriptor, token);
         Ok(u64::from(descriptor))
@@ -173,11 +231,45 @@ impl<T: Clone> Files<T> {
         let Some(stream) = self.streams.get_mut(&token) else {
             return Err("invalid file descriptor".to_owned());
         };
+        if !stream.readable {
+            return Err("unsupported read from a descriptor opened for writing".to_owned());
+        }
         let byte = self.contents[&stream.path].get(stream.position).cloned();
         if byte.is_some() {
             stream.position += 1;
         }
         Ok(byte)
+    }
+
+    /// Writes through a descriptor, which has no buffer.
+    pub fn write_descriptor(&mut self, token: u64, bytes: &[T], zero: T) -> Result<(), String> {
+        if !self.write(token, bytes, zero)? {
+            return Err("unsupported write to a descriptor opened for reading".to_owned());
+        }
+        self.flush(token)
+    }
+
+    /// Moves to `offset` from the start, the position or the end of the file, as `whence`
+    /// tells. Returns the new position, None where there is none.
+    pub fn seek(&mut self, token: u64, offset: i64, whence: u32) -> Result<Option<u64>, String> {
+        let Some(stream) = self.streams.get_mut(&token) else {
+            return Err(format!("invalid FILE pointer 0x{token:x}"));
+        };
+        let from = match whence {
+            0 => 0,
+            1 => stream.position,
+            2 => self.contents[&stream.path].len(),
+            _ => return Ok(None),
+        };
+        let Some(position) = (from as u64).checked_add_signed(offset) else {
+            return Ok(None);
+        };
+        if position > LIMIT as u64 {
+            return Err(format!("file position exceeds 16 MiB: {}", stream.path));
+        }
+        stream.position = position as usize;
+        stream.eof = false;
+        Ok(Some(position))
     }
 
     pub fn close_descriptor(&mut self, token: u64) -> Result<u64, String> {
@@ -316,6 +408,47 @@ mod tests {
                 if mode[0] == b'w' { vec![2] } else { vec![1, 2] }
             );
         }
+    }
+
+    #[test]
+    fn a_file_that_the_program_empties_need_not_be_listed() {
+        let mut files = Files::new(BTreeMap::new()).expect("file model");
+        for mode in [b"r".as_slice(), b"r+", b"a", b"a+"] {
+            assert!(files.open(1, "new".into(), mode).is_err());
+        }
+        files.open(1, "new".into(), b"w+").expect("created");
+        assert_eq!(files.write(1, &[1, 2, 3], 0), Ok(true));
+        assert_eq!(files.seek(1, -2, 2), Ok(Some(1)));
+        assert_eq!(files.read(1), Ok(Some(2)));
+        assert_eq!(files.seek(1, -3, 1), Ok(None));
+        assert_eq!(files.seek(1, 0, 1), Ok(Some(2)));
+        files.open(2, "new".into(), b"ab+").expect("now known");
+        assert_eq!(files.read(2), Ok(Some(1)));
+        assert_eq!(files.write(2, &[4], 0), Ok(true));
+        assert_eq!(files.contents["new"], [1, 2, 3, 4]);
+        assert_eq!(files.read(2), Ok(None));
+        assert_eq!(files.seek(2, 0, 0), Ok(Some(0)));
+        assert_eq!(files.read(2), Ok(Some(1)));
+    }
+
+    #[test]
+    fn open_flags_are_those_of_the_target() {
+        let access = |isa, flags| Access::of_flags(isa, flags);
+        let read = Access {
+            readable: true,
+            ..Access::default()
+        };
+        assert_eq!(access(Isa::X86_64, 0x88000), Some(read));
+        let written = Access {
+            writable: true,
+            truncate: true,
+            create: true,
+            ..Access::default()
+        };
+        assert_eq!(access(Isa::X86_64, 0x241), Some(written));
+        assert_eq!(access(Isa::Mips32, 0x301), Some(written));
+        assert_eq!(access(Isa::X86_64, 0xc1), None);
+        assert_eq!(access(Isa::X86_64, 3), None);
     }
 
     #[test]

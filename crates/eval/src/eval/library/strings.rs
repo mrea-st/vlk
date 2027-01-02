@@ -19,6 +19,27 @@ pub(super) fn call<D: Domain>(domain: &mut D, hook: Hook) -> Result<Option<D::Va
             let count = size(domain, start, 2)?;
             return find(domain, Some(count), matches!(hook, Hook::FindByteReverse)).map(Some);
         }
+        Hook::CharacterOrEnd => {
+            let found = find(domain, None, false)?;
+            let zero = domain.constant(0);
+            if domain.decide((Cond::Ne, &found, &zero), true)? {
+                return Ok(Some(found));
+            }
+            let start = domain.argument(0)?;
+            start + string(domain, start, None)?.len() as u64
+        }
+        Hook::Fit { append } => fit(domain, append)?,
+        Hook::Separate => separate(domain)?,
+        Hook::Token { kept } => token(domain, kept)?,
+        Hook::Clear => {
+            let destination = domain.argument(0)?;
+            let count = size(domain, destination, 1)?;
+            fill(domain, destination, domain.constant(0), count)?
+        }
+        Hook::CopyEnd => {
+            let count = domain.argument(2)?;
+            copy(domain, false)?.wrapping_add(count)
+        }
         Hook::Character | Hook::ReverseCharacter => {
             return find(domain, None, matches!(hook, Hook::ReverseCharacter)).map(Some);
         }
@@ -39,11 +60,17 @@ pub(super) fn call<D: Domain>(domain: &mut D, hook: Hook) -> Result<Option<D::Va
             let limit = size(domain, start, 1)?;
             string(domain, start, Some(limit))?.len() as u64
         }
-        Hook::Span { within } => span(domain, within)?.1,
-        Hook::FindAny => match span(domain, false)? {
-            (_, _, true) => 0,
-            (start, length, false) => start + length,
-        },
+        Hook::Span { within } => {
+            let (start, set) = (domain.argument(0)?, domain.argument(1)?);
+            span(domain, start, set, within)?.0
+        }
+        Hook::FindAny => {
+            let (start, set) = (domain.argument(0)?, domain.argument(1)?);
+            match span(domain, start, set, false)? {
+                (_, true) => 0,
+                (length, false) => start + length,
+            }
+        }
         Hook::StringCopy | Hook::StringCopyEnd => {
             let destination = domain.argument(0)?;
             let source = domain.argument(1)?;
@@ -315,11 +342,93 @@ fn set<D: Domain>(domain: &mut D) -> Result<u64, D::Error> {
     let destination = domain.argument(0)?;
     let value = domain.parameter(1, 8)?;
     let count = size(domain, destination, 2)?;
+    fill(domain, destination, value, count)
+}
+
+fn fill<D: Domain>(
+    domain: &mut D,
+    destination: u64,
+    value: D::Value,
+    count: u64,
+) -> Result<u64, D::Error> {
     for _ in 0..count {
         domain.tick()?;
     }
     domain.write(destination, &vec![value; count as usize])?;
     Ok(destination)
+}
+
+/// Writes as much of a string as the destination has room for, with a terminator. Returns the
+/// length that the whole would have.
+fn fit<D: Domain>(domain: &mut D, append: bool) -> Result<u64, D::Error> {
+    let destination = domain.argument(0)?;
+    let source = domain.argument(1)?;
+    let size = domain.argument(2)?;
+    let mut text = string(domain, source, None)?;
+    let held = if append {
+        string(domain, destination, Some(size))?.len() as u64
+    } else {
+        0
+    };
+    let length = held + text.len() as u64;
+    if held < size {
+        text.truncate((size - held - 1).min(text.len() as u64) as usize);
+        let end = offset(domain, destination, held)?;
+        write_string(domain, end, text)?;
+    }
+    Ok(length)
+}
+
+/// Ends the part that begins at `start` at the next separator. Returns where the next one
+/// begins, or zero.
+fn cut<D: Domain>(domain: &mut D, start: u64, set: u64) -> Result<u64, D::Error> {
+    let (length, whole) = span(domain, start, set, false)?;
+    if whole {
+        return Ok(0);
+    }
+    let end = start + length;
+    domain.store(end, &domain.constant(0), 1)?;
+    Ok(end + 1)
+}
+
+fn separate<D: Domain>(domain: &mut D) -> Result<u64, D::Error> {
+    let place = domain.argument(0)?;
+    let set = domain.argument(1)?;
+    let start = domain.word(place)?;
+    if start != 0 {
+        let next = cut(domain, start, set)?;
+        domain.store_word(place, next)?;
+    }
+    Ok(start)
+}
+
+fn token<D: Domain>(domain: &mut D, kept: bool) -> Result<u64, D::Error> {
+    let set = domain.argument(1)?;
+    let place = if kept {
+        Some(domain.argument(2)?)
+    } else {
+        None
+    };
+    let mut start = domain.argument(0)?;
+    if start == 0 {
+        start = match place {
+            Some(place) => domain.word(place)?,
+            None => domain.process().token,
+        };
+    }
+    let (mut found, mut next) = (0, 0);
+    if start != 0 {
+        let (skipped, whole) = span(domain, start, set, true)?;
+        if !whole {
+            found = start + skipped;
+            next = cut(domain, found, set)?;
+        }
+    }
+    match place {
+        Some(place) => domain.store_word(place, next)?,
+        None => domain.process().token = next,
+    }
+    Ok(found)
 }
 
 fn copy<D: Domain>(domain: &mut D, may_overlap: bool) -> Result<u64, D::Error> {
@@ -340,25 +449,27 @@ fn copy<D: Domain>(domain: &mut D, may_overlap: bool) -> Result<u64, D::Error> {
     Ok(destination)
 }
 
-/// The start of the string at the first argument, the length of its longest
-/// prefix whose bytes all lie (`within`) or all do not lie in the second
-/// string, and whether that prefix is the whole string.
-fn span<D: Domain>(domain: &mut D, within: bool) -> Result<(u64, u64, bool), D::Error> {
-    let start = domain.argument(0)?;
-    let set = domain.argument(1)?;
+/// The length of the longest prefix of the string at `start` whose bytes all lie (`within`) or
+/// all do not lie in the string at `set`, and whether that prefix is the whole string.
+fn span<D: Domain>(
+    domain: &mut D,
+    start: u64,
+    set: u64,
+    within: bool,
+) -> Result<(u64, bool), D::Error> {
     let set = string(domain, set, None)?;
     let (one, zero) = (domain.constant(1), domain.constant(0));
     for index in 0..domain.bound() as u64 {
         let byte = byte(domain, start, index)?;
         if domain.equal(&byte, 0)? {
-            return Ok((start, index, true));
+            return Ok((index, true));
         }
         let mut member = zero.clone();
         for candidate in &set {
             member = domain.choose((Cond::Eq, &byte, candidate), &one, &member)?;
         }
         if domain.holds(&member, false)? != within {
-            return Ok((start, index, false));
+            return Ok((index, false));
         }
     }
     Err(domain.error("string exceeds the model bound"))

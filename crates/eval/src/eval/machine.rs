@@ -2,6 +2,7 @@
 
 use super::access::Registers;
 use super::domain::Values;
+use super::registers::RegisterFile;
 use super::{CallState, Data, TOUCHED_PAGE, hash, in_stack, nan};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::cell::{Cell, RefCell};
@@ -118,7 +119,7 @@ pub(super) struct Machine<S> {
     pub(super) space: S,
     pub(super) isa: Isa,
     pub(super) big_endian: bool,
-    pub(super) registers: FxHashMap<RegisterIndex, u64>,
+    pub(super) registers: RegisterFile<u64>,
     pub(super) memory: FxHashMap<u64, u8>,
     /// Memory that holds what a register without a known value held.
     pub(super) undefined: FxHashSet<u64>,
@@ -130,7 +131,7 @@ impl<S> Machine<S> {
             space,
             isa,
             big_endian,
-            registers: FxHashMap::default(),
+            registers: RegisterFile::default(),
             memory: FxHashMap::default(),
             undefined: FxHashSet::default(),
         }
@@ -153,11 +154,11 @@ impl<S: Space> CallState for Machine<S> {
 
 impl<S: Space> Machine<S> {
     pub(super) fn register(&self, index: RegisterIndex) -> u64 {
-        let value = self
-            .registers
-            .get(&index)
-            .copied()
-            .unwrap_or_else(|| self.space.register(index));
+        let value = self.registers.get(index);
+        self.narrowed(index, value.unwrap_or_else(|| self.space.register(index)))
+    }
+
+    fn narrowed(&self, index: RegisterIndex, value: u64) -> u64 {
         if vlk_arch::arch::narrow_registers(self.isa).contains(&index) {
             value & 0xffff_ffff
         } else {
@@ -351,10 +352,12 @@ impl<S: Space> Machine<S> {
                 }
             }
             Expr::Reg { index, width } => {
-                if S::STRICT && !self.registers.contains_key(index) {
-                    return Err("read of an undefined register");
-                }
-                self.register(*index) & mask(u32::from(*width))
+                let value = match self.registers.get(*index) {
+                    Some(value) => value,
+                    None if S::STRICT => return Err("read of an undefined register"),
+                    None => self.space.register(*index),
+                };
+                self.narrowed(*index, value) & mask(u32::from(*width))
             }
             Expr::Const(value, _) => *value,
             Expr::Load {

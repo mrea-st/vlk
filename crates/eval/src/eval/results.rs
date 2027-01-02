@@ -2,7 +2,7 @@ use vlk_arch::arch::RegisterIndex;
 use vlk_loader::loader::Image;
 use vlk_types::types::{CType, Convention, Extension};
 
-/// How a call returns a value of an integer or pointer type.
+/// How a call returns a value of an integer, pointer or floating type.
 pub(super) struct Place {
     pub bits: u32,
     pub extension: Option<Extension>,
@@ -28,6 +28,14 @@ pub(super) fn place(name: &str, image: &Image, convention: Convention) -> Option
     let ty = prototype.map(|prototype| &prototype.ret);
     if ty == Some(&CType::Void) {
         return None;
+    }
+    if let Some(precision) = ty.and_then(CType::precision) {
+        let registers = convention.float_results();
+        return Some(Place {
+            bits: precision.bits().into(),
+            extension: None,
+            registers: &registers[..registers.len().min(1)],
+        });
     }
     let bits = match ty {
         Some(ty) => match ty.integer() {
