@@ -444,8 +444,7 @@ fn copy<D: Domain>(domain: &mut D, may_overlap: bool) -> Result<u64, D::Error> {
             "memcpy ranges overlap at destination 0x{destination:x} and source 0x{source:x}; use memmove"
         )));
     }
-    let bytes = domain.read(source, count as usize)?;
-    domain.write(destination, &bytes)?;
+    domain.copy(source, destination, count)?;
     Ok(destination)
 }
 

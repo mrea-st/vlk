@@ -237,7 +237,7 @@ int scanned_older(const char *text) { int value = 9; sscanf(text, "%i", &value);
     }
 }
 
-const MODELS: [&str; 16] = [
+const MODELS: [&str; 20] = [
     "memory_functions",
     "search_functions",
     "comparison_functions",
@@ -254,6 +254,10 @@ const MODELS: [&str; 16] = [
     "text_functions",
     "locale_functions",
     "stored_functions",
+    "wide_functions",
+    "error_functions",
+    "signal_functions",
+    "segment_functions",
 ];
 
 /// Each function of the fixture returns zero where the library does what
@@ -276,9 +280,13 @@ fn library_models_do_what_the_standard_says_in_both_engines() {
             if function == "stored_functions" && target.starts_with("mips64el") {
                 continue;
             }
+            // Its structure has another order there.
+            if function == "signal_functions" && target.starts_with("mips") {
+                continue;
+            }
             let line = result(&binary, function, "", "");
             assert_eq!(line, 0, "{target} {function}");
-            if !solver || !explored {
+            if !solver || !explored || function == "segment_functions" {
                 continue;
             }
             let options = serde_json::from_value(json!({

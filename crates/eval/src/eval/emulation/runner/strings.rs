@@ -4,7 +4,7 @@ mod returns;
 use rustc_hash::FxHashMap;
 use serde::Serialize;
 use std::cell::LazyCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 use std::time::Instant;
 
@@ -25,6 +25,10 @@ const TRANSFORMED: u8 = 2;
 const LITERAL: u8 = 4;
 /// Written by the function searched itself, not by one that it calls.
 const INLINE: u8 = 8;
+/// Copied from memory that holds a value of the code itself.
+const COPIED: u8 = 16;
+/// Of a register that the function searched itself wrote since its last call.
+pub(super) const SET: u8 = 32;
 const MAX_BUFFER_BYTES: u64 = 4096;
 const MAX_MEMORY_BYTES: usize = 65536;
 
@@ -39,6 +43,8 @@ pub(super) struct Recovery {
     memory: Written<MemoryByte>,
     written: usize,
     writes: Vec<Write>,
+    /// How many of them were looked through for texts that have their size beside them.
+    counted: usize,
     results: Vec<DecodedString>,
     pub(super) depth: usize,
     returns: FxHashMap<usize, returns::ReturnAddress>,
@@ -58,6 +64,17 @@ impl MemoryByte {
     fn value(self) -> Fact {
         Fact::bits(!0xff | u64::from(self.zeros), self.ones.into()).unwrap_or(Fact::TOP)
     }
+
+    /// The origin of what is read of it.
+    fn read(self) -> u8 {
+        let copied = if constructed(self.origin) { COPIED } else { 0 };
+        READ | self.origin & TRANSFORMED | copied
+    }
+}
+
+/// Whether a byte of this origin is a value of the code itself, in its place or copied.
+fn constructed(origin: u8) -> bool {
+    origin & (LITERAL | READ) == LITERAL || origin & (COPIED | TRANSFORMED) == COPIED
 }
 
 /// A byte that was written, with what was there before.
@@ -81,12 +98,30 @@ fn inline(recovery: &Recovery, at: u64) -> Option<Option<u64>> {
     (byte.origin & INLINE != 0).then_some(None)
 }
 
+/// A byte that the function or one that it called wrote.
+fn written(recovery: &Recovery, at: u64) -> Option<Option<u64>> {
+    recovery.memory.get(at).map(|_| None)
+}
+
 /// Who wrote the bytes that are looked through for text, and where.
+#[derive(Clone, Copy)]
 struct Source<'a> {
     decoder: u64,
     target: Option<u64>,
     site: u64,
     arguments: &'a [Option<u64>],
+}
+
+/// Where a text begins, and how many bytes it has where something tells; else a zero ends it.
+struct Place {
+    start: u64,
+    size: Option<u64>,
+}
+
+impl From<u64> for Place {
+    fn from(start: u64) -> Self {
+        Self { start, size: None }
+    }
 }
 
 /// Strings `function` decodes within its step budget; an error once
@@ -228,26 +263,41 @@ impl Runner<'_> {
         Ok(())
     }
 
+    /// Copies bytes with what is known of them.
+    pub(super) fn recovery_copy(&mut self, from: u64, to: u64, length: u64) -> Result<(), Stop> {
+        self.check_memory_range(from, length, /* write */ false)?;
+        self.check_memory_range(to, length, /* write */ true)?;
+        let recovery = self.recovery.as_ref().expect("automatic execution state");
+        let bytes: Vec<(Fact, u8)> = (0..length)
+            .map(|offset| {
+                let held = recovery.memory.get(from + offset);
+                let fact = self.recovery_load(from + offset, 1, false)?;
+                Ok((fact, held.map_or(READ, MemoryByte::read)))
+            })
+            .collect::<Result<_, Stop>>()?;
+        for (at, (fact, origin)) in (to..).zip(bytes) {
+            self.tick()?;
+            self.recovery_store(at, 1, fact, origin)?;
+        }
+        Ok(())
+    }
+
     pub(super) fn origin(&self, expression: &Expr) -> u8 {
         let Some(recovery) = &self.recovery else {
             return 0;
         };
         match expression {
             Expr::Const(..) => LITERAL,
-            Expr::Reg { index, .. } => recovery.registers.get(*index).unwrap_or(0),
+            Expr::Reg { index, .. } => recovery.registers.get(*index).unwrap_or(0) & !SET,
             Expr::Load { addr, width, .. } => {
                 let Ok(address) = self.eval(addr) else {
                     return 0;
                 };
-                let mut origin = READ;
-                for offset in 0..u64::from(*width) {
-                    if let Some(at) = address.checked_add(offset)
-                        && let Some(stored) = recovery.memory.get(at)
-                    {
-                        origin |= stored.origin & TRANSFORMED;
-                    }
-                }
-                origin
+                let bytes = (0..u64::from(*width)).filter_map(|offset| {
+                    let stored = recovery.memory.get(address.checked_add(offset)?);
+                    Some(stored.map_or(READ, MemoryByte::read))
+                });
+                bytes.fold(READ, |origin, byte| origin | byte)
             }
             Expr::SignExtend { value, .. } => self.origin(value),
             Expr::Bin {
@@ -433,7 +483,7 @@ impl Runner<'_> {
             if !self.is_buffer_pointer(start) {
                 continue;
             }
-            self.observe_text(source, start, before, &runs, &mut seen, &|| false);
+            self.observe_text(source, start.into(), before, &runs, &mut seen, &|| false);
         }
         for run in &runs {
             let mut start = run.start;
@@ -442,10 +492,41 @@ impl Runner<'_> {
                     start = text.end;
                     continue;
                 }
-                match self.observe_text(source, start, before, &runs, &mut seen, &|| false) {
+                match self.observe_text(source, start.into(), before, &runs, &mut seen, &|| false) {
                     Some(end) => start = end,
                     None => break,
                 }
+            }
+        }
+        self.observe_counted(source, written, before);
+    }
+
+    /// Looks for the texts that a pointer and the size beside it tell of, one of which is
+    /// among the bytes at `written`.
+    fn observe_counted(&mut self, source: &Source, written: &[u64], before: &Before) {
+        let word = vlk_arch::arch::pointer_bytes(self.program.image().isa);
+        let bytes = u64::from(word);
+        for &at in written.iter().filter(|at| at.is_multiple_of(bytes)) {
+            // The capacity of the buffer may stand between the two.
+            for (back, size) in [(0, 1), (0, 2), (1, 0), (2, 0)] {
+                let Some(pointer) = at.checked_sub(back * bytes) else {
+                    continue;
+                };
+                let read = |at| self.recovery_load(at, word, false).ok()?.singleton();
+                let Some(start) = read(pointer).filter(|start| self.is_buffer_pointer(*start))
+                else {
+                    continue;
+                };
+                let Some(size) =
+                    read(at + size * bytes).filter(|size| (4..=MAX_BUFFER_BYTES).contains(size))
+                else {
+                    continue;
+                };
+                let place = Place {
+                    start,
+                    size: Some(size),
+                };
+                self.observe_text(source, place, before, &[], &mut Vec::new(), &|| false);
             }
         }
     }
@@ -455,7 +536,7 @@ impl Runner<'_> {
     fn observe_text(
         &mut self,
         source: &Source,
-        start: u64,
+        Place { start, size }: Place,
         before: &Before,
         runs: &[Range<u64>],
         seen: &mut Vec<Range<u64>>,
@@ -465,29 +546,35 @@ impl Runner<'_> {
         if (start..start.saturating_add(16)).all(|at| before(recovery, at).is_none()) {
             return None;
         }
-        let bytes = self.text_bytes(start, |at| {
+        let place = Place { start, size };
+        let bytes = self.text_bytes(&place, |at| {
             self.recovery_load(at, 1, false).ok()?.singleton()
         });
         let (encoding, text) = decode_text(&bytes)?;
+        let counted = size;
         let (size, terminator) = if encoding == "utf16le" {
             (text.encode_utf16().count() as u64 * 2, 2)
         } else {
             (text.len() as u64, 1)
         };
+        if counted.is_some_and(|counted| counted != size) {
+            return None;
+        }
+        let terminator = if counted.is_some() { 0 } else { terminator };
         let end = start + size;
         let origins = (start..end).filter_map(|at| {
             before(recovery, at)?;
             Some(recovery.memory.get(at)?.origin)
         });
-        let (mut transformed, mut constructed) = (0, 0);
+        let (mut transformed, mut built) = (0, 0);
         for origin in origins {
             transformed += u64::from(origin & TRANSFORMED != 0);
-            constructed += u64::from(origin & (LITERAL | READ) == LITERAL);
+            built += u64::from(constructed(origin));
         }
-        if transformed * 2 < size && !(constructed == size && literal()) {
+        if transformed * 2 < size && !(built == size && literal()) {
             return None;
         }
-        let earlier = self.text_bytes(start, |at| match before(recovery, at) {
+        let earlier = self.text_bytes(&place, |at| match before(recovery, at) {
             Some(before) => before,
             None => self.recovery_load(at, 1, false).ok()?.singleton(),
         });
@@ -544,10 +631,16 @@ impl Runner<'_> {
         Some(after)
     }
 
-    /// The bytes from `start` up to the first that `byte` does not know or that ends a text.
-    fn text_bytes(&self, start: u64, byte: impl Fn(u64) -> Option<u64>) -> Vec<u8> {
+    /// The bytes at `place` up to the first that `byte` does not know or that ends a text.
+    fn text_bytes(&self, place: &Place, byte: impl Fn(u64) -> Option<u64>) -> Vec<u8> {
         let mut bytes: Vec<u8> = Vec::new();
-        for at in (start..start.saturating_add(MAX_BUFFER_BYTES)).map_while(byte) {
+        let size = place.size.unwrap_or(MAX_BUFFER_BYTES);
+        let end = place.start.saturating_add(size);
+        let ended = (place.size.is_some()).then_some([0; 2]);
+        for at in (place.start..end)
+            .map_while(byte)
+            .chain(ended.into_iter().flatten())
+        {
             bytes.push(at as u8);
             // UTF-16 needs two zero bytes on a code-unit boundary.
             if at == 0
@@ -599,6 +692,16 @@ impl Runner<'_> {
                 }
             }
         }
+        let places: Vec<u64> = self.recovery.as_mut().map_or_else(Vec::new, |recovery| {
+            let from = std::mem::replace(&mut recovery.counted, recovery.writes.len());
+            recovery
+                .writes
+                .get(from..)
+                .unwrap_or_default()
+                .iter()
+                .map(|write| write.at)
+                .collect()
+        });
         let prototype = LazyCell::new(|| vlk_prototypes::prototypes::for_image(name?, image));
         let arguments = self.known_arguments(4, convention, kind);
         let source = Source {
@@ -607,13 +710,25 @@ impl Runner<'_> {
             site: self.address,
             arguments: &[],
         };
+        // What the return of a function that was called showed is not told again.
+        let called = Source {
+            target: None,
+            ..source
+        };
         for (index, pointer) in arguments.into_iter().enumerate() {
             let Some(pointer) = pointer.filter(|pointer| self.is_buffer_pointer(*pointer)) else {
                 continue;
             };
             let literal = || prototype.is_some_and(|prototype| reads_text(prototype, index));
-            self.observe_text(&source, pointer, &inline, &[], &mut Vec::new(), &literal);
+            let mut observe = |source, before: &Before| {
+                let place = pointer.into();
+                self.observe_text(source, place, before, &[], &mut Vec::new(), &literal)
+            };
+            if observe(&source, &inline).is_none() && literal() {
+                observe(&called, &written);
+            }
         }
+        self.observe_counted(&called, &places, &written);
     }
 }
 
@@ -663,6 +778,19 @@ pub struct DecodedString {
     pub target: Option<u64>,
 }
 
+/// Whether the characters past ASCII are of one script, as those of other data read as text
+/// seldom are. Punctuation and symbols go with any.
+fn one_script(text: &str) -> bool {
+    let scripts = text.chars().filter_map(|c| match c {
+        '\0'..='\u{7f}' | '\u{2000}'..='\u{2bff}' | '\u{1f000}'.. => None,
+        '\u{80}'..='\u{36f}' | '\u{1e00}'..='\u{1eff}' => Some(0),
+        '\u{370}'..='\u{3ff}' | '\u{1f00}'..='\u{1fff}' => Some(1),
+        '\u{2e80}'..='\u{ffff}' => Some(2),
+        _ => Some(3 + (u32::from(c) >> 8)),
+    });
+    scripts.collect::<BTreeSet<u32>>().len() <= 1
+}
+
 /// The text `bytes` hold up to their terminator, with its encoding, when
 /// it reads as text.
 pub(crate) fn decode_text(bytes: &[u8]) -> Option<(&'static str, String)> {
@@ -671,6 +799,7 @@ pub(crate) fn decode_text(bytes: &[u8]) -> Option<(&'static str, String)> {
             && text
                 .chars()
                 .all(|c| !c.is_control() || matches!(c, '\n' | '\r' | '\t'))
+            && one_script(text)
     };
     if let Some(end) = bytes.iter().position(|byte| *byte == 0)
         && let Ok(text) = std::str::from_utf8(&bytes[..end])
@@ -715,6 +844,12 @@ mod tests {
             ("utf16le", "wide sample".to_owned())
         );
         assert!(decode_text(&[0, 0xd8, 0, 0]).is_none());
+        for (text, one) in [
+            ("caf\u{e9} \u{153}uvre\u{2026}\0", true),
+            ("7\u{384}\u{141}usd\0", false),
+        ] {
+            assert_eq!(decode_text(text.as_bytes()).is_some(), one, "{text}");
+        }
         let floats: Vec<u8> = [0.5_f32, 0.25, 0.75]
             .iter()
             .flat_map(|float| (float.to_bits() | 0x5d).to_le_bytes())

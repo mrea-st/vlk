@@ -43,7 +43,7 @@ pub mod wasm;
 mod x87;
 
 pub use argument_stubs::{ArgumentStub, Held};
-pub use bytes::{Bytes, Source, hex};
+pub use bytes::{Bytes, Source, hex, spaced_hex};
 pub use container::Container;
 pub use discover::Scan;
 pub use image::{ArmMode, Function, Image, Module, NameSource, Pointer, Section, upsert};

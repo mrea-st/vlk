@@ -68,11 +68,11 @@ impl Access {
     /// The access that a mode of `fopen` asks for.
     fn of_mode(mode: &[u8]) -> Option<Self> {
         let (&kind, options) = mode.split_first()?;
-        let update = match options {
-            b"" | b"b" => false,
-            b"+" | b"b+" | b"+b" => true,
-            _ => return None,
-        };
+        // Closing on `exec`, a lack of cancellation and mapped memory change nothing here.
+        if options.iter().any(|option| !b"b+ecm".contains(option)) {
+            return None;
+        }
+        let update = options.contains(&b'+');
         Some(Self {
             readable: update || kind == b'r',
             writable: update || kind != b'r',

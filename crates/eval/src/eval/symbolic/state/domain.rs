@@ -2,6 +2,7 @@ use super::ScannedInteger;
 use super::{Evaluation, Failure, State, Term};
 use crate::emulation::AntiAnalysisOptions;
 use crate::eval::access::{self, Registers};
+use crate::eval::arm::Arm;
 use crate::eval::cxx::{self, Call};
 use crate::eval::domain::{Domain, Token, Values};
 use crate::eval::library::process::Process;
@@ -250,6 +251,9 @@ impl Registers for Adapter<'_, '_> {
         let value = self.state.low(&value, u32::from(register.width))?;
         self.state.registers.insert(register.index, value);
         Ok(())
+    }
+    fn arm(&mut self) -> Option<&mut Arm<Term>> {
+        Some(&mut self.state.process.arm)
     }
 }
 

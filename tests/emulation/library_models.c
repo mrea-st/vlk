@@ -400,3 +400,77 @@ int locale_functions(void) {
     EXPECT(!sigfillset(signals) && sigismember(signals, 9) == 1);
     return 0;
 }
+
+typedef __WCHAR_TYPE__ wchar_t;
+typedef unsigned wint_t;
+size_t wcslen(const wchar_t *), mbstowcs(wchar_t *, const char *, size_t);
+size_t mbrtowc(wchar_t *, const char *, size_t, void *), wcrtomb(char *, wchar_t, void *);
+wchar_t *wcscpy(wchar_t *, const wchar_t *), *wcschr(const wchar_t *, wchar_t);
+int wcscmp(const wchar_t *, const wchar_t *), wcwidth(wchar_t), mbsinit(const void *);
+int iswalpha(wint_t), iswspace(wint_t);
+wint_t towupper(wint_t), btowc(int);
+
+int wide_functions(void) {
+    wchar_t text[8], other[8];
+    EXPECT(wcslen(L"four") == 4 && wcslen(L"") == 0);
+    EXPECT(mbstowcs(text, "wide", 8) == 4 && !wcscmp(text, L"wide"));
+    EXPECT(mbstowcs(text, "widest", 2) == 2 && text[1] == 'i' && text[2] == 'd');
+    EXPECT(mbstowcs(0, "wide", 0) == 4 && mbstowcs(text, "\x80", 8) == (size_t)-1);
+    EXPECT(wcscpy(other, L"abc") == other && wcscmp(other, L"abd") < 0 && wcscmp(L"b", other) > 0);
+    EXPECT(wcschr(other, 'b') == other + 1 && wcschr(other, 0) == other + 3 && !wcschr(other, 'x'));
+    wchar_t read = 0;
+    char written[2] = {0, 7};
+    EXPECT(mbrtowc(&read, "x", 1, 0) == 1 && read == 'x' && mbrtowc(&read, "", 1, 0) == 0);
+    EXPECT(mbrtowc(&read, "x", 0, 0) == (size_t)-2 && mbrtowc(&read, "\xff", 1, 0) == (size_t)-1);
+    EXPECT(wcrtomb(written, 'y', 0) == 1 && written[0] == 'y' && written[1] == 7);
+    EXPECT(wcrtomb(written, 0x3b1, 0) == (size_t)-1 && mbsinit(0));
+    EXPECT(wcwidth('a') == 1 && wcwidth(0) == 0 && wcwidth('\n') == -1);
+    EXPECT(iswalpha('a') && !iswalpha('1') && iswspace(' ') && towupper('q') == 'Q');
+    EXPECT(btowc('a') == 'a' && btowc(200) == (wint_t)-1);
+    return 0;
+}
+
+char *strerror(int), *nl_langinfo(int), *textdomain(const char *);
+long long strtoimax(const char *, char **, int);
+
+int error_functions(void) {
+    EXPECT(!strcmp(strerror(0), "Success") && !strcmp(strerror(2), "No such file or directory"));
+    EXPECT(!strcmp(strerror(-1), "Unknown error -1") && !strcmp(strerror(4000), "Unknown error 4000"));
+    EXPECT(!strcmp(nl_langinfo(14), "ANSI_X3.4-1968") && !strcmp(textdomain("name"), "name"));
+    EXPECT(strtoimax("-7000000000", 0, 10) == -7000000000ll);
+    return 0;
+}
+
+struct action { void (*handler)(int); unsigned long mask[128 / sizeof(long)]; int flags; void *restorer; };
+int sigaction(int, const struct action *, struct action *), sigprocmask(int, const void *, void *);
+void (*signal(int, void (*)(int)))(int);
+static void ignored(int signal) { (void)signal; }
+
+int signal_functions(void) {
+    struct action new, old;
+    memset(&new, 0, sizeof new);
+    memset(&old, 255, sizeof old);
+    new.handler = ignored;
+    new.flags = 0x40000000;
+    EXPECT(!sigemptyset(new.mask) && !sigaddset(new.mask, 3));
+    EXPECT(!sigaction(2, &new, &old) && !old.handler && !old.flags && !sigismember(old.mask, 1));
+    EXPECT(!sigaction(2, 0, &old) && old.handler == ignored && old.flags == 0x40000000);
+    EXPECT(sigismember(old.mask, 3) == 1 && signal(2, 0) == ignored);
+    unsigned long long set[16], held[16];
+    EXPECT(!sigemptyset(set) && !sigaddset(set, 40) && !sigaddset(set, 9));
+    EXPECT(!sigprocmask(0, set, held) && !sigismember(held, 40));
+    EXPECT(!sigprocmask(1, 0, held) && sigismember(held, 40) && !sigismember(held, 9));
+    EXPECT(!sigprocmask(1, set, 0) && !sigprocmask(2, 0, held) && !sigismember(held, 40));
+    return 0;
+}
+
+void *sbrk(long);
+
+int segment_functions(void) {
+    char *start = sbrk(0);
+    EXPECT(start != (char *)-1 && sbrk(5000) == start && start[4999] == 0);
+    start[4999] = 3;
+    EXPECT(sbrk(-1000) == start + 5000 && sbrk(0) == start + 4000);
+    EXPECT(sbrk(1l << 30) == (void *)-1 && errno == 12 && sbrk(0) == start + 4000);
+    return 0;
+}

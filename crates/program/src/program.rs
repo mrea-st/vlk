@@ -19,7 +19,7 @@ pub use facts::{
     RegisterState, RegistersGiven, ReturnedArguments, Undecided, UsedFloats, VirtualTables,
     WholeArguments,
 };
-pub use lifts::{Answers, Body, JumpTable, JumpTables, Lifts};
+pub use lifts::{Answers, Body, Code, JumpTable, JumpTables, Lifts};
 pub use memo::Memo;
 pub use summary::{ParameterKinds, Returned, Summary, UpperUse, WideValues};
 
@@ -44,6 +44,7 @@ impl Program {
     }
 
     #[must_use]
+    #[inline]
     pub fn image(&self) -> &Image {
         &self.image
     }

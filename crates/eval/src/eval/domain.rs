@@ -102,6 +102,11 @@ pub(super) trait Domain: Values {
 
     fn read(&mut self, address: u64, length: usize) -> Result<Vec<Self::Value>, Self::Error>;
     fn write(&mut self, address: u64, bytes: &[Self::Value]) -> Result<(), Self::Error>;
+    /// Copies bytes between places that may overlap.
+    fn copy(&mut self, from: u64, to: u64, length: u64) -> Result<(), Self::Error> {
+        let bytes = self.read(from, length as usize)?;
+        self.write(to, &bytes)
+    }
     /// Writes a pointer as the program loader does, read-only memory included.
     fn relocate(&mut self, address: u64, value: u64) -> Result<(), Self::Error>;
     /// Takes zeroed memory from the heap.

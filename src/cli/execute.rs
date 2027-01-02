@@ -408,8 +408,8 @@ fn print_symbolic_bytes(out: &mut impl Write, label: &str, bytes: &[u8]) -> io::
         .flat_map(|byte| std::ascii::escape_default(*byte))
         .map(char::from)
         .collect();
-    let hex: Vec<String> = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
-    writeln!(out, "{label}: \"{escaped}\" (hex: {})", hex.join(" "))?;
+    let hex = vlk::loader::spaced_hex(bytes);
+    writeln!(out, "{label}: \"{escaped}\" (hex: {hex})")?;
     Ok(())
 }
 

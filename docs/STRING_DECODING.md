@@ -57,11 +57,14 @@ Unsupported instructions, traps, calls that never return and limits end a run. A
 requires a normal return to an unchanged destination. The buffer may lie on the stack, in the heap
 or in global data, and no length has to be passed.
 
-Text must have a known terminator, at least four characters and valid UTF-8 or little-endian
-UTF-16, without control characters other than tab and line breaks. Bytes written right after the
+Text must have a known terminator, or a pointer to it with its size beside it in memory, as the
+strings of Rust and C++ have; the capacity of the buffer may stand between the two. It has at
+least four characters and is valid UTF-8 or little-endian UTF-16, without control characters
+other than tab and line breaks and with letters of one script beside ASCII. Bytes written right after the
 terminator must be zero or printable too. At least half of the bytes must have been transformed;
 literal bytes assembled one by one also qualify when passed to a library function that takes text
-it only reads, but plain byte copies do not.
+it only reads, but plain copies of loaded data do not. A copy of transformed or assembled bytes
+counts as they do.
 
 Each function has a budget of 50000 statements over all its runs, 64 KiB of written bytes, 200000 byte writes, 4096
 bytes per output buffer and 64 results; the interpreter's code-size and call-depth limits also

@@ -159,12 +159,23 @@ impl std::ops::DerefMut for Bytes {
 }
 
 pub fn hex(bytes: &[u8]) -> String {
-    use std::fmt::Write;
-    let mut text = String::with_capacity(bytes.len() * 2);
+    bytes.iter().flat_map(|byte| digits(*byte)).collect()
+}
+
+/// The same with a space between the bytes.
+pub fn spaced_hex(bytes: &[u8]) -> String {
+    let mut text = String::with_capacity(bytes.len() * 3);
     for byte in bytes {
-        write!(text, "{byte:02x}").expect("writing to a string");
+        if !text.is_empty() {
+            text.push(' ');
+        }
+        text.extend(digits(*byte));
     }
     text
+}
+
+fn digits(byte: u8) -> [char; 2] {
+    [byte >> 4, byte & 15].map(|digit| char::from(b"0123456789abcdef"[usize::from(digit)]))
 }
 
 #[cfg(test)]

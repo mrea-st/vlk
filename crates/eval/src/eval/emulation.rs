@@ -267,15 +267,10 @@ pub struct MemoryChange {
 
 impl Serialize for MemoryChange {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let hex: Vec<String> = self
-            .bytes
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect();
         let mut fields = serializer.serialize_struct("MemoryChange", 3)?;
         fields.serialize_field("address", &vlk_base::addr::format(self.address))?;
         fields.serialize_field("bytes", &self.bytes)?;
-        fields.serialize_field("hex", &hex.join(" "))?;
+        fields.serialize_field("hex", &vlk_loader::loader::spaced_hex(&self.bytes))?;
         fields.end()
     }
 }

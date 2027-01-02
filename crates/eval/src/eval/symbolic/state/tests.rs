@@ -67,7 +67,7 @@ fn an_invalid_switch_target_does_not_discard_other_cases() {
     let mut state =
         State::new(&binary, &vlk_base::addr::format(address), &options).expect("switch state");
     let register = state.convention.arguments()[0];
-    state.cursor = Cursor::new(Rc::new(Code::new(vec![
+    state.cursor = Cursor::new(Arc::new(Code::new(vec![
         Block {
             start: 0,
             stmts: vec![Stmt::from(StmtKind::Switch {
@@ -134,7 +134,7 @@ fn barriers_have_no_effect_in_one_thread() {
     )
     .expect("barrier state");
     let barrier = |instruction| Stmt::machine(instruction, Vec::new(), Vec::new());
-    state.cursor = Cursor::new(Rc::new(Code::new(vec![Block {
+    state.cursor = Cursor::new(Arc::new(Code::new(vec![Block {
         start: 0,
         stmts: vec![
             barrier(MachineInstruction::Fence(Ordering::SeqCst)),
@@ -176,7 +176,7 @@ fn a_masked_load_gives_zero_for_the_lanes_its_mask_leaves_out() {
     let sp = Expr::reg(vlk_arch::arch::stack_pointer(binary.image().isa), 64);
     let slot = Expr::bin(vlk_ir::ir::BinOp::Sub, sp, Expr::number(64));
     let shape = (2, 32);
-    state.cursor = Cursor::new(Rc::new(Code::new(vec![Block {
+    state.cursor = Cursor::new(Arc::new(Code::new(vec![Block {
         start: 0,
         stmts: vec![
             Stmt::store(slot.clone(), Expr::number(0x1111_1111_2222_2222), 8),
@@ -303,7 +303,7 @@ fn a_search_stopped_inside_an_instruction_reports_the_time_and_not_a_result() {
     let mut state =
         State::new(&binary, &vlk_base::addr::format(address), &options).expect("a state");
     let register = state.convention.arguments()[0];
-    state.cursor = Cursor::new(Rc::new(Code::new(vec![Block {
+    state.cursor = Cursor::new(Arc::new(Code::new(vec![Block {
         start: 0,
         stmts: vec![Stmt::from(StmtKind::Switch {
             width: 64,

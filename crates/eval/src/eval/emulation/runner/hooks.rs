@@ -6,6 +6,11 @@ use crate::eval::arguments::{self, Argument};
 use crate::eval::library::streams::Operation;
 use crate::eval::library::{Hook, has_exit_handlers, process};
 use vlk_base::target::{Format, Isa};
+use vlk_ir::ir::semantics;
+
+/// How far the data segment can grow.
+const BREAK_SIZE: u64 = 4 << 20;
+const ENOMEM: u64 = 12;
 
 /// Errors whose numbers differ between systems.
 #[derive(Clone, Copy)]
@@ -144,6 +149,24 @@ impl Runner<'_> {
                 let returned = self.call_callback(start, &[argument], depth, bits)?;
                 self.process.end_thread(waiting, returned);
                 Ok(0)
+            }
+            Hook::Break => {
+                let (start, end) = match self.data_end {
+                    Some(held) => held,
+                    None => match self.allocate(BREAK_SIZE) {
+                        0 => return Err(Stop::Error("no room for the data segment".to_owned())),
+                        start => (start, start),
+                    },
+                };
+                let bits = u32::from(vlk_arch::arch::pointer_bits(self.program.image().isa));
+                let change = semantics::sign_extend(first, bits);
+                let moved = end.wrapping_add_signed(change);
+                if !(start..=start + BREAK_SIZE).contains(&moved) {
+                    self.write_integer(self.errno_address, 4, ENOMEM)?;
+                    return Ok(u64::MAX);
+                }
+                self.data_end = Some((start, moved));
+                Ok(end)
             }
             Hook::Sort => self.sort(first, convention, kind, depth),
             Hook::BinarySearch => self.binary_search(first, convention, kind, depth),
@@ -533,6 +556,9 @@ impl Runner<'_> {
                     | Hook::Signal
                     | Hook::Alarm
                     | Hook::Exit
+                    | Hook::ExitAtOnce
+                    | Hook::Break
+                    | Hook::PrintError
                     | Hook::Io(_)
             )
         {
@@ -543,6 +569,7 @@ impl Runner<'_> {
         match hook {
             Hook::StackCheckFail => return Err(Stop::StackCheckFail),
             Hook::Abort => return Err(Stop::Abort),
+            Hook::ExitAtOnce if self.windows.is_none() => return Err(Stop::Exit),
             Hook::ErrnoLocation => return Ok(self.errno_address),
             Hook::Random => return Ok(u64::from(self.random.next())),
             Hook::Exit => {

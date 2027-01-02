@@ -1,20 +1,33 @@
 use super::Hook;
+use crate::eval::arm::Arm;
 use crate::eval::domain::Domain;
 use std::collections::BTreeMap;
 use vlk_base::target::Format;
 use vlk_ir::ir::{Cond, semantics};
 use vlk_prototypes::prototypes::syscalls;
 
+/// What a program does on a signal.
+#[derive(Clone)]
+pub(super) struct Action<V> {
+    pub(super) handler: V,
+    pub(super) mask: u64,
+    pub(super) flags: V,
+}
+
 /// What the system keeps for the program.
 #[derive(Clone)]
 pub(in crate::eval) struct Process<V> {
-    signal_handlers: BTreeMap<u32, V>,
+    pub(super) signal_actions: BTreeMap<u32, Action<V>>,
+    pub(super) signal_mask: u64,
     alarm: V,
     traced: bool,
     /// The running thread and what each ended one returned, by number.
     thread: u64,
     ended: BTreeMap<u64, V>,
     threads: u64,
+    pub(in crate::eval) arm: Arm<V>,
+    /// What `GetLastError` gives.
+    last_error: V,
     /// Where `strtok` goes on.
     pub(super) token: u64,
     /// The places that hold the addresses of the tables of characters.
@@ -23,11 +36,17 @@ pub(in crate::eval) struct Process<V> {
 
 const INITIAL_THREAD: u64 = 1;
 const ESRCH: u64 = 3;
+/// The flag that `signal` sets: calls that the signal interrupts go on.
+const SA_RESTART: u64 = 0x1000_0000;
+const ERROR_ENVVAR_NOT_FOUND: u64 = 203;
 
-impl<V> Process<V> {
+impl<V: Clone> Process<V> {
     pub(in crate::eval) fn new(zero: V) -> Self {
         Self {
-            signal_handlers: BTreeMap::new(),
+            signal_actions: BTreeMap::new(),
+            signal_mask: 0,
+            arm: Arm::default(),
+            last_error: zero.clone(),
             alarm: zero,
             traced: false,
             thread: INITIAL_THREAD,
@@ -50,7 +69,9 @@ impl<V> Process<V> {
     }
 
     pub(in crate::eval) fn handler(&self, signal: u32) -> Option<&V> {
-        self.signal_handlers.get(&signal)
+        self.signal_actions
+            .get(&signal)
+            .map(|action| &action.handler)
     }
 }
 
@@ -72,6 +93,16 @@ pub(in crate::eval) fn create_thread<D: Domain>(
 pub(super) fn call<D: Domain>(domain: &mut D, hook: Hook) -> Result<Option<D::Value>, D::Error> {
     let result = match hook {
         Hook::Synchronize => 0,
+        Hook::NoVariable => {
+            domain.process().last_error = domain.constant(ERROR_ENVVAR_NOT_FOUND);
+            0
+        }
+        Hook::LastError => return Ok(Some(domain.process().last_error.clone())),
+        Hook::SetLastError => {
+            let error = domain.parameter(0, 32)?;
+            domain.process().last_error = error;
+            0
+        }
         Hook::ThreadSelf => domain.process().thread,
         Hook::ThreadJoin => {
             let thread = domain.argument(0)?;
@@ -135,8 +166,8 @@ pub(in crate::eval) fn unsupported_system_call(name: Option<&str>, number: u64) 
     }
 }
 
-/// Accepts a signal that can be caught, and returns the previous handler.
-fn signal<D: Domain>(domain: &mut D) -> Result<D::Value, D::Error> {
+/// The signal that the first argument names, which can be caught.
+pub(super) fn signal_number<D: Domain>(domain: &mut D) -> Result<u32, D::Error> {
     if domain.image().format != Format::Elf {
         return Err(domain.error("signal model requires Linux ELF"));
     }
@@ -145,14 +176,28 @@ fn signal<D: Domain>(domain: &mut D) -> Result<D::Value, D::Error> {
     if !(1..=64).contains(&signal) || matches!(signal, 9 | 19 | 32 | 33) {
         return Err(domain.error(&format!("unsupported signal number {signal}")));
     }
+    Ok(signal)
+}
+
+/// Sets the handler of a signal, and returns the previous one.
+fn signal<D: Domain>(domain: &mut D) -> Result<D::Value, D::Error> {
+    let signal = signal_number(domain)?;
     let bits = u32::from(vlk_arch::arch::pointer_bits(domain.image().isa));
     let handler = domain.parameter(1, bits)?;
     let failure = domain.constant(semantics::mask(bits));
     if domain.decide((Cond::Eq, &handler, &failure), true)? {
         return Err(domain.error("unsupported SIG_ERR handler"));
     }
-    let previous = domain.process().signal_handlers.insert(signal, handler);
-    Ok(previous.unwrap_or_else(|| domain.constant(0)))
+    let action = Action {
+        handler,
+        mask: 0,
+        flags: domain.constant(SA_RESTART),
+    };
+    let previous = domain.process().signal_actions.insert(signal, action);
+    Ok(match previous {
+        Some(action) => action.handler,
+        None => domain.constant(0),
+    })
 }
 
 fn parent<D: Domain>(domain: &mut D) -> u64 {

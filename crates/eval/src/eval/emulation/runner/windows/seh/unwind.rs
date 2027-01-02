@@ -244,22 +244,22 @@ impl Runner<'_> {
                 let slots = match operation {
                     0 | 2 | 3 => 1,
                     1 if info == 0 => 2,
-                    4 => 2,
+                    4 | 8 => 2,
+                    1 if info == 1 => 3,
+                    5 | 9 => 3,
                     _ => return Err(invalid("unsupported unwind operation", frame.unwind)),
                 };
                 if index + slots > count {
                     return Err(invalid("truncated unwind operation", frame.unwind));
                 }
-                let operand = if slots > 1 {
-                    u64::from(u16::from_le_bytes([
-                        codes[(index + 1) * 2],
-                        codes[(index + 1) * 2 + 1],
-                    ]))
-                } else {
-                    0
+                // Two bytes count what they tell of in words, four bytes in bytes.
+                let operand = match codes[(index + 1) * 2..(index + slots) * 2] {
+                    [a, b] => u64::from(u16::from_le_bytes([a, b])) * 8,
+                    [a, b, c, d] => u64::from(u32::from_le_bytes([a, b, c, d])),
+                    _ => 0,
                 };
                 if codes[index * 2] > header[1]
-                    || (matches!(operation, 0 | 4) && !matches!(info, 3 | 5 | 6 | 7 | 12..=15))
+                    || (matches!(operation, 0 | 4 | 5) && !matches!(info, 3 | 5 | 6 | 7 | 12..=15))
                     || (operation == 3 && (info != 0 || frame_register == 0))
                 {
                     return Err(invalid("invalid unwind operation", frame.unwind));
@@ -276,7 +276,7 @@ impl Runner<'_> {
                         let size = if operation == 2 {
                             u64::from(info) * 8 + 8
                         } else {
-                            operand * 8
+                            operand
                         };
                         let Some(stack) = registers[4].checked_add(size) else {
                             return Err(invalid("SEH stack overflows", pc));
@@ -284,14 +284,14 @@ impl Runner<'_> {
                         registers[4] = stack;
                     }
                     3 => registers[4] = establisher,
-                    4 => {
-                        let offset = operand * 8;
-                        let Some(address) = establisher.checked_add(offset) else {
+                    4 | 5 => {
+                        let Some(address) = establisher.checked_add(operand) else {
                             return Err(invalid("SEH saved register overflows", pc));
                         };
                         registers[usize::from(info)] = self.unwind_word(address, 8)?;
                     }
-                    _ => unreachable!("unwind operation was validated"),
+                    // No frame is found by what the vector registers held.
+                    _ => {}
                 }
                 index += slots;
             }

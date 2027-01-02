@@ -8,8 +8,8 @@ use vlk_arch::arch::RegisterIndex;
 
 mod access;
 mod arguments;
+mod arm;
 mod atomics;
-mod code;
 mod cxx;
 mod domain;
 pub mod emulation;
@@ -17,6 +17,7 @@ mod lanes;
 mod library;
 mod machine;
 mod nan;
+mod processor;
 mod random;
 mod registers;
 mod results;

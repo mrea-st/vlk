@@ -172,8 +172,13 @@ Internal calls run lifted code. Library calls use these models:
 - `asprintf` and `vasprintf` take the block they print to from the same heap.
 - The tables behind `<ctype.h>` are those of the `C` locale, `gettext` and its relatives return
   the text they are given, and `isatty` finds no terminal.
+- Wide characters (`wcslen`, `mbstowcs`, `mbrtowc`, `wcrtomb`, `iswalpha` and others) are those
+  of ASCII, as in the `C` locale.
+- `strerror` and `perror` have the messages of the GNU C library, in Linux ELF programs.
 - `sigemptyset`, `sigfillset`, `sigaddset`, `sigdelset` and `sigismember` change a set of
-  signals in memory, in Linux ELF programs.
+  signals in memory, and `sigaction` and `sigprocmask` keep what they are given, in Linux ELF
+  programs.
+- `sbrk` gives up to 4 MiB in one piece.
 - `abort` and a failed `assert` stop with `abort`.
 - `qsort` and `bsearch` call their comparator in emulated code.
 - `pthread_create` runs the new thread to its end before its creator goes on, so
@@ -203,8 +208,8 @@ vlk --emulate app.elf read_file --emulation-options '{"files":{"input":[79,75,10
 ```
 
 `fopen`, `fclose`, `fread`, `fwrite`, `fgets`, `fputs`, `fflush`, `fseek`, `ftell`, `rewind`,
-`setvbuf`, `fileno`, `feof` and `ferror` support the modes `r`, `w` and `a`, with `+` and `b`,
-on UTF-8 paths, without newline translation. `w` truncates, `a` writes at the end, and a
+`setvbuf`, `fileno`, `feof` and `ferror` support the modes `r`, `w` and `a`, with `+` and `b`
+(`c`, `e` and `m` change nothing), on UTF-8 paths, without newline translation. `w` truncates, `a` writes at the end, and a
 stream reads and writes at one position. `setvbuf` only records the mode, and `setbuf` accepts
 only a null buffer.
 
@@ -224,8 +229,8 @@ Apple's C library in a Mach-O program. `time` returns a
 fixed Unix time (0, or the `time` option). `signal` records Linux handlers and returns the
 previous one; `alarm` replaces a pending timer and returns its duration. On x86-64 ELF, `int3`
 calls a `SIGTRAP` handler and resumes after the breakpoint. `exit` flushes virtual files and
-stops; a call to an exit-handler registration function stops with a diagnostic, and `_exit`
-is not modeled.
+stops, and `_exit` stops without flushing; a call to an exit-handler registration function stops
+with a diagnostic.
 
 `antiAnalysis` sets `debuggerPresent`, `ptraceTracemeSucceeds`, `processId`,
 `parentProcessId`, `tracerProcessId`, `dumpable`, `preload` and `clockTicksPerInstruction`, for example
@@ -237,6 +242,16 @@ By default `ptrace(PTRACE_TRACEME)` succeeds once, `getpid` returns 2 and `getpp
 advance by `clockTicksPerInstruction` (default 1) per executed instruction. The report's
 `antiAnalysis` lists the checks handled. [Symbolic execution](SYMBOLIC.md) uses the same
 process numbers, debugger answer, dumpability and first `PTRACE_TRACEME` result.
+
+## Processor
+
+`cpuid` describes an x86-64 processor with SSE4.2, AES, carry-less multiplication and `popcnt`,
+without AVX, XSAVE or a hypervisor, so programs choose code that the emulator can run. Symbolic
+execution answers the same.
+
+On ARM, memory barriers do nothing, and an exclusive store succeeds after an exclusive load. A
+program of the M profile starts with interrupts on and finds what it writes to `primask`,
+`basepri`, `faultmask` and `msp`; `psp` and `control` are not modeled.
 
 ## Limits and errors
 
@@ -275,8 +290,9 @@ signatures none.
 `C:\\program.exe` and an empty environment. Strings are UTF-16; ANSI module names and
 `GetCommandLineA` need ASCII. Environment names are case-insensitive; duplicates and
 embedded NULs are rejected. `GetCommandLineA/W`, `GetEnvironmentStringsW` and
-`FreeEnvironmentStringsW` expose them. Process metadata reserves heap space before guest
-allocations, so reserve heap buffers with initial `memory` writes. For fixtures built by
+`FreeEnvironmentStringsW` expose them, and `GetEnvironmentVariableA/W` read one. Process
+metadata reserves heap space before guest allocations, so reserve heap buffers with initial
+`memory` writes. For fixtures built by
 `sh tests/scripts/make_windows_emulation_fixtures.sh`:
 
 ```sh
@@ -296,6 +312,10 @@ error and TLS; callbacks get `DLL_THREAD_ATTACH` before the start routine and
 `DLL_THREAD_DETACH` after it returns or calls `ExitThread`. `GetExitCodeThread` reports
 `STILL_ACTIVE` until completion. Finite or nested waits, closing a pending thread's handle,
 and `ExitThread` on the initial thread stop with a diagnostic.
+
+Critical sections and slim reader/writer locks are always free, since no two threads run at the
+same time. One-time initialization (`InitOnceBeginInitialize`, `InitOnceComplete`,
+`InitOnceExecuteOnce`) keeps its state in the variable of the program.
 
 `ExitProcess` runs TLS callbacks with `DLL_PROCESS_DETACH`, then records the exit status. A
 loaded modeled CRT first flushes and closes its streams. `exit` first calls `atexit` and
@@ -380,10 +400,9 @@ vlk --emulate target/windows-emulation-fixtures/x86_64.registry.O0.exe documente
 Access violations, integer division by zero and `int3` dispatch to i386 `fs:[0]` handlers
 or x64 `.pdata` handlers, which may continue the search or resume by changing integer and
 XMM registers and the instruction pointer in `CONTEXT`. Chains and unwind searches stop at
-128 frames. x64 unwinding supports version-one stack allocation, saved integer registers and
-frame pointers. Chained unwind records, exceptions in prologues or epilogues, XMM saves,
-machine frames, nested exceptions, language-specific handlers and other dispositions stop with
-a diagnostic, as do reads or changes of unmodeled context fields such as flags, segment
+128 frames. x64 unwinding supports version-one stack allocation, saved registers and frame
+pointers. Chained unwind records, exceptions in prologues or epilogues, machine frames, nested
+exceptions, language-specific handlers and other dispositions stop with a diagnostic, as do reads or changes of unmodeled context fields such as flags, segment
 selectors, debug registers and x87 state.
 
 ## Unpacking Linux ELF and Windows PE files

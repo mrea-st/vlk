@@ -30,6 +30,8 @@ API const char *CALL GetCommandLineA(void);
 API const u16 *CALL GetCommandLineW(void);
 API u16 *CALL GetEnvironmentStringsW(void);
 API int CALL FreeEnvironmentStringsW(u16 *);
+API u32 CALL GetEnvironmentVariableA(const char *, char *, u32);
+API u32 CALL GetEnvironmentVariableW(const u16 *, u16 *, u32);
 API u32 CALL TlsAlloc(void);
 API int CALL TlsFree(u32);
 API void *CALL TlsGetValue(u32);
@@ -194,6 +196,17 @@ EXPORT unsigned process_parameters(void) {
     result &= GetCommandLineA()[0] != 0 && environment != 0;
     result &= FreeEnvironmentStringsW(environment) != 0;
     return result;
+}
+
+EXPORT unsigned environment_variable(void) {
+    char text[8] = "before";
+    u16 wide[8];
+    unsigned result = GetEnvironmentVariableA("name", text, 5) == 6;
+    result &= GetEnvironmentVariableA("name", text, 6) == 5 && text_equal(text, "value");
+    result &= GetEnvironmentVariableW((const u16 *)L"NAME", wide, 8) == 5;
+    result &= wide_equal(wide, (const u16 *)L"value");
+    SetLastError(0);
+    return result & (GetEnvironmentVariableA("OTHER", text, 8) == 0 && GetLastError() == 203);
 }
 
 EXPORT unsigned thread_storage(word value) {

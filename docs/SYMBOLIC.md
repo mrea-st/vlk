@@ -119,7 +119,7 @@ name the import symbol, or the address, name and signature set behind each stati
   `stdinDescriptors`. Sizes, field widths and format strings are concrete, or take each value
   they can have.
 - Not modeled here: `sleep` and the clock functions, resource limits, `setlocale`, `getenv`,
-  sockets, `qsort`, `bsearch` and `mprotect`.
+  sockets, `qsort`, `bsearch`, `sbrk` and `mprotect`.
 - `pthread_create` runs the new thread to its end first, as in emulation. `atof` and `strtod`
   take up to 15 unknown digits with a power of ten up to 22.
 - A heap that is exhausted stops the path.
@@ -132,7 +132,7 @@ name the import symbol, or the address, name and signature set behind each stati
   and `prctl(PR_SET_DUMPABLE)`, also through `syscall()`. The first traced request succeeds by
   default; later ones fail.
 - `exit` flushes virtual files and stops. A call to an exit-handler registration function
-  stops with a diagnostic. `_exit` is not modeled.
+  stops with a diagnostic. `_exit` stops without flushing.
 
 ## File inputs
 

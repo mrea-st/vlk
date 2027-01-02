@@ -12,7 +12,7 @@ use vlk_arch::arch::RegisterIndex;
 
 use crate::emulation::ApiCall;
 use vlk_analysis::ssa::ranges::Fact;
-use vlk_base::target::Isa;
+use vlk_base::target::{Format, Isa};
 use vlk_ir::ir::{Expr, RegRef};
 use vlk_types::types::{CallKind, Convention};
 
@@ -105,6 +105,8 @@ const APIS: &[(&str, usize)] = &[
     ("GetCommandLineW", 0),
     ("GetEnvironmentStringsW", 0),
     ("FreeEnvironmentStringsW", 1),
+    ("GetEnvironmentVariableA", 3),
+    ("GetEnvironmentVariableW", 3),
     ("TlsAlloc", 0),
     ("TlsFree", 1),
     ("TlsGetValue", 1),
@@ -128,7 +130,32 @@ const APIS: &[(&str, usize)] = &[
     ("CreateFileA", 7),
     ("CreateFileW", 7),
     ("CloseHandle", 1),
+    ("InitializeCriticalSection", 1),
+    ("InitializeCriticalSectionAndSpinCount", 2),
+    ("InitializeCriticalSectionEx", 3),
+    ("EnterCriticalSection", 1),
+    ("TryEnterCriticalSection", 1),
+    ("LeaveCriticalSection", 1),
+    ("DeleteCriticalSection", 1),
+    ("InitOnceInitialize", 1),
+    ("InitOnceBeginInitialize", 4),
+    ("InitOnceComplete", 3),
+    ("InitOnceExecuteOnce", 4),
+    ("InitializeSRWLock", 1),
+    ("AcquireSRWLockExclusive", 1),
+    ("AcquireSRWLockShared", 1),
+    ("TryAcquireSRWLockExclusive", 1),
+    ("TryAcquireSRWLockShared", 1),
+    ("ReleaseSRWLockExclusive", 1),
+    ("ReleaseSRWLockShared", 1),
 ];
+
+/// The flags of one-time initialization, and what its variable holds beside the context.
+const ONCE_CHECK: u32 = 1;
+const ONCE_ASYNC: u32 = 2;
+const ONCE_FAILED: u32 = 4;
+const ONCE_BITS: u64 = 3;
+const ONCE_DONE: u64 = 2;
 
 const CRT_APIS: &[(&str, usize)] = &[
     ("atexit", 1),
@@ -416,7 +443,14 @@ impl Runner<'_> {
                 Err(error) => Err(Stop::Error(error.to_string())),
             }
         } else if kernel(&export.dll) && signature(&export).is_some() {
-            self.windows_api(&export.name, &arguments)
+            match crate::eval::library::find(Format::Pe, &export.name) {
+                Some(hook @ (Hook::Synchronize | Hook::Number(_)))
+                    if export.name != "GetProcessHeap" =>
+                {
+                    self.hook(hook, convention, kind, depth)
+                }
+                _ => self.windows_api(&export.name, &arguments),
+            }
         } else if export.dll == "advapi32.dll" && signature(&export).is_some() {
             self.windows_registry_api(&export.name, &arguments)
         } else if crt(&export.dll) && signature(&export).is_some() {
@@ -468,7 +502,7 @@ impl Runner<'_> {
                     )
                 }
             } else {
-                match crate::eval::library::find(&export.name) {
+                match crate::eval::library::find(Format::Pe, &export.name) {
                     Some(hook) => self.hook(hook, convention, kind, depth),
                     None if self.options.skip_calls => Ok(0),
                     None => Err(Stop::Error(format!("unhandled Windows API {qualified}"))),
@@ -758,9 +792,87 @@ impl Runner<'_> {
                 self.windows_state_mut().environment_blocks.insert(pointer);
                 Ok(pointer)
             }
+            "GetEnvironmentVariableA" | "GetEnvironmentVariableW" => {
+                let wide = name.ends_with('W');
+                let variable = self.windows_string(args[0], wide)?.to_uppercase();
+                let variables = &self.options.windows.environment;
+                let value = variables
+                    .iter()
+                    .find(|(name, _)| name.to_uppercase() == variable);
+                let Some((_, value)) = value else {
+                    return self.windows_failure(203);
+                };
+                let (units, width) = if wide {
+                    let units = value.encode_utf16().flat_map(u16::to_le_bytes);
+                    (units.collect::<Vec<u8>>(), 2)
+                } else if value.is_ascii() {
+                    (value.as_bytes().to_vec(), 1)
+                } else {
+                    return Err(Stop::Error("Windows ANSI values require ASCII".to_owned()));
+                };
+                let length = (units.len() / width) as u64;
+                // A buffer that is too small is told the size it needs, with the terminator.
+                if args[2] <= length {
+                    return Ok(length + 1);
+                }
+                self.store_bytes(args[1], &[units, vec![0; width]].concat())?;
+                Ok(length)
+            }
             "FreeEnvironmentStringsW" => {
                 if !self.windows_state_mut().environment_blocks.remove(&args[0]) {
                     return self.windows_failure(87);
+                }
+                Ok(1)
+            }
+            "InitOnceInitialize" => {
+                self.write_integer(args[0], width, 0)?;
+                Ok(0)
+            }
+            "InitOnceBeginInitialize" => {
+                let (once, flags) = (args[0], args[1] as u32);
+                if flags & !(ONCE_CHECK | ONCE_ASYNC) != 0 {
+                    return self.windows_failure(87);
+                }
+                let held = self.read_integer(once, width)?;
+                let done = held & ONCE_BITS == ONCE_DONE;
+                if !done && flags & ONCE_CHECK != 0 {
+                    return self.windows_failure(31);
+                }
+                self.write_integer(args[2], 4, u64::from(!done))?;
+                if done && args[3] != 0 {
+                    self.write_integer(args[3], width, held & !ONCE_BITS)?;
+                }
+                Ok(1)
+            }
+            "InitOnceComplete" => {
+                let (once, flags, context) = (args[0], args[1] as u32, args[2]);
+                if flags & !(ONCE_ASYNC | ONCE_FAILED) != 0 || context & ONCE_BITS != 0 {
+                    return self.windows_failure(87);
+                }
+                if self.read_integer(once, width)? & ONCE_BITS == ONCE_DONE {
+                    return self.windows_failure(31);
+                }
+                let failed = flags & ONCE_FAILED != 0;
+                let held = if failed { 0 } else { context | ONCE_DONE };
+                self.write_integer(once, width, held)?;
+                Ok(1)
+            }
+            "InitOnceExecuteOnce" => {
+                let once = args[0];
+                if self.read_integer(once, width)? & ONCE_BITS != ONCE_DONE {
+                    let arguments = [once, args[2], args[3]];
+                    if self.windows_invoke(args[1], &arguments, Convention::Stdcall)? as u32 == 0 {
+                        return Ok(0);
+                    }
+                    let context = if args[3] == 0 {
+                        0
+                    } else {
+                        self.read_integer(args[3], width)?
+                    };
+                    self.write_integer(once, width, context & !ONCE_BITS | ONCE_DONE)?;
+                } else if args[3] != 0 {
+                    let held = self.read_integer(once, width)?;
+                    self.write_integer(args[3], width, held & !ONCE_BITS)?;
                 }
                 Ok(1)
             }

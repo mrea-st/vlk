@@ -19,6 +19,7 @@ use super::{
 use rustc_hash::FxHashMap;
 use vlk_types::types::Precision;
 
+#[inline]
 pub fn mask(bits: u32) -> u64 {
     if bits >= 64 {
         u64::MAX
@@ -27,6 +28,7 @@ pub fn mask(bits: u32) -> u64 {
     }
 }
 
+#[inline]
 pub fn sign_extend(value: u64, bits: u32) -> i64 {
     if bits >= 64 {
         value as i64
@@ -402,6 +404,7 @@ fn computed(
 
 /// `op` on the low `bits` of `a` and `b`, zeros above them in the result. A shift
 /// counts by the low six bits of `b`.
+#[inline]
 pub fn scalar(op: BinOp, a: u64, b: u64, bits: u32) -> Option<u64> {
     let (a, b) = (a & mask(bits), b & mask(bits));
     let (sa, sb) = (sign_extend(a, bits), sign_extend(b, bits));

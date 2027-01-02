@@ -80,10 +80,7 @@ impl Runner<'_> {
             let value = match read.format {
                 ReadFormat::String => serde_json::json!(String::from_utf8_lossy(&bytes)),
                 ReadFormat::Bytes => serde_json::json!(bytes),
-                ReadFormat::Hex => {
-                    let hex: Vec<String> = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
-                    serde_json::json!(hex.join(" "))
-                }
+                ReadFormat::Hex => serde_json::json!(vlk_loader::loader::spaced_hex(&bytes)),
                 ReadFormat::Integers => {
                     let Some(width @ (1 | 2 | 4 | 8)) = read.width else {
                         return Err("integer reads need width 1, 2, 4 or 8".into());

@@ -9,12 +9,12 @@ use rustc_hash::FxHashSet;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Instant;
 use vlk_arch::arch::RegisterIndex;
 
 use super::solver::Assignment;
 use crate::emulation::Memory;
-use crate::eval::code::Code;
 use crate::eval::library::{self, Hook};
 use crate::eval::machine::{Machine, Seeded};
 use crate::symbolic::{Inputs, Options, Report, Solver, invalid};
@@ -23,7 +23,7 @@ use vlk_base::target::Isa;
 use vlk_ir::ir::semantics;
 use vlk_ir::ir::{Block, Call, CallOutput, Cond, Expr, ReturnInstruction, Select, Stmt, StmtKind};
 use vlk_loader::loader::Image;
-use vlk_program::program::Program;
+use vlk_program::program::{Code, Program};
 use vlk_smt::smt;
 use vlk_types::types::CallKind;
 
@@ -52,13 +52,13 @@ impl Term {
 
 #[derive(Clone)]
 struct Cursor {
-    code: Rc<Code>,
+    code: Arc<Code>,
     block: usize,
     statement: usize,
 }
 
 impl Cursor {
-    fn new(code: Rc<Code>) -> Self {
+    fn new(code: Arc<Code>) -> Self {
         Self {
             code,
             block: 0,
@@ -68,7 +68,7 @@ impl Cursor {
 }
 
 /// The code lifted so far, by address, which the states of one search share.
-type Lifted = Rc<RefCell<BTreeMap<u64, Rc<Code>>>>;
+type Lifted = Rc<RefCell<BTreeMap<u64, Arc<Code>>>>;
 
 #[derive(Clone)]
 struct ReturnFrame {
@@ -670,10 +670,10 @@ impl State {
                 None => Term::constant(u64::from(memory.byte(at))),
             });
         }
-        if memory.fault.borrow().is_some() {
-            return Err(memory_failure(&memory));
+        match memory.take_fault() {
+            Some(fault) => Err(invalid(fault.message)),
+            None => Ok(bytes),
         }
-        Ok(bytes)
     }
 
     /// Writes low eight bits of each term to writable concrete byte addresses.
@@ -1289,7 +1289,7 @@ impl State {
         let code = if binary.image().functions.contains_key(&target)
             || binary.image().imports.contains_key(&target)
         {
-            Rc::new(Code::new(vec![Block {
+            Arc::new(Code::new(vec![Block {
                 start: target,
                 stmts: vec![Stmt {
                     at: None,
@@ -1352,7 +1352,7 @@ impl State {
                 return Ok(Step::Stopped(reason.clone()));
             }
             self.solver.borrow().check_deadline()?;
-            let code = Rc::clone(&self.cursor.code);
+            let code = Arc::clone(&self.cursor.code);
             let Some(block) = code.blocks.get(self.cursor.block) else {
                 return Ok(Step::Stopped(Stop::LeftCode));
             };
@@ -1922,26 +1922,20 @@ impl State {
 }
 
 fn memory_failure(memory: &Memory<'_>) -> Error {
-    invalid(
-        memory
-            .fault
-            .borrow_mut()
-            .take()
-            .unwrap_or_else(|| "invalid memory access".to_owned()),
-    )
+    let fault = memory.take_fault();
+    invalid(fault.map_or_else(|| "invalid memory access".to_owned(), |fault| fault.message))
 }
 
-fn lift(lifted: &Lifted, program: &Program, address: u64) -> Result<Rc<Code>> {
+fn lift(lifted: &Lifted, program: &Program, address: u64) -> Result<Arc<Code>> {
     if let Some(code) = lifted.borrow().get(&address) {
-        return Ok(Rc::clone(code));
+        return Ok(Arc::clone(code));
     }
     let ends = FxHashSet::default();
     let size = crate::eval::emulation::runner::code_range(program.image(), address, &ends)
         .map_err(invalid)?;
-    let blocks = vlk_analysis::lift::lift_for_execution(program, address, size, &ends)
+    let code = vlk_analysis::lift::code_for_execution(program, address, size, &ends)
         .map_err(|error| invalid(format!("cannot lift 0x{address:x}: {error}")))?;
-    let code = Rc::new(Code::new(blocks));
-    lifted.borrow_mut().insert(address, Rc::clone(&code));
+    lifted.borrow_mut().insert(address, Arc::clone(&code));
     Ok(code)
 }
 
@@ -1980,7 +1974,7 @@ impl State {
                     .candidates
                     .iter()
                     .all(|candidate| candidate.name == first.name)
-                && crate::eval::library::find(&first.name).is_some())
+                && crate::eval::library::find(image.format, &first.name).is_some())
             .then_some(first)
         });
         let name = name.map(|display| library.imported(display).unwrap_or(display));
@@ -2001,7 +1995,7 @@ impl State {
                     self.model_diagnostics.push(diagnostic);
                 }
             }
-            if let Some(Hook::ThreadCreate) = library::find(name) {
+            if let Some(Hook::ThreadCreate) = library::find(image.format, name) {
                 return self.run_thread(binary, convention, (kind, next), outputs);
             }
             return self.modelled_call(binary, name, convention, kind, outputs);

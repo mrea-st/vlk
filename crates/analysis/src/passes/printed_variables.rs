@@ -206,14 +206,12 @@ pub fn exception_edges(original: &FunctionIr, lowered: &mut FunctionIr) {
         .zip(first..)
         .map(|(block, address)| (block.start, address))
         .collect();
-    let mut shared: rustc_hash::FxHashMap<String, Vec<u64>> = rustc_hash::FxHashMap::default();
+    let mut shared: rustc_hash::FxHashMap<&StmtKind, Vec<u64>> = rustc_hash::FxHashMap::default();
     for block in &lowered.code.blocks {
         for stmt in block.stmts.iter().filter(|stmt| throws(stmt)) {
             if stmt.at.is_none() {
-                shared
-                    .entry(format!("{:?}", stmt.kind))
-                    .or_default()
-                    .push(addresses[&block.start]);
+                let blocks = shared.entry(&stmt.kind).or_default();
+                blocks.push(addresses[&block.start]);
             }
         }
     }
@@ -227,8 +225,7 @@ pub fn exception_edges(original: &FunctionIr, lowered: &mut FunctionIr) {
         for (index, block) in original.code.blocks.iter().enumerate() {
             for unwind in &cfg.unwinds[index] {
                 if original.code.blocks[unwind.pad].start == *pad
-                    && let Some(blocks) =
-                        shared.get(&format!("{:?}", block.stmts[unwind.position].kind))
+                    && let Some(blocks) = shared.get(&block.stmts[unwind.position].kind)
                 {
                     from.extend(blocks.iter().map(|block| (*block, block + 1)));
                 }

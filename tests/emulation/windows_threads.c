@@ -14,6 +14,21 @@ API unsigned __stdcall TlsAlloc(void);
 API int __stdcall TlsSetValue(unsigned, void *);
 API void *__stdcall TlsGetValue(unsigned);
 API int __stdcall TlsFree(unsigned);
+API int __stdcall InitOnceBeginInitialize(void **, unsigned, int *, void **);
+API int __stdcall InitOnceComplete(void **, unsigned, void *);
+API int __stdcall InitOnceExecuteOnce(void **, int (__stdcall *)(void **, void *, void **), void *, void **);
+struct critical_section { void *information; int count, recursion; void *owner, *semaphore; word spins; };
+API void __stdcall InitializeCriticalSection(struct critical_section *);
+API void __stdcall EnterCriticalSection(struct critical_section *);
+API int __stdcall TryEnterCriticalSection(struct critical_section *);
+API void __stdcall LeaveCriticalSection(struct critical_section *);
+API void __stdcall DeleteCriticalSection(struct critical_section *);
+API void __stdcall InitializeSRWLock(void **);
+API void __stdcall AcquireSRWLockExclusive(void **);
+API void __stdcall ReleaseSRWLockExclusive(void **);
+API void __stdcall AcquireSRWLockShared(void **);
+API void __stdcall ReleaseSRWLockShared(void **);
+API unsigned char __stdcall TryAcquireSRWLockExclusive(void **);
 API int printf(const char *, ...);
 
 __declspec(thread) unsigned tls_value = 7;
@@ -65,6 +80,45 @@ EXPORT unsigned thread_storage(unsigned mode) {
     ok &= GetLastError() == 53 && tls_value == 12 && TlsGetValue(slot) == (void *)19;
     ok &= events[2] == 1 && events[3] == 1;
     ok &= CloseHandle(thread) && TlsFree(slot);
+    return ok;
+}
+static unsigned runs;
+static int __stdcall once(void **variable, void *parameter, void **context) {
+    (void)variable;
+    runs++;
+    *context = parameter;
+    return 1;
+}
+EXPORT unsigned one_time(void) {
+    void *first = 0, *second = 0, *context = 0;
+    int pending = 7;
+    unsigned ok = !InitOnceBeginInitialize(&first, 1, &pending, 0) && GetLastError() == 31;
+    ok &= InitOnceBeginInitialize(&first, 0, &pending, &context) && pending == 1;
+    ok &= InitOnceComplete(&first, 0, (void *)64) != 0;
+    ok &= InitOnceBeginInitialize(&first, 0, &pending, &context) && pending == 0;
+    ok &= context == (void *)64;
+    for (unsigned i = 0; i < 2; i++) {
+        context = 0;
+        ok &= InitOnceExecuteOnce(&second, once, (void *)32, &context) && context == (void *)32;
+    }
+    return ok & (runs == 1);
+}
+EXPORT unsigned locks(void) {
+    struct critical_section section;
+    void *lock;
+    InitializeCriticalSection(&section);
+    EnterCriticalSection(&section);
+    unsigned ok = TryEnterCriticalSection(&section) != 0;
+    LeaveCriticalSection(&section);
+    LeaveCriticalSection(&section);
+    DeleteCriticalSection(&section);
+    InitializeSRWLock(&lock);
+    AcquireSRWLockExclusive(&lock);
+    ReleaseSRWLockExclusive(&lock);
+    AcquireSRWLockShared(&lock);
+    ReleaseSRWLockShared(&lock);
+    ok &= TryAcquireSRWLockExclusive(&lock) != 0;
+    ReleaseSRWLockExclusive(&lock);
     return ok;
 }
 EXPORT void entry(void) {

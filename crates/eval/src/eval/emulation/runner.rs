@@ -13,6 +13,7 @@ use crate::eval::arguments::{self, Argument};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use vlk_arch::arch::RegisterIndex;
 
@@ -20,13 +21,12 @@ use crate::emulation::{HEAP_SIZE, Memory, Options, Report, invalid};
 use vlk_analysis::ssa::ranges::Fact;
 use vlk_base::error::Result;
 use vlk_base::target::Isa;
-use vlk_ir::ir::{Block, Call, CallOutput, Expr, RegRef, ReturnInstruction, Stmt, StmtKind, Trap};
+use vlk_ir::ir::{Call, CallOutput, Expr, RegRef, ReturnInstruction, Stmt, StmtKind, Trap};
 use vlk_loader::loader::Image;
-use vlk_program::program::Program;
+use vlk_program::program::{Code, Program};
 use vlk_prototypes::prototypes::syscalls;
 use vlk_types::types::{CallKind, Convention};
 
-use crate::eval::code::Code;
 use crate::eval::machine::Machine;
 use crate::eval::registers::RegisterFile;
 use crate::eval::written::Written;
@@ -59,9 +59,9 @@ struct Network {
 
 #[derive(Default)]
 struct Lifted {
-    code: FxHashMap<u64, Rc<Code>>,
+    code: FxHashMap<u64, Arc<Code>>,
     /// Code the program wrote, with the bytes it was lifted from.
-    written: FxHashMap<u64, (Vec<u8>, Rc<Code>)>,
+    written: FxHashMap<u64, (Vec<u8>, Arc<Code>)>,
 }
 
 struct Runner<'a> {
@@ -90,6 +90,8 @@ struct Runner<'a> {
     cxx: Rc<crate::eval::cxx::Library>,
     return_cleanup: u64,
     errno_address: u64,
+    /// Where the memory that `sbrk` gives starts and ends.
+    data_end: Option<(u64, u64)>,
     resource_limits: FxHashMap<u32, (u64, u64)>,
     locale: Option<u64>,
     recovery: Option<strings::Recovery>,
@@ -293,6 +295,7 @@ fn run_with_recovery<'a>(
         return_cleanup: 0,
         next: None,
         errno_address,
+        data_end: None,
         resource_limits: FxHashMap::default(),
         locale: None,
         recovery,
@@ -524,8 +527,8 @@ fn initialize_memory(machine: &mut Machine<Memory<'_>>, options: &Options) -> Re
             machine.memory.insert(address + offset as u64, byte);
         }
     }
-    if let Some(error) = machine.space.fault.borrow_mut().take() {
-        return Err(invalid(format!("initial state: {error}")));
+    if let Some(fault) = machine.space.take_fault() {
+        return Err(invalid(format!("initial state: {}", fault.message)));
     }
     Ok(())
 }
@@ -574,22 +577,22 @@ impl Runner<'_> {
         bytes
     }
 
-    fn lift_written(&mut self, address: u64) -> std::result::Result<Rc<Code>, Stop> {
+    fn lift_written(&mut self, address: u64) -> std::result::Result<Arc<Code>, Stop> {
         let bytes = self.written_bytes(address, MAX_CODE_SIZE);
         if let Some((known, code)) = self.lifted.written.get(&address)
             && *known == bytes
         {
-            return Ok(Rc::clone(code));
+            return Ok(Arc::clone(code));
         }
         let blocks =
             match vlk_analysis::lift::lift_written_for_execution(self.program, address, &bytes) {
                 Ok(blocks) => blocks,
                 Err(error) => return Err(Stop::Error(error.to_string())),
             };
-        let code = Rc::new(Code::new(blocks));
+        let code = Arc::new(Code::new(blocks));
         self.lifted
             .written
-            .insert(address, (bytes, Rc::clone(&code)));
+            .insert(address, (bytes, Arc::clone(&code)));
         Ok(code)
     }
 
@@ -743,19 +746,18 @@ impl Runner<'_> {
     }
 
     fn memory_error(&self) -> std::result::Result<(), Stop> {
-        let memory = &self.machine.space;
-        let access = memory.fault_access.borrow_mut().take();
-        match memory.fault.borrow_mut().take() {
-            Some(error) if self.windows.is_some() && access.is_some() => {
-                Err(Stop::Exception(windows::seh::Exception {
-                    code: 0xc0000005,
-                    access,
-                    message: error,
-                }))
-            }
-            Some(error) => Err(Stop::Error(error)),
-            None => Ok(()),
-        }
+        let Some(super::memory::Fault { message, access }) = self.machine.space.take_fault() else {
+            return Ok(());
+        };
+        Err(if self.windows.is_some() && access.is_some() {
+            Stop::Exception(windows::seh::Exception {
+                code: 0xc0000005,
+                access,
+                message,
+            })
+        } else {
+            Stop::Error(message)
+        })
     }
 
     fn eval(&self, expression: &Expr) -> std::result::Result<u64, Stop> {
@@ -785,9 +787,9 @@ impl Runner<'_> {
         }
     }
 
-    fn lift(&mut self, address: u64) -> std::result::Result<Rc<Code>, Stop> {
+    fn lift(&mut self, address: u64) -> std::result::Result<Arc<Code>, Stop> {
         if let Some(code) = self.lifted.code.get(&address) {
-            return Ok(Rc::clone(code));
+            return Ok(Arc::clone(code));
         }
         if self.written(address) && self.passing_code(address) {
             return self.lift_written(address);
@@ -797,21 +799,11 @@ impl Runner<'_> {
             Err(message) => return Err(Stop::Error(message)),
         };
         let mut targets = self.ends.clone();
-        targets.retain(|target| *target >= address && *target < address.saturating_add(size));
-        let mut blocks =
-            match vlk_analysis::lift::lift_for_execution(self.program, address, size, &targets) {
-                Ok(blocks) => blocks,
-                Err(error) => return Err(Stop::Error(error.to_string())),
-            };
-        if self.ends.contains(&address.saturating_add(size)) {
-            blocks.push(Block {
-                start: address + size,
-                stmts: Vec::new(),
-            });
-        }
+        targets.retain(|target| *target >= address && *target - address <= size);
+        let code = vlk_analysis::lift::code_for_execution(self.program, address, size, &targets)
+            .map_err(|error| Stop::Error(error.to_string()))?;
         self.check_deadline()?;
-        let code = Rc::new(Code::new(blocks));
-        self.lifted.code.insert(address, Rc::clone(&code));
+        self.lifted.code.insert(address, Arc::clone(&code));
         Ok(code)
     }
 
@@ -988,27 +980,27 @@ impl Runner<'_> {
                         return Ok(None);
                     }
                 }
-                let origin = self.origin(value);
                 if self.facts.is_empty() && self.recovery.is_none() {
                     let value = self.evaluate_concrete(value)?;
                     self.assign_register(*dest, value);
-                } else {
-                    let fact = match self.value_fact(value) {
-                        Err(Stop::Error(_)) if self.recovery.is_some() => Fact::TOP,
-                        fact => fact?,
-                    };
-                    if self.recovery.is_none()
-                        && !self.is_condition_bit(dest.index)
-                        && (fact.zeros | fact.ones)
-                            & vlk_ir::ir::semantics::mask(u32::from(dest.width))
-                            == 0
-                    {
-                        return Err(Stop::Error("read of an undefined register".to_owned()));
-                    }
-                    self.assign_fact(*dest, fact);
+                    return Ok(None);
                 }
+                let origin = self.origin(value);
+                let fact = match self.value_fact(value) {
+                    Err(Stop::Error(_)) if self.recovery.is_some() => Fact::TOP,
+                    fact => fact?,
+                };
+                if self.recovery.is_none()
+                    && !self.is_condition_bit(dest.index)
+                    && (fact.zeros | fact.ones) & vlk_ir::ir::semantics::mask(u32::from(dest.width))
+                        == 0
+                {
+                    return Err(Stop::Error("read of an undefined register".to_owned()));
+                }
+                self.assign_fact(*dest, fact);
                 if let Some(recovery) = &mut self.recovery {
-                    recovery.registers.insert(dest.index, origin);
+                    let set = if recovery.depth == 0 { strings::SET } else { 0 };
+                    recovery.registers.insert(dest.index, origin | set);
                 }
             }
             StmtKind::Store {
@@ -1234,10 +1226,17 @@ impl Runner<'_> {
                 inputs,
                 outputs,
             } => {
-                if !self.access(instruction, inputs, outputs)? {
-                    return Err(Stop::Error(
+                let carried_out = match self.access(instruction, inputs, outputs) {
+                    Ok(false) => Err(Stop::Error(
                         "instruction requires external machine state".to_owned(),
-                    ));
+                    )),
+                    carried_out => carried_out,
+                };
+                match carried_out {
+                    Err(Stop::Error(_)) if self.recovery.is_some() => {
+                        self.lose_results(statement, outputs)?
+                    }
+                    carried_out => _ = carried_out?,
                 }
             }
         }
@@ -1635,7 +1634,7 @@ impl Runner<'_> {
                     Err(stop) => Err(stop),
                 };
             }
-            if let Some(hook) = crate::eval::library::find(name) {
+            if let Some(hook) = crate::eval::library::find(self.program.image().format, name) {
                 let value = self.hook(hook, convention, kind, depth)?;
                 self.library_result(name, convention, value);
                 return Ok(());
@@ -1713,6 +1712,11 @@ impl Runner<'_> {
         self.facts.restore_temporaries(facts);
         if let (Some(recovery), Some(origins)) = (&mut self.recovery, origins) {
             recovery.registers.restore_temporaries(origins);
+            for &register in convention.arguments() {
+                if let Some(origin) = recovery.registers.get(register) {
+                    recovery.registers.insert(register, origin & !strings::SET);
+                }
+            }
         }
         self.assign_register(
             RegRef {
@@ -1877,14 +1881,10 @@ mod tests {
         machine.store_undefined(at, 8);
         machine.store(at + 4, 9, 4);
         assert_eq!(machine.load(at + 4, 4), 9);
-        let fault = |machine: &Machine<Memory<'_>>| {
-            let memory = &machine.space;
-            memory.fault.borrow().clone()
-        };
-        assert_eq!(fault(&machine), None);
+        assert!(machine.space.take_fault().is_none());
         machine.load(at, 8);
         assert_eq!(
-            fault(&machine),
+            machine.space.take_fault().map(|fault| fault.message),
             Some(format!("read of undefined memory at 0x{at:x}"))
         );
     }
@@ -1906,11 +1906,7 @@ mod tests {
         machine.store(0xffff_fffe, 0x1122_3344, 4);
         assert_eq!(machine.load(0, 2), 0x1122);
         assert_eq!(machine.load(0xffff_fffe, 4), 0x1122_3344);
-        let memory = &machine.space;
-        assert!(
-            memory.fault.borrow().is_none(),
-            "{:?}",
-            memory.fault.borrow()
-        );
+        let fault = machine.space.take_fault();
+        assert!(fault.is_none(), "{fault:?}");
     }
 }

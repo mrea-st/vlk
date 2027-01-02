@@ -158,6 +158,8 @@ pub(super) const LIBRARY: &[&str] = &[
     "unsigned long __isoc23_strtoul(const char *, char **, int)",
     "long long __isoc23_strtoll(const char *, char **, int)",
     "unsigned long long __isoc23_strtoull(const char *, char **, int)",
+    "long long strtoimax(const char *, char **, int)",
+    "unsigned long long strtoumax(const char *, char **, int)",
     "int __xpg_strerror_r(int, char *, size_t)",
     "uint32_t arc4random(void)",
     "uint32_t arc4random_uniform(uint32_t)",

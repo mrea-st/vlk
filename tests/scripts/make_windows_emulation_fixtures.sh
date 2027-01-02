@@ -34,6 +34,22 @@ GetCommandLineA
 GetCommandLineW
 GetEnvironmentStringsW
 FreeEnvironmentStringsW
+GetEnvironmentVariableA
+GetEnvironmentVariableW
+InitializeCriticalSection
+EnterCriticalSection
+TryEnterCriticalSection
+LeaveCriticalSection
+DeleteCriticalSection
+InitOnceBeginInitialize
+InitOnceComplete
+InitOnceExecuteOnce
+InitializeSRWLock
+AcquireSRWLockExclusive
+ReleaseSRWLockExclusive
+AcquireSRWLockShared
+ReleaseSRWLockShared
+TryAcquireSRWLockExclusive
 TlsAlloc
 TlsFree
 TlsGetValue
@@ -143,7 +159,9 @@ for architecture in x86_64 i386; do
             /^CheckRemoteDebuggerPresent$|^GetProcAddress$|^TlsSetValue$/ { print "_" $0 "@8 EXPORTAS " $0; next }
             /^WaitForSingleObject$|^GetExitCodeThread$/ { print "_" $0 "@8 EXPORTAS " $0; next }
             /^CreateThread$/ { print "_" $0 "@24 EXPORTAS " $0; next }
-            /^HeapAlloc$|^HeapFree$|^VirtualFree$/ { print "_" $0 "@12 EXPORTAS " $0; next }
+            /^HeapAlloc$|^HeapFree$|^VirtualFree$|^GetEnvironmentVariable[AW]$/ { print "_" $0 "@12 EXPORTAS " $0; next }
+            /^InitOnceComplete$/ { print "_" $0 "@12 EXPORTAS " $0; next }
+            /^InitOnceBeginInitialize$|^InitOnceExecuteOnce$/ { print "_" $0 "@16 EXPORTAS " $0; next }
             /^HeapReAlloc$|^VirtualAlloc$|^VirtualProtect$/ { print "_" $0 "@16 EXPORTAS " $0; next }
             /^MultiByteToWideChar$/ { print "_" $0 "@24 EXPORTAS " $0; next }
             /^WideCharToMultiByte$/ { print "_" $0 "@32 EXPORTAS " $0; next }

@@ -462,6 +462,7 @@ impl Image {
         })
     }
 
+    #[inline]
     pub fn code_address(&self, address: u64) -> u64 {
         vlk_arch::arch::code_address(self.isa, address)
     }

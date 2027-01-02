@@ -1,8 +1,9 @@
-//! The instructions that access memory in other ways than a load or a store,
-//! for every engine.
+//! The instructions that access memory in other ways than a load or a store, or the state
+//! of the processor, for every engine.
 
+use super::arm::{self, Arm};
 use super::domain::Values;
-use super::{atomics, lanes};
+use super::{atomics, lanes, processor};
 use vlk_ir::ir::{Expr, MachineInstruction, RegRef};
 
 /// The registers of an engine beside its memory.
@@ -10,9 +11,13 @@ pub(super) trait Registers: Values {
     /// The value of an operand of which the instruction uses the low `bits` bits.
     fn operand(&mut self, operand: &Expr, bits: u32) -> Result<Self::Value, Self::Error>;
     fn assign(&mut self, register: RegRef, value: Self::Value) -> Result<(), Self::Error>;
+    /// The state of an ARM processor, in an engine that keeps it.
+    fn arm(&mut self) -> Option<&mut Arm<Self::Value>> {
+        None
+    }
 }
 
-/// Carries out an instruction that accesses memory or orders accesses.
+/// Carries out an instruction on memory, its order or the state of the processor.
 /// Returns false for any other, which it leaves to the engine.
 pub(super) fn execute<E: Registers>(
     engine: &mut E,
@@ -49,7 +54,17 @@ pub(super) fn execute<E: Registers>(
             }
             lanes::load(engine, lane, &args)?
         }
-        _ => return Ok(false),
+        MachineInstruction::Cpuid => {
+            let leaf = engine.operand(&inputs[0], 32)?;
+            let leaf = engine.resolve(&leaf)?;
+            let answer = processor::identify(leaf as u32);
+            let answer = answer.map(|word| engine.constant(word.into()));
+            answer.to_vec()
+        }
+        _ => match arm::execute(engine, instruction, inputs)? {
+            Some(values) => values,
+            None => return Ok(false),
+        },
     };
     for (&output, value) in outputs.iter().zip(held) {
         engine.assign(output, value)?;
@@ -107,6 +122,31 @@ mod tests {
         let after = u64::from_le_bytes(after);
         assert_eq!(after >> bits, old >> bits);
         (after != old).then_some(after & vlk_ir::ir::semantics::mask(bits))
+    }
+
+    #[test]
+    fn a_program_learns_what_the_processor_can_do() {
+        let ask = |leaf: u64| {
+            let inputs = vec![Expr::number(leaf), Expr::number(0)];
+            let outputs = (0..4).map(|register| RegRef::new(register, 64)).collect();
+            let ir = FunctionIr::single_block(
+                vlk_base::target::Isa::X86_64,
+                vec![
+                    Stmt::machine(MachineInstruction::Cpuid, inputs, outputs),
+                    Stmt::ret(Expr::reg(0, 64)),
+                ],
+            );
+            let (registers, _) = state_after(&ir, &Setup::default()).expect("runs");
+            [0, 1, 2, 3].map(|register| registers[&register] as u32)
+        };
+        let [leaves, b, c, d] = ask(0);
+        let vendor = [b, d, c].map(u32::to_le_bytes).concat();
+        assert_eq!((leaves, &*vendor), (7, b"GenuineIntel".as_slice()));
+        let [_, _, c, d] = ask(1);
+        // AES and SSE2, but neither XSAVE nor the vectors of 256 bits.
+        assert_eq!((c >> 25 & 1, d >> 26 & 1), (1, 1));
+        assert_eq!((c >> 26 & 1, c >> 28 & 1), (0, 0));
+        assert_eq!(ask(0x4000_0000), [0; 4]);
     }
 
     #[test]

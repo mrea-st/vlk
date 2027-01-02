@@ -3,6 +3,7 @@
 
 mod allocation;
 mod arguments;
+mod errors;
 mod floats;
 mod format;
 mod integers;
@@ -11,6 +12,7 @@ pub(super) mod process;
 mod scan;
 pub(super) mod streams;
 pub(super) mod strings;
+mod wide;
 
 use std::sync::LazyLock;
 
@@ -18,6 +20,8 @@ use rustc_hash::FxHashMap;
 
 use super::domain::Domain;
 use streams::{Operation, Text};
+use vlk_base::target::Format;
+use wide::Wide;
 
 /// A modelled function, or several that behave alike.
 #[derive(Clone, Copy, Debug)]
@@ -40,11 +44,27 @@ pub(crate) enum Hook {
     QueryPerformanceCounter,
     Dumpable,
     GetEnv,
+    /// The environment of Windows, which holds nothing.
+    NoVariable,
+    LastError,
+    SetLastError,
     SystemCall,
     MemoryProtect,
     Signal,
+    SignalAction,
+    SignalMask,
     Alarm,
     Exit,
+    /// An end without the handlers and the output that `exit` takes care of.
+    ExitAtOnce,
+    /// Moves the end of the data segment.
+    Break,
+    /// The message of an error number.
+    ErrorText,
+    PrintError,
+    Wide(Wide),
+    /// What the C locale calls something; only its character set is known.
+    LocaleText,
     StackCheckFail,
     Copy,
     Move,
@@ -110,12 +130,18 @@ pub(crate) enum Hook {
     Reallocate,
     ReallocateArray,
     Free,
+    /// The functions of Windows that take the heap and flags first.
+    HeapAllocate,
+    HeapReallocate,
+    HeapFree,
     ErrnoLocation,
     SetLocale,
     /// The table of a property or a case of each character.
     Characters(Characters),
     /// A function that returns one of its arguments.
     Given(usize),
+    /// A function that returns one of its arguments, or for zero what the program set before.
+    Chosen(usize),
     /// A function that always has the same result.
     Number(u64),
     /// `ngettext`, with the place of the first of its forms.
@@ -257,6 +283,20 @@ const HOOKS: &[(&str, Hook)] = &[
     ("pthread_mutex_destroy", Hook::Synchronize),
     ("pthread_mutex_lock", Hook::Synchronize),
     ("pthread_mutex_unlock", Hook::Synchronize),
+    ("InitializeCriticalSection", Hook::Synchronize),
+    ("InitializeCriticalSectionAndSpinCount", Hook::Number(1)),
+    ("InitializeCriticalSectionEx", Hook::Number(1)),
+    ("EnterCriticalSection", Hook::Synchronize),
+    ("TryEnterCriticalSection", Hook::Number(1)),
+    ("LeaveCriticalSection", Hook::Synchronize),
+    ("DeleteCriticalSection", Hook::Synchronize),
+    ("InitializeSRWLock", Hook::Synchronize),
+    ("AcquireSRWLockExclusive", Hook::Synchronize),
+    ("AcquireSRWLockShared", Hook::Synchronize),
+    ("TryAcquireSRWLockExclusive", Hook::Number(1)),
+    ("TryAcquireSRWLockShared", Hook::Number(1)),
+    ("ReleaseSRWLockExclusive", Hook::Synchronize),
+    ("ReleaseSRWLockShared", Hook::Synchronize),
     ("sleep", Hook::Sleep),
     ("usleep", Hook::MicroSleep),
     ("nanosleep", Hook::NanoSleep),
@@ -281,11 +321,51 @@ const HOOKS: &[(&str, Hook)] = &[
     ("GetTickCount64", Hook::GetTickCount64),
     ("QueryPerformanceCounter", Hook::QueryPerformanceCounter),
     ("getenv", Hook::GetEnv),
+    ("GetEnvironmentVariableA", Hook::NoVariable),
+    ("GetEnvironmentVariableW", Hook::NoVariable),
+    ("GetLastError", Hook::LastError),
+    ("SetLastError", Hook::SetLastError),
     ("syscall", Hook::SystemCall),
     ("mprotect", Hook::MemoryProtect),
     ("signal", Hook::Signal),
     ("alarm", Hook::Alarm),
+    ("sigaction", Hook::SignalAction),
+    ("sigprocmask", Hook::SignalMask),
+    ("pthread_sigmask", Hook::SignalMask),
     ("exit", Hook::Exit),
+    ("_exit", Hook::ExitAtOnce),
+    ("_Exit", Hook::ExitAtOnce),
+    ("sbrk", Hook::Break),
+    ("strerror", Hook::ErrorText),
+    ("perror", Hook::PrintError),
+    ("nl_langinfo", Hook::LocaleText),
+    ("textdomain", Hook::Chosen(0)),
+    ("bindtextdomain", Hook::Chosen(1)),
+    ("bind_textdomain_codeset", Hook::Chosen(1)),
+    ("wcslen", Hook::Wide(Wide::Length)),
+    ("wcscpy", Hook::Wide(Wide::Copy)),
+    ("wcscmp", Hook::Wide(Wide::Compare)),
+    ("wcscoll", Hook::Wide(Wide::Compare)),
+    ("wcschr", Hook::Wide(Wide::Character)),
+    ("mbstowcs", Hook::Wide(Wide::FromBytes)),
+    ("mbrtowc", Hook::Wide(Wide::Decode)),
+    ("wcrtomb", Hook::Wide(Wide::Encode)),
+    ("mbsinit", Hook::Wide(Wide::Initial)),
+    ("btowc", Hook::Wide(Wide::Same)),
+    ("wctob", Hook::Wide(Wide::Same)),
+    ("wcwidth", Hook::Wide(Wide::Columns)),
+    ("iswalpha", Hook::Class(LETTERS)),
+    ("iswalnum", Hook::Class(LETTERS_AND_DIGITS)),
+    ("iswdigit", Hook::Class(&[(b'0', b'9')])),
+    ("iswupper", Hook::Class(&[(b'A', b'Z')])),
+    ("iswlower", Hook::Class(&[(b'a', b'z')])),
+    ("iswspace", Hook::Class(&[(b'\t', b'\r'), (b' ', b' ')])),
+    ("iswprint", Hook::Class(&[(b' ', b'~')])),
+    ("iswpunct", Hook::Class(PUNCTUATION)),
+    ("towupper", Hook::Upper),
+    ("towlower", Hook::Lower),
+    ("strtoimax", integer(Width::LongLong, true)),
+    ("strtoumax", integer(Width::LongLong, false)),
     ("setbuf", Hook::Io(Operation::Setbuf)),
     ("fopen", Hook::Io(Operation::Fopen)),
     ("fclose", Hook::Io(Operation::Fclose)),
@@ -363,6 +443,10 @@ const HOOKS: &[(&str, Hook)] = &[
     ("calloc", Hook::AllocateZero),
     ("realloc", Hook::Reallocate),
     ("free", Hook::Free),
+    ("GetProcessHeap", Hook::Number(1)),
+    ("HeapAlloc", Hook::HeapAllocate),
+    ("HeapReAlloc", Hook::HeapReallocate),
+    ("HeapFree", Hook::HeapFree),
     ("__error", Hook::ErrnoLocation),
     ("__errno_location", Hook::ErrnoLocation),
     ("getline", Hook::Io(Operation::Getline)),
@@ -456,6 +540,9 @@ const CHECKED: &[&str] = &[
     "strlcpy",
     "strlcat",
     "explicit_bzero",
+    "mbstowcs",
+    "wcrtomb",
+    "wcscpy",
 ];
 
 /// Names that end in this where offsets in files have 64 bits, or where a stream is not locked
@@ -471,12 +558,14 @@ const VARIANTS: [(&str, &[&str]); 2] = [
     ),
 ];
 
-/// The model of the function that a symbol names.
-pub(crate) fn find(symbol: &str) -> Option<Hook> {
+/// The model of the function that a symbol of a file of this format names.
+pub(crate) fn find(format: Format, symbol: &str) -> Option<Hook> {
     let symbol = symbol.split('@').next().unwrap_or(symbol);
-    if symbol == "_exit" {
-        return None;
-    }
+    // An underscore comes before every name of C there, and `_exit` is another than `exit`.
+    let symbol = match format {
+        Format::MachO => symbol.strip_prefix('_').unwrap_or(symbol),
+        _ => symbol,
+    };
     static NAMED: LazyLock<FxHashMap<&str, Hook>> =
         LazyLock::new(|| HOOKS.iter().copied().collect());
     let named = |name: &str| NAMED.get(name).copied();
@@ -536,6 +625,8 @@ pub(super) fn call<D: Domain>(domain: &mut D, hook: Hook) -> Result<Option<D::Va
         floats::call,
         allocation::call,
         locale::call,
+        errors::call,
+        wide::call,
         process::call,
     ] {
         if let Some(result) = model(domain, hook)? {
@@ -566,9 +657,9 @@ mod tests {
             ("strlen64", false),
             ("fwrite_unlocked", true),
             ("__strlen", false),
-            ("_exit", false),
+            ("__mbstowcs_chk", true),
         ] {
-            assert_eq!(find(symbol).is_some(), known, "{symbol}");
+            assert_eq!(find(Format::Elf, symbol).is_some(), known, "{symbol}");
         }
     }
 
@@ -576,8 +667,18 @@ mod tests {
     fn exit_does_not_ignore_registered_handlers_or_immediate_exit() {
         let mut image = Image::from_code(Isa::X86_64, 0, vec![0xc3]);
         assert!(!has_exit_handlers(&image));
-        assert!(matches!(find("exit"), Some(Hook::Exit)));
-        assert!(find("_exit").is_none());
+        assert!(matches!(find(Format::Elf, "exit"), Some(Hook::Exit)));
+        assert!(matches!(find(Format::MachO, "_exit"), Some(Hook::Exit)));
+        for (format, name) in [
+            (Format::Elf, "_exit"),
+            (Format::Elf, "_Exit"),
+            (Format::MachO, "__exit"),
+        ] {
+            assert!(
+                matches!(find(format, name), Some(Hook::ExitAtOnce)),
+                "{name}"
+            );
+        }
         for name in [
             "atexit",
             "__cxa_atexit@GLIBC_2.2.5",

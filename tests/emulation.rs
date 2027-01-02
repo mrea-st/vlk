@@ -4,6 +4,7 @@ mod edges;
 mod io;
 mod library;
 mod matrix;
+mod processor;
 mod runtime;
 mod segments;
 mod streams;

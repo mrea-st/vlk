@@ -3,12 +3,12 @@
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use vlk_analysis::analysis::summary::named_noreturn;
-use vlk_ir::ir::{Call, RegRef, StmtKind, cfg};
+use vlk_ir::ir::{Call, MachineAccess, RegRef, Stmt, StmtKind, cfg};
+use vlk_program::program::Code;
 use vlk_types::types::{CType, CallKind};
 
 use super::super::{Runner, Stop};
-use super::{Fact, MAX_BUFFER_BYTES, MemoryByte};
-use crate::eval::code::Code;
+use super::{Fact, MAX_BUFFER_BYTES, MemoryByte, SET};
 use crate::eval::registers::RegisterFile;
 
 /// How many levels of calls are looked into for whether a function returns.
@@ -191,6 +191,32 @@ impl Runner<'_> {
         }
     }
 
+    /// Goes on after a machine instruction on unknown values, or one that has no model.
+    pub(in super::super) fn lose_results(
+        &mut self,
+        stmt: &Stmt,
+        outputs: &[RegRef],
+    ) -> Result<(), Stop> {
+        let _ = self.memory_error();
+        match stmt.machine_access() {
+            MachineAccess::None => {}
+            MachineAccess::Known(accessed) => {
+                let address = stmt.machine_memory().map(|(address, _)| self.eval(address));
+                if let Some(Ok(address)) = address
+                    && accessed.writes
+                {
+                    self.forget(address, accessed.bytes.into());
+                }
+            }
+            _ => return Err(Stop::Error("unknown memory access".to_owned())),
+        }
+        for &output in outputs {
+            self.assign_fact(output, Fact::TOP);
+            self.forget_origin(output);
+        }
+        Ok(())
+    }
+
     fn forget_origin(&mut self, register: RegRef) {
         if let Some(recovery) = &mut self.recovery {
             recovery.registers.remove(register.index);
@@ -213,6 +239,14 @@ impl Runner<'_> {
         for (index, pointer) in arguments.iter().enumerate() {
             let declared = prototype.and_then(|prototype| prototype.params.get(index));
             if declared.is_some_and(|ty| !matches!(ty, CType::Pointer(to) if !to.is_const())) {
+                continue;
+            }
+            let recovery = self.recovery.as_ref().expect("automatic execution state");
+            let register = call.convention.arguments().get(index);
+            if register.is_some_and(|&register| {
+                let origin = recovery.registers.get(register).unwrap_or(0);
+                declared.is_none() && origin & SET == 0
+            }) {
                 continue;
             }
             let Some(pointer) = pointer.filter(|pointer| self.is_buffer_pointer(*pointer)) else {

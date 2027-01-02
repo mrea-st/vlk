@@ -385,6 +385,10 @@ fn windows_thread_callbacks() {
                     "{report}"
                 );
             }
+            for function in ["locks", "one_time"] {
+                let report = matrix::run(&binary, function, options());
+                assert_eq!(report["returnValue"], "0x1", "{function}: {report}");
+            }
             let report = matrix::run(&binary, "entry", options());
             assert_eq!(report["reason"], "exit", "{report}");
             assert_eq!(report["returnValue"], "0x25", "{report}");
@@ -995,6 +999,10 @@ fn windows_options_and_boundaries() {
             json!([{"address":"0x10000000","length":environment.len(),"format":"bytes"}]);
         let report = matrix::run(&binary, "copy_environment", settings);
         assert_eq!(report["reads"][0]["bytes"], json!(environment));
+        let mut settings = options();
+        settings["windows"] = json!({"environment":{"Name":"value"}});
+        let report = matrix::run(&binary, "environment_variable", settings);
+        assert_eq!(report["returnValue"], "0x1", "{report}");
         let slot = binary
             .image()
             .imports

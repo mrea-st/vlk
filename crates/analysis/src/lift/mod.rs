@@ -75,13 +75,14 @@ use vlk_arch::arch::RegisterIndex;
 
 use rustc_hash::FxHashSet;
 use std::ops::{Bound, RangeBounds};
+use std::sync::Arc;
 
 use vlk_arch::arch::x86::EXTENDED_BYTES;
 use vlk_base::error::LiftError;
 use vlk_base::target::Isa;
 use vlk_ir::ir::{Block, Call, Expr, Stmt, StmtKind, visit};
 use vlk_loader::loader::Image;
-use vlk_program::program::{Answers, Program, Returned, Summary};
+use vlk_program::program::{Code, Program, Returned, Summary};
 
 pub use convention::{
     callee_cleanup, convention_of, language_convention, named_convention, pointer_convention,
@@ -177,20 +178,36 @@ pub fn lift_for_execution(
     size: u64,
     targets: &FxHashSet<u64>,
 ) -> Result<Vec<Block>, LiftError> {
-    let executed = &program.facts().lifts.executed;
-    if let Some(blocks) = executed.find(addr, size, targets, |_| true) {
-        return Ok(blocks);
-    }
-    let blocks = lift_in_mode(
+    lift_in_mode(
         program,
         addr,
         size,
         targets,
         &|_| Summary::default(),
         execution::Mode::Execution,
-    )?;
-    executed.keep(addr, size, targets, &Answers::default(), &blocks);
-    Ok(blocks)
+    )
+}
+
+/// The function at `addr` as the engines run it. Where code after it is one of the block
+/// starts `targets`, it ends in an empty block there.
+pub fn code_for_execution(
+    program: &Program,
+    addr: u64,
+    size: u64,
+    targets: &FxHashSet<u64>,
+) -> Result<Arc<Code>, LiftError> {
+    let executed = &program.facts().lifts.executed;
+    executed.get(addr, size, targets, || {
+        let mut blocks = lift_for_execution(program, addr, size, targets)?;
+        let end = addr.wrapping_add(size);
+        if targets.contains(&end) {
+            blocks.push(Block {
+                start: end,
+                stmts: Vec::new(),
+            });
+        }
+        Ok(blocks)
+    })
 }
 
 pub(crate) fn lift_unpaired(

@@ -92,7 +92,7 @@ impl State {
         convention: Convention,
     ) -> Evaluation<Term> {
         let unsupported = || invalid(format!("unsupported symbolic import: {name}")).into();
-        let hook = library::find(name).ok_or_else(unsupported)?;
+        let hook = library::find(binary.image().format, name).ok_or_else(unsupported)?;
         match hook {
             Hook::StackCheckFail => Err(invalid("stack check failed").into()),
             Hook::Abort => {
@@ -105,6 +105,10 @@ impl State {
                     return Err(invalid("exit handlers are unsupported").into());
                 }
                 self.files.flush(0).map_err(invalid)?;
+                self.stop = Some(Stop::Exit);
+                Ok(Term::constant(0))
+            }
+            Hook::ExitAtOnce => {
                 self.stop = Some(Stop::Exit);
                 Ok(Term::constant(0))
             }

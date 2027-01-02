@@ -58,8 +58,7 @@ pub struct Memory<'a> {
     write_limit: Option<usize>,
     writes: RefCell<BTreeMap<u64, Box<[u64; PAGE_WORDS]>>>,
     written_count: Cell<usize>,
-    pub(crate) fault: RefCell<Option<String>>,
-    pub(crate) fault_access: RefCell<Option<(u64, bool)>>,
+    fault: RefCell<Option<Fault>>,
     regions: Vec<Region>,
     /// The access that the program itself gave to a page, by its address.
     protections: FxHashMap<u64, Access>,
@@ -68,6 +67,14 @@ pub struct Memory<'a> {
     restricted_writes: Vec<(u64, u64)>,
     watched_reads: Vec<(u64, u64, String)>,
     pub(crate) observed_reads: RefCell<BTreeSet<String>>,
+}
+
+/// The first access that failed.
+#[derive(Debug)]
+pub(crate) struct Fault {
+    pub(crate) message: String,
+    /// The address and whether it was written, where the processor would fault.
+    pub(crate) access: Option<(u64, bool)>,
 }
 
 /// Where the heap, the thread block and the stack lie beside an image.
@@ -232,7 +239,6 @@ impl<'a> Memory<'a> {
             writes: RefCell::new(BTreeMap::new()),
             written_count: Cell::new(0),
             fault: RefCell::new(None),
-            fault_access: RefCell::new(None),
             regions: Vec::new(),
             protections: FxHashMap::default(),
             pages: RefCell::new(FxHashMap::default()),
@@ -461,10 +467,9 @@ impl<'a> Memory<'a> {
                         .mapping_at(at)
                         .is_some_and(|section| section.executable)
                 {
-                    self.access_failure(at, write);
-                    self.fail(format!(
-                        "write to code at 0x{at:x} is followed only by unpacking"
-                    ));
+                    let message =
+                        format!("write to code at 0x{at:x} is followed only by unpacking");
+                    self.fail_access(at, write, message);
                     return false;
                 }
                 at = end;
@@ -494,19 +499,13 @@ impl<'a> Memory<'a> {
                 continue;
             }
             let Some(section) = self.mapping_at(at) else {
-                self.access_failure(at, write);
-                self.fail(format!(
-                    "unmapped memory {} at 0x{at:x}",
-                    if write { "write" } else { "read" }
-                ));
+                let access = if write { "write" } else { "read" };
+                self.fail_access(at, write, format!("unmapped memory {access} at 0x{at:x}"));
                 return false;
             };
             if write && self.protects(section) {
-                self.access_failure(at, write);
-                self.fail(format!(
-                    "write to protected section {} at 0x{at:x}",
-                    section.name
-                ));
+                let message = format!("write to protected section {} at 0x{at:x}", section.name);
+                self.fail_access(at, write, message);
                 return false;
             }
             let mut limit = section.vaddr.saturating_add(section.size);
@@ -521,11 +520,9 @@ impl<'a> Memory<'a> {
     }
 
     fn protected(&self, address: u64, write: bool) {
-        self.access_failure(address, write);
-        self.fail(format!(
-            "{} protected mapping at 0x{address:x}",
-            if write { "write to" } else { "read from" }
-        ));
+        let access = if write { "write to" } else { "read from" };
+        let message = format!("{access} protected mapping at 0x{address:x}");
+        self.fail_access(address, write, message);
     }
 
     /// The page at `start`, unless its bytes need separate checks.
@@ -549,7 +546,7 @@ impl<'a> Memory<'a> {
         if place >= width {
             return None;
         }
-        crate::eval::library::find(name)?;
+        crate::eval::library::find(self.image.format, name)?;
         let function = self.image.import_slot(name).unwrap_or(slot);
         let place = if self.image.byte_order() == Some(object::Endianness::Big) {
             width - 1 - place
@@ -642,17 +639,26 @@ impl<'a> Memory<'a> {
             && (section.read_only || (self.image.load_segments.is_empty() && section.executable))
     }
 
-    fn access_failure(&self, address: u64, write: bool) {
-        if self.fault.borrow().is_none() {
-            *self.fault_access.borrow_mut() = Some((address, write));
-        }
+    fn fail_access(&self, address: u64, write: bool, message: String) {
+        self.fault.borrow_mut().get_or_insert(Fault {
+            message,
+            access: Some((address, write)),
+        });
     }
 
-    pub(crate) fn fail(&self, error: String) {
-        let mut fault = self.fault.borrow_mut();
-        if fault.is_none() {
-            *fault = Some(error);
+    pub(crate) fn fail(&self, message: String) {
+        self.fault.borrow_mut().get_or_insert(Fault {
+            message,
+            access: None,
+        });
+    }
+
+    #[inline]
+    pub(crate) fn take_fault(&self) -> Option<Fault> {
+        if self.fault.borrow().is_none() {
+            return None;
         }
+        self.fault.take()
     }
 
     pub(crate) fn record_write(&self, address: u64, size: u64) -> bool {
@@ -842,9 +848,9 @@ mod tests {
         assert_eq!(memory.byte(0x1003), 4);
         assert_eq!(memory.byte(0x1004), 0);
         assert_eq!(memory.byte(0x1007), 0);
-        assert!(memory.fault.borrow().is_none());
+        assert!(memory.take_fault().is_none());
         assert!(!memory.check(0x1007, 2, /* write */ false));
-        assert!(memory.fault.borrow().as_ref().unwrap().contains("0x1008"));
+        assert!(memory.take_fault().unwrap().message.contains("0x1008"));
     }
 
     #[test]
@@ -856,10 +862,8 @@ mod tests {
         assert_eq!(memory.written_regions(), vec![(0x1000, 2)]);
         assert!(
             memory
-                .fault
-                .borrow()
-                .as_ref()
-                .is_some_and(|error| error.contains("memory limit"))
+                .take_fault()
+                .is_some_and(|fault| fault.message.contains("memory limit"))
         );
     }
 
@@ -887,14 +891,14 @@ mod tests {
             .unwrap();
         assert!(memory.check(base, 0x3000, /* write */ false));
         assert!(!memory.check(base + 0xfff, 2, /* write */ true));
-        memory.fault.borrow_mut().take();
+        memory.take_fault();
         assert!(memory.check(base, 0x1000, /* write */ true));
         assert!(memory.check(base + 0x2000, 0x1000, /* write */ true));
         memory
             .protect_pages(base + 0x2000, 0x1000, Access::None)
             .unwrap();
         assert!(!memory.check(base, 0x3000, /* write */ false));
-        memory.fault.borrow_mut().take();
+        memory.take_fault();
         assert!(memory.protect_pages(base, u64::MAX, Access::Read).is_err());
         assert!(
             memory

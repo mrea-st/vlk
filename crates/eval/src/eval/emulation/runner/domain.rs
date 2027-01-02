@@ -1,6 +1,7 @@
 use super::{Runner, Stop};
 use crate::emulation::AntiAnalysisOptions;
 use crate::eval::access::{self, Registers};
+use crate::eval::arm::Arm;
 use crate::eval::cxx::{self, Call};
 use crate::eval::domain::{Domain, Values};
 use crate::eval::library::process::Process;
@@ -139,6 +140,9 @@ impl Registers for Adapter<'_, '_> {
         self.runner.assign_fact(register, Fact::constant(value));
         Ok(())
     }
+    fn arm(&mut self) -> Option<&mut Arm<u64>> {
+        Some(&mut self.runner.process.arm)
+    }
 }
 
 impl Domain for Adapter<'_, '_> {
@@ -199,6 +203,13 @@ impl Domain for Adapter<'_, '_> {
         }
         Ok(())
     }
+    fn copy(&mut self, from: u64, to: u64, length: u64) -> Result<(), Stop> {
+        if self.runner.recovery.is_some() {
+            return self.runner.recovery_copy(from, to, length);
+        }
+        let bytes = self.read(from, length as usize)?;
+        self.write(to, &bytes)
+    }
     fn relocate(&mut self, address: u64, value: u64) -> Result<(), Stop> {
         let width = vlk_arch::arch::pointer_bytes(self.image().isa);
         self.runner
@@ -218,8 +229,7 @@ impl Domain for Adapter<'_, '_> {
         Ok(self.runner.allocate(size))
     }
     fn move_block(&mut self, from: u64, to: u64, length: u64) -> Result<(), Stop> {
-        let bytes = self.read(from, length as usize)?;
-        self.write(to, &bytes)
+        self.copy(from, to, length)
     }
     fn allocations(&mut self) -> &mut BTreeMap<u64, u64> {
         &mut self.runner.heap.allocations

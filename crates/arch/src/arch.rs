@@ -555,6 +555,7 @@ pub fn link_register(isa: Isa) -> Option<RegisterIndex> {
     }
 }
 
+#[inline]
 pub fn code_address(isa: Isa, address: u64) -> u64 {
     if isa == Isa::Arm32 {
         address & !1
@@ -581,6 +582,7 @@ pub fn leaves_upper_half(isa: Isa) -> bool {
 /// The general registers that the IR keeps to 32 bits: reading one gives
 /// no more than its low 32 bits.
 #[must_use]
+#[inline]
 pub fn narrow_registers(isa: Isa) -> std::ops::Range<RegisterIndex> {
     match isa {
         Isa::I386 => 0..8,

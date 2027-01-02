@@ -61,15 +61,6 @@ fn direction_is_clear_at_entry_and_after_a_returning_call() {
 
 fn source(instruction: MachineInstruction, inputs: &[u64]) -> Result<Vec<u64>, &'static str> {
     Ok(match instruction {
-        MachineInstruction::Cpuid => {
-            assert_eq!(inputs, [7, 3]);
-            vec![
-                0xffff_ffff_8123_4567,
-                0xabcd_1234_9876_5432,
-                0x1234_5678_fedc_ba98,
-                0x1111_2222_ffff_0000,
-            ]
-        }
         MachineInstruction::Xgetbv => {
             assert_eq!(inputs, [3]);
             vec![0x9876_5432_fedc_ba98]
@@ -102,6 +93,7 @@ fn source(instruction: MachineInstruction, inputs: &[u64]) -> Result<Vec<u64>, &
         | MachineInstruction::ArmSpecial { .. }
         | MachineInstruction::ArmStateChange(_)
         | MachineInstruction::ArmCoprocessor { .. }
+        | MachineInstruction::Cpuid
         | MachineInstruction::ArmPrivilegedCall { .. }
         | MachineInstruction::PowerPcFloatStatus(_)
         | MachineInstruction::ArmBarrier { .. }
@@ -139,12 +131,8 @@ fn outputs_zero_extend_and_preserve_other_registers_through_optimization() {
     for (code, expected) in [
         (
             vec![0x0f, 0xa2, 0xc3],
-            vec![
-                (0, 0x8123_4567),
-                (3, 0x9876_5432),
-                (1, 0xfedc_ba98),
-                (2, 0xffff_0000),
-            ],
+            // The processor that a program is told of has none of what leaf 7 names.
+            vec![(0, 0), (3, 0), (1, 0), (2, 0)],
         ),
         (
             vec![0x0f, 0x01, 0xd0, 0xc3],

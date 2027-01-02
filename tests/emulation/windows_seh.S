@@ -46,12 +46,15 @@ fault_middle:
     .seh_stackalloc 136
     movq %r12, 48(%rsp)
     .seh_savereg %r12, 48
+    movaps %xmm6, 64(%rsp)
+    .seh_savexmm %xmm6, 64
     leaq 128(%rsp), %rbp
     .seh_setframe %rbp, 128
     .seh_endprologue
     movq $123, %r12
     call fault_leaf
     movq 48(%rsp), %r12
+    movaps 64(%rsp), %xmm6
     addq $136, %rsp
     popq %rbx
     popq %rbp

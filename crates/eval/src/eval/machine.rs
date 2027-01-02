@@ -11,7 +11,7 @@ use std::collections::BTreeSet;
 use vlk_arch::arch::RegisterIndex;
 use vlk_base::target::Isa;
 use vlk_ir::ir::semantics::{self, holds, mask, sign_extend};
-use vlk_ir::ir::{BinOp, Cond, Expr, RegRef, Select};
+use vlk_ir::ir::{BinOp, Cond, Expr, Operation, RegRef, Select};
 
 /// What lies under the registers and the bytes that a run has written.
 pub(super) trait Space {
@@ -360,29 +360,7 @@ impl<S: Space> Machine<S> {
             }
         }
         Ok(match expr {
-            Expr::Apply { op, args } => {
-                let mut values = Vec::new();
-                for arg in args {
-                    values.push(self.eval_resolved(arg, resolved)?);
-                }
-                if S::STRICT && *op == vlk_ir::ir::Operation::Undefined {
-                    return Err("undefined operation result");
-                }
-                if op.is_approximate() {
-                    return Err("a result that processors approximate each in its own way");
-                }
-                if vlk_ir::ir::semantics::faults(*op, &values) {
-                    return Err("division by zero");
-                }
-                let result = vlk_ir::ir::semantics::apply(*op, &values);
-                match nan::x87(*op, args) {
-                    Some(arithmetic) if f64::from_bits(result).is_nan() => {
-                        let operands = self.x87_operands(args, &values, resolved)?;
-                        nan::x87_result(arithmetic, &operands)
-                    }
-                    _ => nan::result(self.isa, *op, &values, result),
-                }
-            }
+            Expr::Apply { op, args } => self.applied(*op, args, resolved)?,
             Expr::Reg { index, width } => {
                 let value = match self.registers.get(*index) {
                     Some(value) => value,
@@ -446,6 +424,38 @@ impl<S: Space> Machine<S> {
                     None => return Err("division by zero"),
                 }
             }
+        })
+    }
+
+    /// The result of `op`. Apart from the rest of the evaluation, which needs no room for
+    /// what this keeps.
+    #[inline(never)]
+    fn applied(
+        &self,
+        op: Operation,
+        args: &[Expr],
+        resolved: &[(&Expr, u64)],
+    ) -> Result<u64, &'static str> {
+        let mut values = Vec::new();
+        for arg in args {
+            values.push(self.eval_resolved(arg, resolved)?);
+        }
+        if S::STRICT && op == Operation::Undefined {
+            return Err("undefined operation result");
+        }
+        if op.is_approximate() {
+            return Err("a result that processors approximate each in its own way");
+        }
+        if semantics::faults(op, &values) {
+            return Err("division by zero");
+        }
+        let result = semantics::apply(op, &values);
+        Ok(match nan::x87(op, args) {
+            Some(arithmetic) if f64::from_bits(result).is_nan() => {
+                let operands = self.x87_operands(args, &values, resolved)?;
+                nan::x87_result(arithmetic, &operands)
+            }
+            _ => nan::result(self.isa, op, &values, result),
         })
     }
 
