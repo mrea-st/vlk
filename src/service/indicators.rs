@@ -5,7 +5,7 @@ use super::Binary;
 use crate::error::Result;
 use crate::iocs::{Indicator, Reference};
 
-type Indicators = BTreeMap<(String, String), Indicator>;
+type Indicators = BTreeMap<(&'static str, String), Indicator>;
 
 pub(super) fn ioc_api_kind(name: &str) -> Option<&'static str> {
     match name {
@@ -18,12 +18,12 @@ pub(super) fn ioc_api_kind(name: &str) -> Option<&'static str> {
 
 fn found<'a>(
     indicators: &'a mut Indicators,
-    kind: String,
+    kind: &'static str,
     value: String,
     source: &str,
 ) -> &'a mut Indicator {
     let indicator = indicators
-        .entry((kind.clone(), value.clone()))
+        .entry((kind, value.clone()))
         .or_insert_with(|| Indicator {
             kind,
             value,
@@ -89,7 +89,7 @@ impl Binary {
             let target_name = string.target.and_then(|target| self.imported_name(target));
             let mut classified = crate::iocs::classify(&string.text);
             if let Some(kind) = target_name.and_then(ioc_api_kind) {
-                classified.push((kind.to_owned(), string.text.clone()));
+                classified.insert((kind, string.text.clone()));
             }
             for (kind, value) in classified {
                 found(indicators, kind, value, "decodedString")
@@ -116,8 +116,7 @@ impl Binary {
             {
                 continue;
             }
-            let kind = "cryptoConstant".to_owned();
-            let indicator = found(indicators, kind, matched.name, "staticConstant");
+            let indicator = found(indicators, "cryptoConstant", matched.name, "staticConstant");
             if matched.section.is_none() {
                 let uses = matched.functions.iter().map(|&function| Reference {
                     function,

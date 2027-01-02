@@ -338,10 +338,10 @@ fn print_emulation(out: &mut impl Write, report: &vlk::emulation::Report) -> io:
 }
 
 fn print_indicators(out: &mut impl Write, indicators: Vec<vlk::iocs::Indicator>) -> io::Result<()> {
-    let mut current = String::new();
+    let mut current = "";
     for indicator in indicators {
         if current != indicator.kind {
-            current.clone_from(&indicator.kind);
+            current = indicator.kind;
             writeln!(out, "{current}")?;
         }
         writeln!(

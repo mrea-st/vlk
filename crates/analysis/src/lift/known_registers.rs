@@ -14,12 +14,17 @@ pub fn resolve(expr: &Expr, values: &rustc_hash::FxHashMap<RegisterIndex, Expr>)
 
 fn resolve_in_place(expr: &mut Expr, values: &rustc_hash::FxHashMap<RegisterIndex, Expr>) {
     if let Expr::Reg { index, width } = expr {
-        if let Some(Expr::Const(value, _)) = values.get(index) {
-            *expr = Expr::number(if *width >= 64 {
+        if let Some(Expr::Const(value, origin)) = values.get(index) {
+            let low = if *width >= 64 {
                 *value
             } else {
                 *value & ((1u64 << *width) - 1)
-            });
+            };
+            *expr = if low == *value {
+                Expr::literal(low, *origin)
+            } else {
+                Expr::number(low)
+            };
         }
         return;
     }
@@ -43,7 +48,7 @@ pub fn advance(stmt: &vlk_ir::ir::Stmt, values: &mut FxHashMap<RegisterIndex, Ex
     let assigned = match &stmt.kind {
         vlk_ir::ir::StmtKind::Assign { dest, value, .. } if dest.width >= 32 => {
             let mut value = resolve(value, values);
-            if dest.width == 32 {
+            if dest.width == 32 && !matches!(value, Expr::Const(value, _) if value >> 32 == 0) {
                 value = Expr::bin(vlk_ir::ir::BinOp::And, value, Expr::number(u32::MAX as u64));
             }
             Some((dest.index, value))

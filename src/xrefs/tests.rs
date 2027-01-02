@@ -186,7 +186,7 @@ fn strings_end_where_the_file_stops_backing_their_section() {
             read_only: false,
         });
         let start = 0x2000 + size * 0x100;
-        let found: Vec<_> = strings::strings(&image)
+        let found: Vec<_> = strings::strings(&image, &[])
             .into_iter()
             .filter(|literal| literal.addr >= start)
             .map(|literal| (literal.addr, literal.text))
@@ -548,4 +548,72 @@ fn instructions_tell_the_users_of_functions_imports_and_texts() {
     let library = import.library.as_deref();
     assert_eq!((import.address, library), (0x1048, Some("libc.so.6")));
     assert_eq!(users.of(0x1048), [(0x1000, 1)]);
+}
+
+#[test]
+fn literals_without_a_terminator_end_where_the_code_and_the_data_say() {
+    const DATA: u64 = 0x1100;
+    let texts = b"first textsecond oneand the thirdthe last of all";
+    let mut code = vec![
+        0x48, 0xc7, 0xc7, 0x0a, 0x11, 0, 0, // mov rdi,0x110a
+        0xc3,
+    ];
+    code.resize((DATA - 0x1000) as usize, 0);
+    code.extend(texts);
+    code.resize(0x140, 0);
+    // A pointer with a length.
+    let pairs = code.len() as u64 + 0x1000;
+    code.extend(0x1114u64.to_le_bytes());
+    code.extend(13u64.to_le_bytes());
+    let image = |language| {
+        let mut image = image(code.clone());
+        image.functions.get_mut(&0x1000).unwrap().size = Some(8);
+        image.sections[0].size = 0x100;
+        image.sections.push(crate::loader::Section {
+            name: ".rodata".into(),
+            vaddr: DATA,
+            size: pairs + 16 - DATA,
+            file_offset: Some(0x100),
+            file_size: pairs + 16 - DATA,
+            executable: false,
+            loaded: true,
+            read_only: true,
+        });
+        image.set_language(language);
+        image
+    };
+    let found = |language| {
+        let index = Index::build(&crate::program::Program::new(image(language)), None).unwrap();
+        let texts = index.strings().iter().filter(|text| text.addr < 0x1140);
+        texts
+            .map(|literal| (literal.addr, literal.text.clone()))
+            .collect::<Vec<_>>()
+    };
+    let parts = [
+        (0x1100, "first text"),
+        (0x110a, "second one"),
+        (0x1114, "and the third"),
+        (0x1121, "the last of all"),
+    ];
+    assert_eq!(
+        found(crate::loader::language::Language::Rust),
+        parts.map(|(at, text)| (at, text.to_owned()))
+    );
+    let whole = String::from_utf8(texts.to_vec()).unwrap();
+    assert_eq!(found(crate::loader::language::Language::C), [(DATA, whole)]);
+}
+
+#[test]
+fn a_number_in_code_that_may_lie_anywhere_is_no_reference() {
+    let mut code = vec![
+        0xbf, 0x00, 0x11, 0, 0, // mov edi,0x1100
+        0xc3,
+    ];
+    code.resize(0x120, 0);
+    for movable in [false, true] {
+        let mut image = image(code.clone());
+        image.relocated.complete = movable;
+        let index = Index::build(&crate::program::Program::new(image), None).unwrap();
+        assert_eq!(index.to(0x1100).is_empty(), movable);
+    }
 }

@@ -15,7 +15,9 @@ vlk --strings app.elf --no-string-decoding
 vlk -D app.elf case_xor --no-string-decoding
 ```
 
-The strings result keeps file-backed literals in `strings`. `decodedStrings` contains the
+The strings result keeps the literals in the file in `strings`. Those of Rust and Go have no
+terminator and lie one after the other; each ends where the code, or a pointer with its length,
+says the next begins. `decodedStrings` contains the
 recovered `text`, `addr` (output buffer), `function` (containing function), `site` (decoder call
 or later buffer use), `decoder`, `decoderName`, `stack`, `key` (the constant argument right
 after a known length, when present), `encoding`, and `evidence` (parsing functions that received

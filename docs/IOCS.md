@@ -10,14 +10,21 @@ The script API provides the same result through `binary.iocs()`, including scrip
 `--mcp`, and `--serve`. Sources are `staticString`, `decodedString`, and `staticConstant`. No
 network requests or reputation lookups are made.
 
-The classifier recognizes URLs with HTTP, HTTPS, FTP, WebSocket, and secure WebSocket schemes;
-domains whose final label is in a bundled conservative TLD list; IPv4 and IPv6 addresses; email
-addresses; Windows paths; POSIX paths; registry paths beginning with `HKLM\` or `HKEY_`; and user
-agent strings beginning with `Mozilla/`. When bounded emulation recovers a string as an argument to
-`CreateMutex`, `OpenMutex`, `CreateEvent`, `InternetOpen`, or `WinHttpOpen`, it also records that
-API-specific kind. Crypto constant names come from the existing constant signature detector. A
-string is classified as a whole and by its parts between spaces, quotes and parentheses, so an
-indicator inside a sentence is found. A part is an IP address only when all of it, without the
-punctuation around it, parses as one: a version such as `v1.2.3.4` is not an address, while
-`1.2.3.4` alone is. Static strings are not associated with API arguments unless emulation recovers
-that call argument.
+Every part of a string is looked at, so an indicator inside a sentence, a command or a list such as
+`PATH=/usr/bin:/bin` is found.
+
+| Kind | What counts |
+| --- | --- |
+| `url` | HTTP, HTTPS, FTP, WebSocket and secure WebSocket URLs with something after `://` |
+| `domain` | The host of a URL, and names whose last label is in a short list of common ones. `archive.zip` and `com.example.dev` are none |
+| `ip` | IPv4 and IPv6 addresses, also before a port or a path. `v1.2.3.4` and the object identifiers `2.5.4.x` and `2.5.29.x` are none |
+| `email` | Addresses at such a domain |
+| `windowsPath` | Paths on a drive, of a device (`\\.\pipe\name`), on another computer, or below a variable (`%APPDATA%\a.dll`) |
+| `posixPath` | Paths from the root. A single name counts if it is a usual directory, hidden, or has an extension |
+| `registryKey` | Keys below a root such as `HKLM\` or `HKEY_CURRENT_USER\`, and those that begin with `Software\` or `SYSTEM\CurrentControlSet\` |
+| `userAgent` | Strings that begin with `Mozilla/` |
+| `mutexEventName` | Names given to `CreateMutex`, `OpenMutex` and `CreateEvent` |
+| `cryptoConstant` | Tables and constants of ciphers and hashes |
+
+The names of mutexes and events, and user agents given to `InternetOpen` or `WinHttpOpen`, come from
+bounded emulation, which finds the arguments of a call.

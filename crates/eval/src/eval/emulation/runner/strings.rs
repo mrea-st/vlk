@@ -4,13 +4,14 @@ mod returns;
 use rustc_hash::FxHashMap;
 use serde::Serialize;
 use std::cell::LazyCell;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::ops::Range;
 use std::time::Instant;
 
 use crate::emulation::Options;
 use vlk_analysis::ssa::ranges::Fact;
 use vlk_base::error::Result;
+use vlk_base::text;
 use vlk_ir::ir::{BinOp, Expr};
 use vlk_program::program::Program;
 use vlk_prototypes::prototypes::Prototype;
@@ -778,19 +779,6 @@ pub struct DecodedString {
     pub target: Option<u64>,
 }
 
-/// Whether the characters past ASCII are of one script, as those of other data read as text
-/// seldom are. Punctuation and symbols go with any.
-fn one_script(text: &str) -> bool {
-    let scripts = text.chars().filter_map(|c| match c {
-        '\0'..='\u{7f}' | '\u{2000}'..='\u{2bff}' | '\u{1f000}'.. => None,
-        '\u{80}'..='\u{36f}' | '\u{1e00}'..='\u{1eff}' => Some(0),
-        '\u{370}'..='\u{3ff}' | '\u{1f00}'..='\u{1fff}' => Some(1),
-        '\u{2e80}'..='\u{ffff}' => Some(2),
-        _ => Some(3 + (u32::from(c) >> 8)),
-    });
-    scripts.collect::<BTreeSet<u32>>().len() <= 1
-}
-
 /// The text `bytes` hold up to their terminator, with its encoding, when
 /// it reads as text.
 pub(crate) fn decode_text(bytes: &[u8]) -> Option<(&'static str, String)> {
@@ -799,7 +787,7 @@ pub(crate) fn decode_text(bytes: &[u8]) -> Option<(&'static str, String)> {
             && text
                 .chars()
                 .all(|c| !c.is_control() || matches!(c, '\n' | '\r' | '\t'))
-            && one_script(text)
+            && text::one_script(text)
     };
     if let Some(end) = bytes.iter().position(|byte| *byte == 0)
         && let Ok(text) = std::str::from_utf8(&bytes[..end])
@@ -807,14 +795,14 @@ pub(crate) fn decode_text(bytes: &[u8]) -> Option<(&'static str, String)> {
     {
         return Some(("utf8", text.to_owned()));
     }
-    // Small floats read as these ideographs, which are rare in text.
-    let rare = |text: &str| text.chars().any(|c| matches!(c, '\u{3400}'..='\u{4dbf}'));
     let mut units = Vec::new();
     for pair in bytes.as_chunks::<2>().0 {
         let unit = u16::from_le_bytes([pair[0], pair[1]]);
         if unit == 0 {
             return match String::from_utf16(&units) {
-                Ok(text) if printable(&text) && !rare(&text) => Some(("utf16le", text)),
+                Ok(text) if printable(&text) && text::reads_as_wide(&text) => {
+                    Some(("utf16le", text))
+                }
                 _ => None,
             };
         }

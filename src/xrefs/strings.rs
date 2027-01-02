@@ -1,8 +1,14 @@
-use super::{Encoding, StringLiteral};
+use super::{Encoding, Kind, StringLiteral, Xref};
 use crate::loader::Image;
 use object::Endianness;
+use rustc_hash::FxHashSet;
+use std::collections::BTreeSet;
+use vlk_base::text::reads_as_wide;
 
-pub(super) fn strings(image: &Image) -> Vec<StringLiteral> {
+/// The fewest characters of a text that is listed.
+const SHORTEST: usize = 4;
+
+pub(super) fn strings(image: &Image, xrefs: &[Xref]) -> Vec<StringLiteral> {
     let mut result = Vec::new();
     for section in image
         .sections
@@ -21,7 +27,122 @@ pub(super) fn strings(image: &Image) -> Vec<StringLiteral> {
         );
     }
     result.sort_by_key(|literal| literal.addr);
+    let bounds = bounds(image, xrefs, &result);
+    if bounds.is_empty() {
+        return result;
+    }
     result
+        .into_iter()
+        .flat_map(|literal| pieces(literal, &bounds))
+        .collect()
+}
+
+/// Where the literals of Rust and Go begin and end, which have no zero byte between them: at what
+/// their code and the pointers in data refer to, and at the ends of those with a length beside
+/// the pointer.
+fn bounds(image: &Image, xrefs: &[Xref], literals: &[StringLiteral]) -> BTreeSet<u64> {
+    let sized = |function: u64| {
+        image
+            .language_of(function)
+            .is_some_and(crate::loader::language::Language::sized_strings)
+    };
+    let used: BTreeSet<u64> = xrefs
+        .iter()
+        .filter(|xref| xref.kind == Kind::Address && sized(xref.function))
+        .map(|xref| xref.target)
+        .collect();
+    if used.is_empty() {
+        return used;
+    }
+    let holding = |address: u64| {
+        let after = literals.partition_point(|literal| literal.addr <= address);
+        let near = literals[..after].iter().rev().take(2);
+        near.map(StringLiteral::range)
+            .find(|range| range.contains(&address))
+    };
+    let mut bounds = BTreeSet::new();
+    let word = u64::from(crate::arch::pointer_bytes(image.isa));
+    let read = |address: u64, size: u64| Some(image.value(image.read_vaddr(address, size)?));
+    for section in &image.sections {
+        if !section.loaded || section.executable {
+            continue;
+        }
+        let end = section
+            .vaddr
+            .saturating_add(section.size.min(section.file_size));
+        for slot in (section.vaddr.next_multiple_of(word)..end).step_by(word as usize) {
+            let Some(target) = read(slot, word) else {
+                continue;
+            };
+            if image.relocated.complete && !image.relocated.pointed.contains(&target) {
+                continue;
+            }
+            let Some(text) = holding(target) else {
+                continue;
+            };
+            let next = read(slot.saturating_add(word), word);
+            let length = next.filter(|length| (1..=text.end - target).contains(length));
+            // Without relocations, a number that stands alone may look like a pointer.
+            if length.is_some()
+                || image.relocated.complete
+                || next.is_some_and(|next| holding(next).is_some())
+            {
+                bounds.extend([target, target + length.unwrap_or(0)]);
+            }
+        }
+    }
+    // A table of distances from itself, which a choice between literals reads.
+    for &table in &used {
+        let mut targets = (0..).map_while(|entry| {
+            let distance = read(table.checked_add(entry * 4)?, 4)? as u32 as i32;
+            let target = table.checked_add_signed(distance.into())?;
+            holding(target).is_some().then_some(target)
+        });
+        if let (Some(first), Some(second)) = (targets.next(), targets.next()) {
+            bounds.extend([first, second]);
+            bounds.extend(targets);
+        }
+    }
+    bounds.extend(used);
+    bounds
+}
+
+/// The parts of `literal` between the bounds in it.
+fn pieces(literal: StringLiteral, bounds: &BTreeSet<u64>) -> impl Iterator<Item = StringLiteral> {
+    let range = literal.range();
+    let narrow = matches!(literal.encoding, Encoding::Ascii | Encoding::Utf8);
+    let inside = (narrow && literal.bytes > 1).then(|| bounds.range(range.start + 1..range.end));
+    let mut ends: Vec<usize> = inside
+        .into_iter()
+        .flatten()
+        .map(|bound| (bound - range.start) as usize)
+        .filter(|end| literal.text.is_char_boundary(*end))
+        .collect();
+    ends.push(literal.bytes);
+    let whole = ends.len() == 1;
+    let mut start = 0;
+    ends.into_iter().filter_map(move |end| {
+        let piece = std::mem::replace(&mut start, end)..end;
+        if whole {
+            return Some(literal.clone());
+        }
+        let text = &literal.text[piece.clone()];
+        (text.chars().count() >= SHORTEST).then(|| StringLiteral {
+            addr: literal.addr + piece.start as u64,
+            section: literal.section.clone(),
+            encoding: narrow_encoding(text),
+            text: text.to_owned(),
+            bytes: piece.len(),
+        })
+    })
+}
+
+fn narrow_encoding(text: &str) -> Encoding {
+    if text.is_ascii() {
+        Encoding::Ascii
+    } else {
+        Encoding::Utf8
+    }
 }
 
 pub(super) fn at(image: &Image, address: u64) -> Option<String> {
@@ -44,7 +165,6 @@ pub(super) fn at(image: &Image, address: u64) -> Option<String> {
 /// The text that begins at `address`, whole unless it is very long.
 pub(crate) fn whole_at(image: &Image, address: u64) -> Option<String> {
     const LONGEST: u64 = 4096;
-    const SHORTEST: usize = 4;
     let section = image
         .section_at(address)
         .filter(|section| !section.executable)?;
@@ -115,20 +235,16 @@ pub(super) fn extract(
         Endianness::Little => (Encoding::Utf16le, u16::from_le_bytes),
         Endianness::Big => (Encoding::Utf16be, u16::from_be_bytes),
     };
-    let narrow_encoding = |text: &str| {
-        if text.is_ascii() {
-            Encoding::Ascii
-        } else {
-            Encoding::Utf8
-        }
-    };
     let first = result.len();
     let mut add = |start: usize, end: usize, encoding: Encoding, text: String| {
-        if text.chars().count() < 4
+        if text.chars().count() < SHORTEST
             || !text
                 .chars()
                 .all(|c| !c.is_control() || matches!(c, '\n' | '\r' | '\t'))
-            || encoding == wide && packs_narrow_strings(&bytes[start..end])
+            || encoding == wide
+                && (!reads_as_wide(&text)
+                    || packs_narrow_strings(&bytes[start..end])
+                    || start % 2 == 1 && !text.contains(|c: char| c.is_ascii_graphic()))
         {
             return;
         }
@@ -181,7 +297,9 @@ pub(super) fn extract(
                 units.push(unit);
                 continue;
             }
-            if let Ok(text) = String::from_utf16(&units) {
+            if unit == 0
+                && let Ok(text) = String::from_utf16(&units)
+            {
                 add(start, at, wide, text);
             }
             units.clear();
@@ -196,34 +314,47 @@ pub(super) fn extract(
             );
         }
     }
-    // Bytes that a narrow string ended by a NUL holds are not the first unit of a wide one.
-    let narrow: Vec<(u64, u64)> = result[first..]
+    let found = &result[first..];
+    let (narrow, others) = found.split_at(found.partition_point(|text| text.encoding != wide));
+    // Each alignment is in the order of the addresses.
+    let (even, odd) =
+        others.split_at(others.partition_point(|text| (text.addr - base).is_multiple_of(2)));
+    let mistaken: FxHashSet<u64> = even
         .iter()
-        .filter(|literal| {
-            literal.encoding != wide
-                && usize::try_from(literal.addr - base)
-                    .ok()
-                    .and_then(|start| bytes.get(start + literal.bytes))
-                    == Some(&0)
+        .map(|text| (text, odd))
+        .chain(odd.iter().map(|text| (text, even)))
+        .filter(|(text, shifted)| {
+            let covers = |other: &StringLiteral| {
+                let end = other.range().end;
+                let shared = end.min(text.range().end) - other.addr.max(text.addr);
+                // A narrow text ended by a NUL holds no start of a wide one.
+                let starts = text.addr >= other.addr && shared >= 2;
+                starts && bytes.get((end - base) as usize) == Some(&0)
+                    || shared * 2 > text.bytes as u64
+            };
+            let latin = |text: &StringLiteral| text.text.chars().filter(char::is_ascii).count();
+            overlapping(narrow, text).any(covers)
+                || overlapping(shifted, text).any(|other| latin(other) > latin(text))
         })
-        .map(|literal| {
-            (
-                literal.addr,
-                literal.addr.saturating_add(literal.bytes as u64),
-            )
-        })
+        .map(|(text, _)| text.addr)
         .collect();
-    let inside = |addr: u64| {
-        let after = narrow.partition_point(|(start, _)| *start <= addr);
-        after
-            .checked_sub(1)
-            .is_some_and(|last| addr.saturating_add(1) < narrow[last].1)
-    };
     let mut at = 0;
     result.retain(|literal| {
         at += 1;
-        at <= first || literal.encoding != wide || !inside(literal.addr)
+        at <= first || literal.encoding != wide || !mistaken.contains(&literal.addr)
     });
+}
+
+/// The texts of `sorted` that share bytes with `text`.
+fn overlapping<'a>(
+    sorted: &'a [StringLiteral],
+    text: &StringLiteral,
+) -> impl Iterator<Item = &'a StringLiteral> {
+    let range = text.range();
+    let first = sorted.partition_point(|other| other.range().end <= range.start);
+    sorted[first..]
+        .iter()
+        .take_while(move |other| other.addr < range.end)
 }
 
 /// Whether `bytes`, taken for wide text, are ASCII strings one after the other, each ended by a

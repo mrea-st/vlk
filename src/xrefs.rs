@@ -314,7 +314,8 @@ impl Index {
         xrefs.dedup();
         constants.sort();
         constants.dedup();
-        let index = Self::new(xrefs, failures, strings::strings(image), constants);
+        let strings = strings::strings(image, &xrefs);
+        let index = Self::new(xrefs, failures, strings, constants);
         passed(deadline)?;
         Ok(index)
     }
@@ -504,8 +505,10 @@ fn add_expression_references(
     add: &mut impl FnMut(u64, Kind),
 ) {
     match expr {
+        // What is read or written is an address, however it was formed.
         Expr::Const(addr, _)
-            if image.section_at(*addr).is_some() || image.imports.contains_key(addr) =>
+            if (kind != Kind::Address || expr.place().is_some())
+                && (image.section_at(*addr).is_some() || image.imports.contains_key(addr)) =>
         {
             // A pointer to a function also holds the mode its code runs in.
             let code = image.code_address(*addr);
