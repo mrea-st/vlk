@@ -17,19 +17,13 @@ pub fn blocks(program: &Program, function: &Function) -> Result<Vec<Block>, Lift
         unpaired: false,
     };
     let lift = |starts: &_, summaries: crate::lift::Summaries<'_>| {
-        crate::analysis::lifts::lift_shared_with_targets(
-            program,
-            function.addr,
-            size,
-            starts,
-            summaries,
-        )
-        .map(|blocks| (*blocks).clone())
+        crate::analysis::lifts::lift_alone(program, function.addr, size, starts, summaries)
     };
     // Navigation needs no inferred argument or return types from other functions.
     let summaries = |_| Summary::default();
     let (mut blocks, _) = super::lifted::lift_with_tables(program, searched, &summaries, &lift)?;
     super::lifted::tail_calls_through_pointers(&mut blocks, image, function.addr);
-    super::indirect::resolve(&mut blocks, &pads, program);
+    let returning = |target| super::summary::named_noreturn(program, target);
+    super::indirect::resolve(&mut blocks, &pads, program, &returning);
     Ok(blocks)
 }

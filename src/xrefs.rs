@@ -285,9 +285,6 @@ impl Index {
 
     pub(crate) fn build(program: &Program, deadline: Option<Instant>) -> Result<Self> {
         let image = program.image();
-        if crate::parallel::threads() > 1 {
-            crate::analysis::summary::prepare(program, deadline)?;
-        }
         let mut import_slots = FxHashMap::<&str, Vec<u64>>::default();
         for (slot, name) in &image.imports {
             import_slots.entry(name).or_default().push(*slot);
@@ -309,8 +306,8 @@ impl Index {
             failures.append(&mut function.failures);
             constants.append(&mut function.constants);
         }
-        // Every function was lifted for this; what is decompiled later
-        // lifts again.
+        // The short functions that may set a virtual table were lifted for this; what is
+        // decompiled later lifts again.
         program.facts().lifts.clear();
         passed(deadline)?;
         xrefs.sort();

@@ -15,7 +15,6 @@ pub const IMPORTS: usize = 1;
 pub const SIGNATURES: usize = 4;
 pub const THREAD_STORAGE: usize = 9;
 pub const LOAD_CONFIGURATION: usize = 10;
-pub const DELAYED_IMPORTS: usize = 13;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Headers {

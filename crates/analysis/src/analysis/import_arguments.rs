@@ -2789,12 +2789,7 @@ pub(super) fn listed_doubles(
 )]
 pub(super) fn lifted(program: &Program, addr: u64) -> Option<Arc<Vec<Block>>> {
     let image = program.image();
-    let noreturn = |target| Summary {
-        noreturn: (program.facts().noreturn_names).get_or(target, || {
-            crate::conventions::named::by_name(image, target).noreturn
-        }),
-        ..Summary::default()
-    };
+    let noreturn = |target| super::summary::named_noreturn(program, target);
     // Which registers make a pair, and on ARM hold a float, is inferred from what this finds.
     let mut blocks = if vlk_arch::arch::register_pairs(image.isa) {
         let (size, starts) = super::summary::lifted_as(image, addr)?;

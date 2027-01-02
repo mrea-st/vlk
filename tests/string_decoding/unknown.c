@@ -16,6 +16,14 @@ u32 case_after_unknown_call(void) {
     return xor_data[0];
 }
 
+__attribute__((noinline)) void waits(void) { for (;;) external_event(); }
+__attribute__((noinline)) void stays(void) { waits(); }
+u32 case_gives_up(u32 failed) {
+    if (failed) stays(), add_key(add_data, sizeof(add_data), 7);
+    xor_key(xor_data, sizeof(xor_data), 93);
+    return xor_data[0];
+}
+
 extern void *malloc(unsigned long size);
 __attribute__((noinline)) u8 *decoded_copy(const u8 *from, u32 n) {
     u8 *to = malloc(n);

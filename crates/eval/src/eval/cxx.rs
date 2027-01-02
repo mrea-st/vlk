@@ -100,6 +100,7 @@ impl Library {
     ) -> Option<&'image str> {
         let name = image.functions.get(&target)?.name.as_deref()?;
         (name.contains("std::")
+            && names::of_streams(name)
             && matches!(self.find(name), Some(Call::Stream(_) | Call::Locale(_))))
         .then_some(name)
     }

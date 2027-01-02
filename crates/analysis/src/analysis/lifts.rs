@@ -165,6 +165,24 @@ pub(super) fn lift_unpaired(
     blocks
 }
 
+/// The code of a function with its calls completed by what is known without looking at the
+/// code of other functions, which the words of 64-bit values are not.
+pub(super) fn lift_alone(
+    program: &Program,
+    addr: u64,
+    size: u64,
+    extra_targets: &FxHashSet<u64>,
+    summaries: Summaries<'_>,
+) -> Result<Vec<Block>, LiftError> {
+    if !vlk_arch::arch::register_pairs(program.image().isa) {
+        return lift_with(program, addr, size, extra_targets, summaries);
+    }
+    let mut blocks = lift_unpaired(program, addr, size, extra_targets, summaries)?;
+    drop_stack_probes(&mut blocks, program);
+    super::stack_protector::forget_compared(program.image(), addr, &mut blocks);
+    Ok(blocks)
+}
+
 /// Completes the calls in `blocks`, the code of the function at `addr`, by what is known of
 /// the functions they reach.
 pub(super) fn complete_calls(

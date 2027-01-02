@@ -8,7 +8,7 @@ use vlk_arch::arch::RegisterIndex;
 use vlk_ir::ir::visit::Writes;
 use vlk_ir::ir::{BinOp, Block, Call, Expr, Select, Stmt, StmtKind, Table, Via, cfg};
 use vlk_loader::loader::Image;
-use vlk_program::program::Program;
+use vlk_program::program::{Program, Summary};
 use vlk_types::types::{AbiLocation, CType, Convention, Passing, Registers};
 
 use super::sorted::Sorted;
@@ -969,7 +969,8 @@ fn find_installed_table(program: &Program, addr: u64) -> Option<u64> {
     let size = function
         .size
         .filter(|size| *size <= MAX_ANALYZED_FUNCTION_SIZE)?;
-    let blocks = crate::analysis::lifts::lift(program, addr, size, &FxHashSet::default()).ok()?;
+    let unknown = |_| Summary::default();
+    let blocks = crate::analysis::lifts::lift_shared(program, addr, size, &unknown).ok()?;
     let value = crate::lift::convention_of(program, addr)
         .arguments()
         .first()?;
@@ -1155,7 +1156,14 @@ pub(super) fn closed_normal_flow(blocks: &[Block], edges: Edges) -> bool {
         })
 }
 
-pub(crate) fn resolve(blocks: &mut [Block], pads: &[(u64, Vec<(u64, u64)>)], program: &Program) {
+/// Finds where the calls in `blocks` through registers and memory go, and completes those by
+/// what `summaries` tells of the functions they reach.
+pub(crate) fn resolve(
+    blocks: &mut [Block],
+    pads: &[(u64, Vec<(u64, u64)>)],
+    program: &Program,
+    summaries: Summaries<'_>,
+) {
     let image = program.image();
     let indirect = |stmt: &Stmt| {
         matches!(stmt.call(), Some(Call { target: None, through: Some(through), convention, .. })
@@ -1183,12 +1191,12 @@ pub(crate) fn resolve(blocks: &mut [Block], pads: &[(u64, Vec<(u64, u64)>)], pro
     let mut decisions = Vec::new();
     tracker.visit(blocks, entries, indirect, |site, state, stmt| {
         if let Some(through) = stmt.call().and_then(|call| call.through.as_ref())
-            && let Some(decision) = decide(&tracker, state, through, site, types.as_deref())
+            && let Some(decision) =
+                decide(&tracker, state, through, site, types.as_deref(), summaries)
         {
             decisions.push((site.0 as usize, site.1 as usize, decision));
         }
     });
-    let summaries = |target| super::summary(program, target);
     let go = blocks
         .first()
         .is_some_and(|block| image.go_code(block.start));
@@ -1225,7 +1233,7 @@ pub(crate) fn resolve(blocks: &mut [Block], pads: &[(u64, Vec<(u64, u64)>)], pro
         };
         match decision {
             Decision::Direct(target, found) => {
-                let mut call = crate::lift::call(kind, program, &summaries, Some(target), target);
+                let mut call = crate::lift::call(kind, program, summaries, Some(target), target);
                 keep_placed(&mut call);
                 call.at = at;
                 if let Some(Call {
@@ -1241,7 +1249,7 @@ pub(crate) fn resolve(blocks: &mut [Block], pads: &[(u64, Vec<(u64, u64)>)], pro
                 stmts[position] = call;
                 // A tail call's results go to this function's caller.
                 if kind == vlk_types::types::CallKind::Invoke {
-                    let results = crate::lift::stored_stack_results(program, &summaries, target);
+                    let results = crate::lift::stored_stack_results(program, summaries, target);
                     stmts.splice(position + 1..position + 1, results);
                     if summaries(target).noreturn {
                         stmts.truncate(position + 1);
@@ -1266,7 +1274,7 @@ pub(crate) fn resolve(blocks: &mut [Block], pads: &[(u64, Vec<(u64, u64)>)], pro
                 // A variable may come to hold a function that takes more than its first.
                 let arity = (found.table != Table::Variable)
                     .then_some(&found.candidates)
-                    .and_then(|candidates| common_arity(program, &summaries, candidates));
+                    .and_then(|candidates| common_arity(program, summaries, candidates));
                 if let Some(Call {
                     via,
                     args,
@@ -1284,7 +1292,7 @@ pub(crate) fn resolve(blocks: &mut [Block], pads: &[(u64, Vec<(u64, u64)>)], pro
     }
     if let Some(start) = blocks.first().map(|block| block.start) {
         let convention = crate::lift::convention_of(program, start);
-        crate::lift::count_further_arguments(program, &summaries, convention, blocks);
+        crate::lift::count_further_arguments(program, summaries, convention, blocks);
     }
 }
 
@@ -1574,6 +1582,7 @@ fn decide(
     through: &Expr,
     site: (u32, u32),
     types: Option<&vlk_loader::loader::dwarf::FunctionTypes>,
+    summaries: Summaries<'_>,
 ) -> Option<Decision> {
     let program = tracker.program;
     let image = program.image();
@@ -1605,7 +1614,7 @@ fn decide(
             let mut candidates: Vec<u64>;
             let mut class = None;
             // The handler a pure virtual slot holds does not return.
-            let returns = |candidate: &u64| !super::summary(program, *candidate).noreturn;
+            let returns = |candidate: &u64| !summaries(*candidate).noreturn;
             if let Some(Value::Sym(Base::Entry(register), 0)) = loaded.get(&table)
                 && let Some(types) = types
                 && let Some(ty) = declared_in(types, *register)

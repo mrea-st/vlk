@@ -3,6 +3,13 @@ use vlk_base::target::Isa;
 use vlk_ir::ir::{CallOutput, RegRef, VARIABLE_BASE};
 use vlk_loader::loader::{Function, Section};
 
+/// [`super::resolve`] with the summaries of the functions of `program`.
+fn resolve(blocks: &mut [Block], pads: &[(u64, Vec<(u64, u64)>)], program: &Program) {
+    super::resolve(blocks, pads, program, &|target| {
+        crate::analysis::summary::summary(program, target)
+    });
+}
+
 #[test]
 fn pointer_offsets_smt_preserve_native_addresses() {
     use vlk_smt::smt::Proofs;
@@ -870,7 +877,9 @@ fn returned_pointer_facts_do_not_cross_register_clobbers() {
     tracker.step(&mut state, &factory, (0, 0));
     let load = |register| Expr::load(Expr::reg(register, 64), 8);
     assert!(matches!(
-        decide(&tracker, &state, &load(0), (0, 1), None),
+        decide(&tracker, &state, &load(0), (0, 1), None, &|_| {
+            Default::default()
+        }),
         Some(Decision::Direct(0x80, _))
     ));
     let mut assigned = state.clone();
@@ -879,7 +888,12 @@ fn returned_pointer_facts_do_not_cross_register_clobbers() {
         &Stmt::assign(RegRef::new(0, 64), Expr::reg(7, 64)),
         (0, 1),
     );
-    assert!(decide(&tracker, &assigned, &load(0), (0, 2), None).is_none());
+    assert!(
+        decide(&tracker, &assigned, &load(0), (0, 2), None, &|_| {
+            Default::default()
+        })
+        .is_none()
+    );
     tracker.step(
         &mut state,
         &Stmt::assign(RegRef::new(3, 64), Expr::reg(0, 64)),
@@ -893,9 +907,16 @@ fn returned_pointer_facts_do_not_cross_register_clobbers() {
         0,
     );
     tracker.step(&mut state, &unknown, (0, 2));
-    assert!(decide(&tracker, &state, &load(0), (0, 3), None).is_none());
+    assert!(
+        decide(&tracker, &state, &load(0), (0, 3), None, &|_| {
+            Default::default()
+        })
+        .is_none()
+    );
     assert!(matches!(
-        decide(&tracker, &state, &load(3), (0, 3), None),
+        decide(&tracker, &state, &load(3), (0, 3), None, &|_| {
+            Default::default()
+        }),
         Some(Decision::Direct(0x80, _))
     ));
 }

@@ -26,6 +26,13 @@ pub(super) fn find(symbol: &str) -> Option<Call> {
         .or_else(|| mangled.then_some(Call::Unsupported))
 }
 
+/// Whether a demangled name may be of a stream or a locale: one of their classes is in it.
+pub(super) fn of_streams(name: &str) -> bool {
+    ["stream", "ios", "locale", "ctype"]
+        .iter()
+        .any(|class| name.contains(class))
+}
+
 /// The demangled form of a symbol.
 fn demangled(symbol: &str) -> String {
     if symbol.starts_with("_Z") || symbol.starts_with("__Z") {

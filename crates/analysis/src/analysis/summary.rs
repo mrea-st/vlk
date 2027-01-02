@@ -32,6 +32,19 @@ use vlk_types::types::{
 /// the call when it is scheduled again.
 const RETURNING_RUNTIME: &[&str] = &["runtime.mcall"];
 
+/// Of the function at `target`, only whether its name tells that it does not return.
+pub fn named_noreturn(program: &Program, target: u64) -> Summary {
+    let image = program.image();
+    let names = &program.facts().noreturn_names;
+    Summary {
+        noreturn: names.get_or(target, || match image.imports.get(&target) {
+            Some(name) => import(image, name).noreturn,
+            None => by_name(image, target).noreturn,
+        }),
+        ..Summary::default()
+    }
+}
+
 /// The summary of the function at `addr`, computing it and those of every
 /// function it reaches on first use.
 pub fn summary(program: &Program, addr: u64) -> Summary {

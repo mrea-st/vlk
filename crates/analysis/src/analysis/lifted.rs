@@ -55,14 +55,13 @@ pub fn absorb_jump_table_cases(
             // Function extents are still settling, so no callee is summarized yet.
             let summaries = &|_| Summary::default();
             let starts = FxHashSet::default();
-            let lifted = super::lifts::lift_unpaired(program, addr, size, &starts, summaries);
-            let Some(mut blocks) = lifted
+            let lifted = super::lifts::lift_alone(program, addr, size, &starts, summaries);
+            let Some(blocks) = lifted
                 .ok()
                 .filter(|blocks| blocks.iter().any(jump_table::ends_in_jump))
             else {
                 return Ok(cases);
             };
-            super::lifts::complete_calls(program, addr, &mut blocks, summaries);
             let reach = addr..addr.saturating_add(0x1_0000);
             for table in jump_table::recover(&blocks, program, reach, &FxHashSet::default()) {
                 cases.extend(table.targets().into_iter().filter(|target| *target != addr));
@@ -998,7 +997,9 @@ pub(super) fn lift_function(program: &Program, function: &Function) -> Result<Li
         }
     }
     tail_calls_through_pointers(&mut blocks, image, function.addr);
-    indirect::resolve(&mut blocks, &landing_pads, program);
+    indirect::resolve(&mut blocks, &landing_pads, program, &|target| {
+        super::summary(program, target)
+    });
     if image.isa.mips() {
         keep_registers_read_after_calls(&mut blocks);
     }

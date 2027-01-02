@@ -173,7 +173,7 @@ fn architecture_and_optimization_matrix() {
             .unwrap();
             assert_eq!(report.reason, "error");
             assert!(report.error.unwrap().contains("external_event"));
-            for name in ["case_after_unknown_call", "case_returned"] {
+            for name in ["case_after_unknown_call", "case_gives_up", "case_returned"] {
                 let address = binary.find(name).unwrap().addr;
                 let strings = binary.decoded_strings_at(address, None).unwrap();
                 let found: Vec<_> = strings.iter().map(|s| s.text.as_str()).collect();

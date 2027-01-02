@@ -1,14 +1,18 @@
 //! How a search for strings goes on where the program's state is unknown.
 
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 
-use vlk_analysis::analysis::summary::summary;
-use vlk_ir::ir::{Call, RegRef};
+use vlk_analysis::analysis::summary::named_noreturn;
+use vlk_ir::ir::{Call, RegRef, StmtKind, cfg};
 use vlk_types::types::{CType, CallKind};
 
 use super::super::{Runner, Stop};
 use super::{Fact, MAX_BUFFER_BYTES, MemoryByte};
+use crate::eval::code::Code;
 use crate::eval::registers::RegisterFile;
+
+/// How many levels of calls are looked into for whether a function returns.
+const CALLS_FOLLOWED: u8 = 4;
 
 /// How often each side of the branches on unknown values was taken, over all runs.
 #[derive(Default)]
@@ -74,7 +78,7 @@ impl Runner<'_> {
         recovery.registers = before.origins;
         recovery.depth = 0;
         let target = self.call_target(call.target, call.through.as_ref()).ok();
-        if target.is_some_and(|target| summary(self.program, target).noreturn) {
+        if target.is_some_and(|target| self.never_returns(target, CALLS_FOLLOWED)) {
             return Err(Stop::Exit);
         }
         let recovery = self.recovery.as_mut().expect("automatic execution state");
@@ -106,6 +110,85 @@ impl Runner<'_> {
             self.forget_origin(output.dest);
         }
         Ok(())
+    }
+
+    /// Whether the function at `target` never returns, as its name tells or its code, with
+    /// what that calls followed through so many `levels` of calls.
+    fn never_returns(&mut self, target: u64, levels: u8) -> bool {
+        let image = self.program.image();
+        let target = image.code_address(image.reached(target));
+        if named_noreturn(self.program, target).noreturn {
+            return true;
+        }
+        if levels == 0 || image.imports.contains_key(&target) || !image.is_code(target) {
+            return false;
+        }
+        let known = &self.program.facts().never_return;
+        known.get((target, levels)).unwrap_or_else(|| {
+            let code = self.lift(target);
+            let found = code.is_ok_and(|code| !self.returns(&code, levels - 1));
+            known.insert((target, levels), found);
+            found
+        })
+    }
+
+    /// Whether some path through `code` ends in a return or where it is not known to go on.
+    fn returns(&mut self, code: &Code, levels: u8) -> bool {
+        let mut seen = FxHashSet::default();
+        let mut open = vec![(0, 0)];
+        // The functions called, each with where the code goes on once it returns. They are
+        // looked into only where no path without them returns.
+        let mut calls = Vec::new();
+        loop {
+            let (index, start) = match (open.pop(), calls.pop()) {
+                (Some(place), call) => {
+                    calls.extend(call);
+                    place
+                }
+                (None, Some((target, _))) if self.never_returns(target, levels) => continue,
+                (None, Some((_, Some(place)))) => place,
+                (None, Some((_, None))) => return true,
+                (None, None) => return false,
+            };
+            if start == 0 && !seen.insert(index) {
+                continue;
+            }
+            let Some(block) = code.blocks.get(index) else {
+                return true;
+            };
+            let mut runs_on = true;
+            for (at, stmt) in block.stmts.iter().enumerate().skip(start) {
+                for &target in stmt.targets() {
+                    match code.block_at(target) {
+                        Some(index) => open.push((index, 0)),
+                        None => calls.push((target, None)),
+                    }
+                }
+                match &stmt.kind {
+                    StmtKind::Ret { .. }
+                    | StmtKind::BrIndirect { .. }
+                    | StmtKind::ExceptionReturn => return true,
+                    StmtKind::Call(call) => {
+                        let tail = call.kind == CallKind::Tail;
+                        match call.target {
+                            Some(target) => {
+                                calls.push((target, (!tail).then_some((index, at + 1))))
+                            }
+                            None if tail => return true,
+                            None => continue,
+                        }
+                        runs_on = false;
+                    }
+                    _ => runs_on = cfg::runs_on(Some(stmt)),
+                }
+                if !runs_on {
+                    break;
+                }
+            }
+            if runs_on {
+                open.push((index + 1, 0));
+            }
+        }
     }
 
     fn forget_origin(&mut self, register: RegRef) {

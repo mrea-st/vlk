@@ -178,6 +178,10 @@ pub struct Facts {
     /// Whether the name of each function called tells that it does not return.
     #[serde(skip)]
     pub noreturn_names: Memo<u64, bool>,
+    /// Whether the code of each function never returns, by that of what it calls up to some
+    /// levels of calls.
+    #[serde(skip)]
+    pub never_return: Memo<(u64, u8), bool>,
     /// Whether the calls of each function show a register to pass it nothing, where it only
     /// hands the register on, or else only stores it.
     #[serde(skip)]
