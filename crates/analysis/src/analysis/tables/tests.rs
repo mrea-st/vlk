@@ -74,3 +74,29 @@ fn registers_that_copy_each_other_hold_no_multiple() {
     let stmts = vec![copy(11, 12), copy(12, 11)];
     assert!(!is_marked(stmts, Stmt::ret(Expr::load(addr, 4))));
 }
+
+#[test]
+fn a_constant_in_data_that_no_arm_instruction_holds_is_an_address() {
+    const DATA: u64 = 0x2000_0000;
+    let marked = |expr: Expr| {
+        let mut ir = FunctionIr::single_block(Isa::Arm32, vec![Stmt::ret(expr)]);
+        let mut image = Image::from_code(Isa::Arm32, DATA, vec![0; 0x1_0000]);
+        image.sections[0].executable = false;
+        super::mark(&mut ir, &image);
+        match ir.code.blocks[0].stmts[0].operands().into_iter().next() {
+            Some(Expr::Bin { rhs, .. }) => rhs.is_address(),
+            other => other.is_some_and(Expr::is_address),
+        }
+    };
+    let unknown = |value| Expr::literal(value, Origin::Unknown);
+    assert!(marked(unknown(DATA + 0x1234)));
+    // mov r0, #0x20000000; mov.w r0, #0x20002000
+    assert!(!marked(unknown(DATA)));
+    assert!(!marked(unknown(DATA + 0x2000)));
+    assert!(!marked(unknown(DATA + 0x1_0000 + 0x1234)));
+    assert!(!marked(Expr::number(DATA + 0x1234)));
+    for (op, expected) in [(BinOp::Sub, true), (BinOp::And, false)] {
+        let sum = Expr::bin(op, Expr::reg(0, 32), unknown(DATA + 0x1234));
+        assert_eq!(marked(sum), expected, "{op:?}");
+    }
+}

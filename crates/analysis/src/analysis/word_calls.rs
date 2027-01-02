@@ -162,11 +162,9 @@ pub(super) fn declared_scalars(program: &Program, address: u64) -> Option<(Vec<C
         let (params, ret) = scalars(&types)?;
         return Some((params, ret?));
     }
-    let (name, outside) = callee_name(image, address)?;
-    let prototype = if outside {
-        vlk_prototypes::prototypes::for_image(name, image)
-    } else {
-        crate::analysis::runtime::declaration(program, address)
+    let prototype = match callee_name(image, address) {
+        Some((name, true)) => vlk_prototypes::prototypes::for_image(name, image),
+        _ => crate::analysis::runtime::declaration(program, address),
     }?;
     (!prototype.variadic).then(|| (prototype.params.clone(), prototype.ret.clone()))
 }

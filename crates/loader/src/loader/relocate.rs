@@ -1608,6 +1608,11 @@ pub(super) fn fills_slot(architecture: object::Architecture, r_type: u32) -> boo
     dynamic_kind(architecture, r_type) == Some(Pointer::Slot)
 }
 
+/// Whether a dynamic relocation only adds the load address to an address the place holds.
+pub(super) fn moves_address(architecture: object::Architecture, r_type: u32) -> bool {
+    dynamic_kind(architecture, r_type) == Some(Pointer::Relative)
+}
+
 fn dynamic_kind(architecture: object::Architecture, r_type: u32) -> Option<Pointer> {
     use object::elf;
     // The first two types a MIPS N64 relocation composes, the first in the low byte.

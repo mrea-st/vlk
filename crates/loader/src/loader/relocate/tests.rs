@@ -506,6 +506,17 @@ fn the_descriptors_of_a_linked_file_are_those_its_loader_fills() {
 }
 
 #[test]
+fn a_literal_that_only_moves_with_the_image_is_not_written() {
+    let types = [elf::R_ARM_RELATIVE.0, elf::R_ARM_GLOB_DAT.0];
+    let bytes = shared_object(40, 4, object::Endianness::Little, &types, false);
+    let image = loaded(&bytes, "literals");
+    assert_eq!(
+        image.literal_relocations,
+        std::collections::BTreeSet::from([0x10204])
+    );
+}
+
+#[test]
 fn aarch64_fields_take_the_distance_or_the_part_of_the_value_they_name() {
     // b.eq, tbz w0, #0, ldr x0 (literal) and adr x0, each to 0x10 before them.
     assert_eq!(

@@ -1361,7 +1361,12 @@ fn literal_regions(
             }
         }
         if let Some(relocations) = file.dynamic_relocations() {
-            literal_relocations.extend(relocations.map(|(address, _)| address));
+            // What only moves with the image is the same address in it on every run.
+            let written = relocations.filter(|(_, relocation)| {
+                !matches!(relocation.flags(), object::RelocationFlags::Elf { r_type, .. }
+                    if relocate::moves_address(file.architecture(), r_type.0))
+            });
+            literal_relocations.extend(written.map(|(address, _)| address));
         }
         if let object::File::Pe32(pe) = file {
             match base_relocations(pe) {
@@ -1711,6 +1716,9 @@ pub(super) fn settle_functions(image: &mut Image, scan: Option<&'static dyn Scan
     estimate_sizes(&image.sections, &mut image.functions);
     if let Some(decode) = decode {
         discover::refine_sizes(image, decode);
+    }
+    if let Some(scan) = scan {
+        discover::separate_data(image, scan);
     }
 }
 

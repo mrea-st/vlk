@@ -92,7 +92,6 @@ struct vlk_results2 { int64_t r0; int64_t r1; };
 extern uint64_t _swiftEmptyArrayStorage_41d8; /* address: 0x41d8 */
 /* Initial pointer: _swiftEmptyArrayStorage, byte addend 0. */
 extern uint8_t _OBJC_CLASS____TtC6shapes6Ledger; /* address: 0x8278 */
-extern uint8_t __s6shapes5PointV1xSivpMV; /* address: 0x11a8 */
 extern uint8_t __s6shapes5PointVN; /* address: 0x4068 */
 extern uint8_t __s6shapes5ShapeON; /* address: 0x4100 */
 extern uint8_t __s6shapes7CounterCN; /* address: 0x81d0 */
@@ -115,6 +114,7 @@ void (swift_endAccess)(void *);
 void *(objc_opt_self)(void *);
 void *(swift_allocObject)(const void *, size_t, size_t);
 void *(swift_bridgeObjectRetain)(void *);
+void sub_1118(void *a0);
 void sub_cec(void *a0);
 /* end vlk prelude */
 
@@ -206,7 +206,7 @@ struct vlk_results2 shapes_Counter_count_modify___Swift_Int(void *a0) {
     uint64_t v2; /* x20 on entry */
 
     swift_beginAccess((void *)(v2 + 16), a0, 33, 0);
-    return (struct vlk_results2){ (uintptr_t)&__s6shapes5PointV1xSivpMV - 0x90, v2 + 16 };
+    return (struct vlk_results2){ (uintptr_t)sub_1118, v2 + 16 };
 }
 
 == 0xa70 variable initialization expression of shapes.Counter.label : Swift.String
@@ -251,7 +251,7 @@ struct vlk_results2 shapes_Counter_label_modify___Swift_String(void *a0) {
     uint64_t v2; /* x20 on entry */
 
     swift_beginAccess((void *)(v2 + 24), a0, 33, 0);
-    return (struct vlk_results2){ (uintptr_t)&__s6shapes5PointV1xSivpMV - 0x90, v2 + 24 };
+    return (struct vlk_results2){ (uintptr_t)sub_1118, v2 + 24 };
 }
 
 == 0xb44 shapes.Counter.__allocating_init() -> shapes.Counter
@@ -373,7 +373,7 @@ struct vlk_results2 sub_cbc(void *a0) {
     uint64_t v2; /* x20 on entry */
 
     swift_beginAccess((void *)(v2 + 16), a0, 33, 0);
-    return (struct vlk_results2){ (uintptr_t)&__s6shapes5PointV1xSivpMV - 0x4bc, v2 + 16 };
+    return (struct vlk_results2){ (uintptr_t)sub_cec, v2 + 16 };
 }
 
 == 0xcec -

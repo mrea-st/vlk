@@ -904,6 +904,7 @@ dependencies = [
  "vlk-base",
  "vlk-ir",
  "vlk-loader",
+ "vlk-prototypes",
  "vlk-types",
 ]
 

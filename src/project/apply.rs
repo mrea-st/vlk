@@ -794,9 +794,6 @@ impl SymbolNames {
 }
 
 fn rename_function(name: String, address: u64, symbols: &mut Symbols) {
-    if !symbols.functions.contains_key(&address) {
-        symbols.unnamed_functions.insert(address);
-    }
     let original = symbols
         .functions
         .insert(address, name)

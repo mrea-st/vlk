@@ -182,6 +182,10 @@ pub struct Facts {
     /// hands the register on, or else only stores it.
     #[serde(skip)]
     pub unset: Memo<(u64, RegisterIndex, bool), bool>,
+    /// The functions the program gives to library functions to be called back, as these
+    /// declare them.
+    #[serde(skip)]
+    pub callbacks: OnceLock<FxHashMap<u64, vlk_prototypes::prototypes::Prototype>>,
     /// The functions that the processor itself enters.
     #[serde(skip)]
     pub handlers: OnceLock<FxHashSet<u64>>,

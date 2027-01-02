@@ -14,8 +14,6 @@
 
 struct vlk_vector { union { uint64_t u64; int64_t s64; uint32_t u32; int32_t s32; uint16_t u16; int16_t s16; uint8_t u8; int8_t s8; float f32; double f64; } low, high; };
 
-extern uint8_t g_180002000; /* address: 0x180002000 */
-
 #ifndef VLK_ADD_LANES32
 #define VLK_ADD_LANES32
 static inline uint64_t vlk_add_lanes32(uint64_t a, uint64_t b) {
@@ -78,7 +76,7 @@ int32_t sub_180001010(uint32_t a0) {
 -- decompile
 /* vlk pseudo-C: sub_180001020 @ 0x180001020 */
 int64_t sub_180001020(int32_t a0) {
-    return (a0 == 0 ? 0x180001000 : (uintptr_t)&g_180002000 - 0xff0);
+    return (a0 == 0 ? (uintptr_t)sub_180001000 : (uintptr_t)sub_180001010);
 }
 
 == 0x180001040 -

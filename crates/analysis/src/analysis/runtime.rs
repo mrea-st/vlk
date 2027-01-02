@@ -11,16 +11,18 @@ use vlk_types::types::{Abi, AbiLocation, CType, Param, Passing};
 use super::{signature, summary, typing};
 use crate::lift;
 
-/// The known declaration of the runtime function defined at `address`, which
-/// debug information of the function goes before. It holds for the parameters
+/// The known declaration of the function defined at `address`, one of the runtime or one
+/// that library functions call back, which debug information of it goes before. It holds for the parameters
 /// and the result together, and only where the code reads no argument
 /// register and no stack argument that it does not name: another release of
 /// the runtime may declare the function otherwise.
-pub fn declaration(program: &Program, address: u64) -> Option<&'static Prototype> {
+pub fn declaration(program: &Program, address: u64) -> Option<&Prototype> {
     let image = program.image();
     let function = image.functions.get(&address)?;
-    let (name, outside) = crate::conventions::runtime::callee_name(image, address)?;
-    let prototype = prototypes::runtime(name).filter(|_| !outside)?;
+    let named = crate::conventions::runtime::callee_name(image, address)
+        .filter(|(_, outside)| !outside)
+        .and_then(|(name, _)| prototypes::runtime(name));
+    let prototype = named.or_else(|| called_back(program, address))?;
     if dwarf::function_types(image, address).is_some() {
         return None;
     }
@@ -29,6 +31,13 @@ pub fn declaration(program: &Program, address: u64) -> Option<&'static Prototype
         .runtime_declarations
         .get_or(address, || holds(program, function, prototype))
         .then_some(prototype)
+}
+
+/// How library functions declare the one at `address`, which they call back. Where the
+/// program calls it too, a cast may have hidden that it returns something.
+fn called_back(program: &Program, address: u64) -> Option<&Prototype> {
+    let declared = super::callbacks::declared(program).get(&address)?;
+    (lift::transfers::callers(program, address).is_empty()).then_some(declared)
 }
 
 /// The known declaration of the runtime function another module defines and the code calls

@@ -9,7 +9,8 @@ use vlk_program::program::Program;
 const LONGEST_LITERAL: u64 = 4095;
 
 /// The fewest characters a constant needs to read as a string when nothing
-/// says it points at one: shorter text is as likely any other data.
+/// says it points at one: shorter text is as likely any other data, unless it
+/// follows such a string.
 const SHORTEST_GUESSED: usize = 3;
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -53,16 +54,31 @@ fn string_at(image: &Image, addr: u64, shortest: usize) -> Option<String> {
         return None;
     }
     let text = image.c_string(addr, LONGEST_LITERAL)?;
-    if text.len() < shortest {
+    if text.len() < shortest && (text.is_empty() || !follows_string(image, addr)) {
         return None;
     }
-    if !text
-        .iter()
-        .all(|b| (0x20..0x7f).contains(b) || matches!(b, b'\t' | b'\n' | b'\r'))
-    {
+    if !text.iter().all(is_text) {
         return None;
     }
     Some(String::from_utf8_lossy(text).into_owned())
+}
+
+fn is_text(byte: &u8) -> bool {
+    (0x20..0x7f).contains(byte) || matches!(byte, b'\t' | b'\n' | b'\r')
+}
+
+/// Whether the end of a string lies right before `addr`, with no more zero bytes than align the
+/// next, or `addr` is within a string, as where the linker gives its end to a shorter one.
+fn follows_string(image: &Image, addr: u64) -> bool {
+    (0..=4).any(|zeros| {
+        let length = SHORTEST_GUESSED as u64 + zeros;
+        let before = addr.checked_sub(length);
+        let before = before.and_then(|start| image.read_vaddr(start, length));
+        before.is_some_and(|bytes| {
+            let (text, rest) = bytes.split_at(SHORTEST_GUESSED);
+            text.iter().all(is_text) && rest.iter().all(|byte| *byte == 0)
+        })
+    })
 }
 
 #[must_use]
@@ -697,11 +713,12 @@ mod tests {
     const UNKNOWN_IMPORT: u64 = 0x1000;
     const SETLOCALE: u64 = 0x1010;
     const INTERNAL: u64 = 0x1020;
-    const RODATA: &[u8] = b"%s: failed to unlock %s\n\0C\0\0";
+    const RODATA: &[u8] = b"%s: failed to unlock %s\n\0C\0\0\x02\0\0\0ab\0";
     /// Where "unlock %s\n" starts inside the first string.
     const TAIL: u64 = 14;
     const ONE_CHARACTER: u64 = 25;
     const EMPTY: u64 = 27;
+    const AFTER_A_NUMBER: u64 = 32;
 
     fn program(data: u64) -> Program {
         program_with(data, &[])
@@ -1083,8 +1100,27 @@ mod tests {
             (
                 "an undeclared short run of text is as likely other data",
                 &[None],
-                |d| vec![call(UNKNOWN_IMPORT, vec![Expr::address(d + ONE_CHARACTER)])],
-                &[(ONE_CHARACTER, None)],
+                |d| {
+                    vec![call(
+                        UNKNOWN_IMPORT,
+                        vec![Expr::address(d + AFTER_A_NUMBER)],
+                    )]
+                },
+                &[(AFTER_A_NUMBER, None)],
+            ),
+            (
+                "a short run of text after a string, or at the end of one, is a string",
+                &[None],
+                |d| {
+                    let places = [d + ONE_CHARACTER, d + ONE_CHARACTER - 2, d + EMPTY];
+                    let args = places.map(Expr::address).to_vec();
+                    vec![call(UNKNOWN_IMPORT, args)]
+                },
+                &[
+                    (ONE_CHARACTER - 2, Some("\n")),
+                    (ONE_CHARACTER, Some("C")),
+                    (EMPTY, None),
+                ],
             ),
             (
                 "C ends a constant address at its zero byte",

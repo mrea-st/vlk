@@ -658,6 +658,40 @@ pub(super) fn count_formats(
     place(blocks, calls);
 }
 
+/// The addresses that the calls in `blocks` pass as the arguments `asked` names of one, each
+/// with what `asked` gives for it.
+pub(crate) fn passed_constants<T>(
+    image: &Image,
+    blocks: &[vlk_ir::ir::Block],
+    targets: &rustc_hash::FxHashSet<u64>,
+    asked: impl Fn(&Stmt) -> Vec<(Expr, T)>,
+) -> Vec<(u64, T)> {
+    let rules = Rules::default();
+    let entries = super::constants::entries(image, blocks, targets, &rules);
+    let address = |(value, origin)| Expr::literal(value, origin).place();
+    let mut found = Vec::new();
+    for block in blocks {
+        let mut known = entries.get(&block.start).cloned().unwrap_or_default();
+        let mut stored = Stored::new(image.isa);
+        for stmt in &block.stmts {
+            for (argument, given) in asked(stmt) {
+                let value = match &argument {
+                    Expr::Reg { index, .. } => {
+                        known.registers.get(index).copied().and_then(address)
+                    }
+                    _ => stored.value(&argument),
+                };
+                found.extend(value.map(|value| (value, given)));
+            }
+            stored.pass(stmt, |expr| {
+                super::constants::value(&known, expr, image, &rules).and_then(address)
+            });
+            apply(&mut known, stmt, image, &rules);
+        }
+    }
+    found
+}
+
 /// What a block stores on the stack for the next call. Places count from where the stack
 /// pointer was as the block began.
 pub(super) struct Stored {
@@ -689,7 +723,7 @@ impl Stored {
     }
 
     pub(super) fn place(&self, addr: &Expr) -> Option<i64> {
-        match addr {
+        match low_word(addr) {
             Expr::Reg { index, .. } => self.pointers.get(index).copied(),
             Expr::Bin { op, lhs, rhs, .. } => {
                 let Expr::Const(offset, _) = **rhs else {
@@ -2286,7 +2320,7 @@ pub(crate) fn variadic_arguments(
 }
 
 /// The scalar a call passes at the place `value`.
-fn passed_value(isa: Isa, kind: CallKind, abi: Abi, value: &ValueAbi) -> Option<Expr> {
+pub(crate) fn passed_value(isa: Isa, kind: CallKind, abi: Abi, value: &ValueAbi) -> Option<Expr> {
     let word = vlk_arch::arch::pointer_bytes(isa);
     let load = |offset: i64| {
         Some(Expr::Load {

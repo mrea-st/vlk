@@ -7,7 +7,7 @@ use crate::loader::sections::CodeSections;
 
 mod extents;
 
-pub use extents::refine as refine_sizes;
+pub use extents::{refine as refine_sizes, separate_data};
 
 pub trait Scan: Sync {
     /// Where functions start in the executable section `bytes` of `image`,
@@ -28,6 +28,11 @@ pub trait Scan: Sync {
     /// unnamed, so that code is scanned though exports name some of it.
     fn scans_beside_exports(&self) -> bool {
         false
+    }
+
+    /// Where the data begins that ends the executable section `bytes`, loaded at `base`.
+    fn trailing_data(&self, _image: &super::Image, _bytes: &[u8], _base: u64) -> Option<u64> {
+        None
     }
 
     /// What decodes the instructions, for an instruction set whose code

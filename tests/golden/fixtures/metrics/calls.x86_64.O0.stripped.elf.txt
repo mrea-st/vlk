@@ -16,6 +16,8 @@
 
 extern uint64_t g_202670[]; /* address: 0x202670 */
 
+int32_t sub_201310(uint32_t a0);
+int32_t sub_201320(uint32_t a0);
 int32_t sub_201420(uint32_t a0);
 int32_t sub_201460(uint32_t a0);
 int64_t sub_2014a0(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7, uint64_t a8);
@@ -39,7 +41,7 @@ int32_t sub_201320(uint32_t a0) {
 -- decompile
 /* vlk pseudo-C: sub_201330 @ 0x201330 */
 uint64_t sub_201330(int32_t a0) {
-    return (a0 != 0 ? 0x201320 : 0x201310);
+    return (a0 != 0 ? (uintptr_t)sub_201320 : (uintptr_t)sub_201310);
 }
 
 == 0x201360 -

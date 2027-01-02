@@ -36,7 +36,7 @@ use crate::render::int::{
 use vlk_base::target::Isa;
 use vlk_ir::ir::frame::frame_slot;
 use vlk_ir::ir::{BinOp, Cond, Expr, Select, reg_name};
-use vlk_types::types::{CType, Member, Precision, sanitize};
+use vlk_types::types::{CType, Member, Precision};
 
 pub(crate) fn operator(op: BinOp) -> &'static str {
     match op {
@@ -161,11 +161,15 @@ fn value_at(value: &Expr, ctx: &Ctx<'_>, bits: u32, integer: bool) -> Printed {
 
 /// The function whose address is `value`.
 fn function_at(value: &Expr, ctx: &Ctx<'_>) -> Option<Printed> {
-    let address = ctx.symbols.code_address(value.place()?);
-    if ctx.symbols.unnamed_functions.contains(&address) {
+    let place = value.place()?;
+    let address = ctx.symbols.code_address(place);
+    let known = ctx.symbols.functions.contains_key(&address)
+        || ctx.symbols.unnamed_functions.contains(&address);
+    // A pointer to Thumb code has the low bit set.
+    if !known || address == place && ctx.symbols.thumb_functions.contains(&place) {
         return None;
     }
-    let name = sanitize(ctx.symbols.functions.get(&address)?);
+    let name = ctx.symbols.function_name(address);
     ctx.taken.borrow_mut().insert(name.clone());
     Some(Printed::pointer(
         name,

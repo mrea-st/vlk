@@ -101,6 +101,10 @@ impl Scan for Arm32 {
         arm32::function_starts(image, bytes, base)
     }
 
+    fn trailing_data(&self, image: &Image, bytes: &[u8], base: u64) -> Option<u64> {
+        arm32::trailing_data(image, bytes, base)
+    }
+
     // The mode of code at the start of a section is not known from its first word.
     fn opens(&self, _: &[u8]) -> bool {
         false

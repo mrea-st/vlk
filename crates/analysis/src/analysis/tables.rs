@@ -1,10 +1,11 @@
 //! The addresses among the constants whose origin the code does not tell, by the index
-//! added to them.
+//! added to them or by how the code has to hold them.
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use vlk_arch::arch::RegisterIndex;
 
 use super::dead_code::is_scaled;
+use vlk_base::target::Isa;
 use vlk_ir::ir::visit::{address_terms, children_mut};
 use vlk_ir::ir::{BinOp, Expr, FunctionIr, Origin, Stmt, StmtKind};
 use vlk_loader::loader::Image;
@@ -15,6 +16,12 @@ use vlk_loader::loader::Image;
 pub(super) fn mark(ir: &mut FunctionIr, image: &Image) {
     if image.relocated.complete {
         return;
+    }
+    if ir.isa == Isa::Arm32 {
+        let statements = ir.code.blocks.iter_mut().flat_map(|block| &mut block.stmts);
+        for operand in statements.flat_map(Stmt::operands_mut) {
+            mark_data(operand, image);
+        }
     }
     let pointer = vlk_arch::arch::pointer_bytes(ir.isa);
     let mut assigned: FxHashMap<RegisterIndex, Expr> = FxHashMap::default();
@@ -52,6 +59,31 @@ pub(super) fn mark(ir: &mut FunctionIr, image: &Image) {
         }
         for operand in stmt.operands_mut() {
             marker.visit(operand, false);
+        }
+    }
+}
+
+/// Takes for an address each constant that lies in data and that no one ARM instruction holds,
+/// so that the code loads it or forms it of two halves: such a number is hardly any other.
+fn mark_data(expr: &mut Expr, image: &Image) {
+    let held = |value: u32| {
+        let halves = (value >> 16, value & 0xffff);
+        halves.0 == 0 || halves.0 == halves.1 || (0..32).any(|by| value.rotate_left(by) < 0x100)
+    };
+    if let Expr::Const(value, origin @ Origin::Unknown) = expr
+        && u32::try_from(*value).is_ok_and(|value| !held(value))
+        && (image.section_at(*value)).is_some_and(|section| !section.executable)
+    {
+        *origin = Origin::Address;
+    }
+    // The operand of any other operation is a mask or a factor.
+    let places = match expr {
+        Expr::Bin { op, .. } => matches!(op, BinOp::Add | BinOp::Sub),
+        _ => true,
+    };
+    for child in children_mut(expr) {
+        if places || !matches!(child, Expr::Const(..)) {
+            mark_data(child, image);
         }
     }
 }

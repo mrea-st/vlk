@@ -2505,6 +2505,34 @@ fn a_data_address_is_named_and_a_number_that_may_be_one_stays_hexadecimal() {
 }
 
 #[test]
+fn the_address_of_a_function_without_a_name_is_printed_as_its_name() {
+    use vlk_ir::ir::Origin;
+    let returned = |value| {
+        let mut ir = FunctionIr::single_block(Isa::Arm32, vec![Stmt::ret(value)]);
+        ir.declaration.ret_type = CType::U32;
+        let symbols = Symbols {
+            unnamed_functions: rustc_hash::FxHashSet::from_iter([0x4000, 0x5000]),
+            thumb_functions: rustc_hash::FxHashSet::from_iter([0x4000]),
+            ..Symbols::default()
+        };
+        render(&ir, &[], &symbols, &[])
+    };
+    for (value, text) in [
+        (Expr::address(0x4001), "(uintptr_t)sub_4000"),
+        (
+            Expr::literal(0x4001, Origin::Unknown),
+            "(uintptr_t)sub_4000",
+        ),
+        (Expr::literal(0x4000, Origin::Unknown), "0x4000"),
+        (Expr::address(0x5000), "(uintptr_t)sub_5000"),
+        (Expr::number(0x5000), "0x5000"),
+    ] {
+        let printed = returned(value);
+        assert!(printed.contains(&format!("return {text};")), "{printed}");
+    }
+}
+
+#[test]
 fn global_views_do_not_shadow_unnamed_functions() {
     let mut ir = FunctionIr::single_block(
         Isa::X86_64,

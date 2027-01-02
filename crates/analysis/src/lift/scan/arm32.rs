@@ -35,6 +35,18 @@ pub(super) fn function_starts(image: &Image, bytes: &[u8], base: u64) -> Vec<u64
     starts
 }
 
+/// Where the data begins that Thumb code loads the addresses of and that ends the section.
+pub(super) fn trailing_data(image: &Image, bytes: &[u8], base: u64) -> Option<u64> {
+    let (sweep, thumb) = sweep(image, bytes, base);
+    let end = base + bytes.len() as u64;
+    let code = |site: u64| !sweep.literals.contains(&(site & !3));
+    let regions = (thumb).then(|| sweep.data_regions(base, end, &code))?;
+    regions
+        .last()
+        .filter(|(_, stop)| *stop == end)
+        .map(|(start, _)| *start)
+}
+
 /// The sites and targets of the direct calls and branches in
 /// 32-bit ARM code, without the data among it.
 pub(crate) fn direct_transfers(image: &Image, bytes: &[u8], base: u64) -> Vec<(u64, u64)> {
@@ -972,6 +984,9 @@ fn sweep_code(
 
 #[cfg(test)]
 mod tests {
+    use vlk_loader::loader::discover::separate_data;
+    use vlk_loader::loader::upsert;
+
     use super::*;
 
     #[test]
@@ -1278,6 +1293,33 @@ mod tests {
         // A handler ends the first of two parts, and code reaches the second.
         sweep.handlers = vec![label(8) | 1];
         assert_eq!(sweep.data_regions(base, end, &|_| true), [(base, label(8))]);
+    }
+
+    #[test]
+    fn what_follows_the_code_is_a_section_of_data() {
+        // ldr r0, [pc, #0]; bx lr, and the address that loads; then the text there
+        let mut code = halves(&[0x4800, 0x4770, 0x1008, 0]);
+        code.extend_from_slice(b"text");
+        for known in [None, Some(8), Some(12)] {
+            let mut image = Image::from_code(vlk_base::target::Isa::Arm32, 0x1000, code.clone());
+            image.thumb_only = true;
+            upsert(
+                &mut image.functions,
+                0x1000,
+                None,
+                known.or(Some(12)),
+                NameSource::Entry,
+            );
+            let function = image.functions.get_mut(&0x1000).expect("added");
+            function.size_estimated = known.is_none();
+            separate_data(&mut image, &super::super::Arm32);
+            let data = known != Some(12);
+            assert_eq!(image.is_code(0x1008), !data, "{known:?}");
+            assert_eq!(
+                image.functions[&0x1000].size,
+                Some(if data { 8 } else { 12 })
+            );
+        }
     }
 
     #[test]

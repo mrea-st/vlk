@@ -30,6 +30,12 @@ pub fn callee_names(program: &Program) -> Symbols {
                 (!import_wrappers && function.is_import_stub()).then_some(*address)
             })
             .collect(),
+        unnamed_functions: image
+            .functions
+            .keys()
+            .filter(|address| !functions.contains_key(address))
+            .copied()
+            .collect(),
         objc_selectors: image
             .objc_selectors
             .iter()

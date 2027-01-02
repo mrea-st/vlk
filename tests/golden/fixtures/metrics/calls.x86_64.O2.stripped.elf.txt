@@ -56,6 +56,8 @@ static inline uint64_t vlk_interleave_low32(uint64_t a, uint64_t b) {
     return out;
 }
 #endif
+int32_t sub_2012f0(uint32_t a0);
+int32_t sub_201300(uint32_t a0);
 int32_t sub_201460(uint32_t a0);
 int32_t sub_201470(uint32_t a0);
 int64_t sub_201490(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7, uint64_t a8);
@@ -79,7 +81,7 @@ int32_t sub_201300(uint32_t a0) {
 -- decompile
 /* vlk pseudo-C: sub_201310 @ 0x201310 */
 uint64_t sub_201310(int32_t a0) {
-    return (a0 == 0 ? 2102000 : 0x201300);
+    return (a0 == 0 ? (uintptr_t)sub_2012f0 : (uintptr_t)sub_201300);
 }
 
 == 0x201330 -

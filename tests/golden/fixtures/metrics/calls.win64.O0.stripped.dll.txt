@@ -15,6 +15,8 @@
 
 extern uint64_t g_180002000[]; /* address: 0x180002000 */
 
+int32_t sub_180001000(uint32_t a0);
+int32_t sub_180001010(uint32_t a0);
 int32_t sub_1800010f0(uint32_t a0);
 int32_t sub_180001120(uint32_t a0);
 int32_t sub_180001160(uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7, uint64_t a8);
@@ -39,7 +41,7 @@ int32_t sub_180001010(uint32_t a0) {
 -- decompile
 /* vlk pseudo-C: sub_180001020 @ 0x180001020 */
 int64_t sub_180001020(int32_t a0) {
-    return (a0 != 0 ? (uintptr_t)g_180002000 - 0xff0 : 0x180001000);
+    return (a0 != 0 ? (uintptr_t)sub_180001010 : (uintptr_t)sub_180001000);
 }
 
 == 0x180001040 -

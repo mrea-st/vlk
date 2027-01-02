@@ -3,6 +3,7 @@ mod allocations;
 mod body_shown;
 pub(crate) mod call_arguments;
 mod call_return;
+mod callbacks;
 mod callees;
 pub mod calls;
 mod clobbers;

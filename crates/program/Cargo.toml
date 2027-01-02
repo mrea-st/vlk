@@ -15,6 +15,7 @@ vlk-arch.workspace = true
 vlk-base.workspace = true
 vlk-ir.workspace = true
 vlk-loader.workspace = true
+vlk-prototypes.workspace = true
 vlk-types.workspace = true
 
 [lints]

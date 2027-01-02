@@ -49,6 +49,7 @@ pub struct Symbols {
     /// Go runtime parameter types used to infer pointer values stored on the stack.
     pub runtime_parameters: FxHashMap<u64, Vec<vlk_types::types::CType>>,
     pub user_definitions: FxHashSet<String>,
+    /// Functions no symbol names, which a project may.
     pub unnamed_functions: FxHashSet<u64>,
     /// Functions in Thumb code, which a pointer reaches with the low bit set.
     pub thumb_functions: FxHashSet<u64>,
