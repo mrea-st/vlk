@@ -262,7 +262,7 @@ impl Binary {
             instruction_addresses: false,
         };
         let units = self.print_with(plain, |binary| {
-            binary.render_batch(&missing, false, deadline)
+            binary.render_batch(&missing, false, deadline, &|_, _| ())
         })?;
         // One not printed for lack of time is no function that cannot be printed.
         passed(deadline)?;

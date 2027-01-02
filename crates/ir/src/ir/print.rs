@@ -1,3 +1,5 @@
+use std::fmt::{self, Write as _};
+
 use super::{
     AesRound, Approximated, BinOp, Call, CallOutput, ChosenSign, Estimated, Expr,
     ExtendedArithmetic, ExtendedOp, FunctionIr, Inverted, LaneOp, Limit, Operation, Rounding,
@@ -400,165 +402,171 @@ fn operator(op: BinOp) -> &'static str {
 }
 
 /// The width of an operation or a comparison that is not of 64 bits.
-fn narrow(width: u8) -> String {
-    match width {
-        64 => String::new(),
-        width => format!(".{width}"),
+struct Narrow(u8);
+
+impl fmt::Display for Narrow {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.0 {
+            64 => Ok(()),
+            width => write!(f, ".{width}"),
+        }
     }
 }
 
-fn render_stmt(stmt: &Stmt, isa: Isa) -> String {
-    match &stmt.kind {
-        StmtKind::Assign { dest, value, .. } => {
-            format!(
-                "{} = {}",
-                reg_name(isa, dest.index, dest.width),
-                value.render(isa)
-            )
+/// A part of the code as it is written for its processor.
+struct Written<'a, T: ?Sized>(&'a T, Isa);
+
+/// Writes `items` with commas between them.
+fn listed<T>(
+    f: &mut fmt::Formatter<'_>,
+    items: &[T],
+    write: impl Fn(&mut fmt::Formatter<'_>, &T) -> fmt::Result,
+) -> fmt::Result {
+    for (at, item) in items.iter().enumerate() {
+        if at != 0 {
+            f.write_str(", ")?;
         }
-        StmtKind::Store {
-            addr, value, width, ..
-        } => format!(
-            "store{}({}, {})",
-            width * 8,
-            value.render(isa),
-            addr.render(isa)
-        ),
-        StmtKind::Brif {
-            cond,
-            width,
-            lhs,
-            rhs,
-            target,
-        } => format!(
-            "brif{} {} {}, {} -> 0x{target:x}",
-            narrow(*width),
-            cond.text(),
-            lhs.render(isa),
-            rhs.render(isa)
-        ),
-        StmtKind::BrifFlags { cond, target, .. } => {
-            format!("brif {} -> 0x{target:x}", cond.text())
+        write(f, item)?;
+    }
+    Ok(())
+}
+
+impl fmt::Display for Written<'_, [Expr]> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        listed(f, self.0, |f, item| Written(item, self.1).fmt(f))
+    }
+}
+
+/// What a call assigns.
+impl fmt::Display for Written<'_, [CallOutput]> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Self(outputs, isa) = *self;
+        if outputs.is_empty() {
+            return Ok(());
         }
-        StmtKind::Br { target, .. } => format!("br 0x{target:x}"),
-        StmtKind::BrIndirect { target, .. } => format!("br {}", target.render(isa)),
-        StmtKind::Switch {
-            width,
-            index,
-            cases,
-            default,
-            open,
-            ..
-        } => {
-            let entries: Vec<String> = cases
-                .iter()
-                .map(|(value, target)| format!("{value}->0x{target:x}"))
-                .collect();
-            format!(
-                "switch{width} {} [{}] default {}{}",
-                index.render(isa),
-                entries.join(", "),
-                default
-                    .map(|t| format!("0x{t:x}"))
-                    .unwrap_or_else(|| "<none>".to_owned()),
-                if *open { ", open" } else { "" }
-            )
-        }
-        StmtKind::Call(call) => {
-            let Call {
+        listed(f, outputs, |f, output| {
+            f.write_str(&reg_name(isa, output.dest.index, output.dest.width))?;
+            if output.dest.index == output.register {
+                return Ok(());
+            }
+            write!(f, ":{}", reg_name(isa, output.register, 64))
+        })?;
+        f.write_str(" = ")
+    }
+}
+
+impl fmt::Display for Written<'_, Stmt> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Self(stmt, isa) = *self;
+        match &stmt.kind {
+            StmtKind::Assign { dest, value, .. } => {
+                let dest = reg_name(isa, dest.index, dest.width);
+                write!(f, "{dest} = {}", Written(value, isa))
+            }
+            StmtKind::Store {
+                addr, value, width, ..
+            } => {
+                let (value, addr) = (Written(value, isa), Written(addr, isa));
+                write!(f, "store{}({value}, {addr})", width * 8)
+            }
+            StmtKind::Brif {
+                cond,
+                width,
+                lhs,
+                rhs,
                 target,
-                through,
-                args,
+            } => write!(
+                f,
+                "brif{} {} {}, {} -> 0x{target:x}",
+                Narrow(*width),
+                cond.text(),
+                Written(lhs, isa),
+                Written(rhs, isa)
+            ),
+            StmtKind::BrifFlags { cond, target, .. } => {
+                write!(f, "brif {} -> 0x{target:x}", cond.text())
+            }
+            StmtKind::Br { target, .. } => write!(f, "br 0x{target:x}"),
+            StmtKind::BrIndirect { target, .. } => write!(f, "br {}", Written(target, isa)),
+            StmtKind::Switch {
+                width,
+                index,
+                cases,
+                default,
+                open,
+                ..
+            } => {
+                write!(f, "switch{width} {} [", Written(index, isa))?;
+                listed(f, cases, |f, (value, target)| {
+                    write!(f, "{value}->0x{target:x}")
+                })?;
+                match default {
+                    Some(target) => write!(f, "] default 0x{target:x}")?,
+                    None => f.write_str("] default <none>")?,
+                }
+                f.write_str(if *open { ", open" } else { "" })
+            }
+            StmtKind::Call(call) => {
+                let Call {
+                    target,
+                    through,
+                    args,
+                    outputs,
+                    ..
+                } = &**call;
+                Written(&**outputs, isa).fmt(f)?;
+                match (target, through) {
+                    (Some(target), _) => write!(f, "call 0x{target:x}")?,
+                    (None, Some(through)) => write!(f, "call *{}", Written(through, isa))?,
+                    (None, None) => f.write_str("call <dynamic>")?,
+                }
+                match args {
+                    Some(args) => write!(f, "({})", Written(&**args, isa)),
+                    None => Ok(()),
+                }
+            }
+            StmtKind::Ret { value, .. } => write!(f, "ret {}", Written(value, isa)),
+            StmtKind::Machine {
+                instruction,
+                inputs,
                 outputs,
                 ..
-            } = &**call;
-            let assigned = render_call_outputs(isa, outputs);
-            let call = match (target, through) {
-                (Some(target), _) => format!("call 0x{target:x}"),
-                (None, Some(through)) => format!("call *{}", through.render(isa)),
-                (None, None) => "call <dynamic>".to_owned(),
-            };
-            let suffix = match args {
-                Some(args) => {
-                    let args: Vec<String> = args.iter().map(|arg| arg.render(isa)).collect();
-                    format!("({})", args.join(", "))
-                }
-                None => String::new(),
-            };
-            format!("{assigned}{call}{suffix}")
-        }
-        StmtKind::Ret { value, .. } => format!("ret {}", value.render(isa)),
-        StmtKind::Machine {
-            instruction,
-            inputs,
-            outputs,
-            ..
-        } => format!(
-            "{:?} {:?} ({})",
-            instruction,
-            outputs,
-            inputs
-                .iter()
-                .map(|input| input.render(isa))
-                .collect::<Vec<_>>()
-                .join(", ")
-        ),
-        StmtKind::Unsupported { text, .. } => format!("unsupported: {text}"),
-        StmtKind::Trap(_) => "trap".to_owned(),
-        StmtKind::ExceptionReturn => "exception return".to_owned(),
-    }
-}
-
-fn render_call_outputs(isa: Isa, outputs: &[CallOutput]) -> String {
-    if outputs.is_empty() {
-        return String::new();
-    }
-    let names: Vec<String> = outputs
-        .iter()
-        .map(|output| {
-            let dest = reg_name(isa, output.dest.index, output.dest.width);
-            if output.dest.index == output.register {
-                dest
-            } else {
-                format!("{dest}:{}", reg_name(isa, output.register, 64))
+            } => {
+                let inputs = Written(&**inputs, isa);
+                write!(f, "{instruction:?} {outputs:?} ({inputs})")
             }
-        })
-        .collect();
-    format!("{} = ", names.join(", "))
+            StmtKind::Unsupported { text, .. } => write!(f, "unsupported: {text}"),
+            StmtKind::Trap(_) => f.write_str("trap"),
+            StmtKind::ExceptionReturn => f.write_str("exception return"),
+        }
+    }
 }
 
-impl Expr {
-    #[must_use]
-    pub fn render(&self, isa: vlk_base::target::Isa) -> String {
-        match self {
-            Expr::Reg { index, width } => reg_name(isa, *index, *width),
-            Expr::Const(value, _) => format!("#0x{value:x}"),
+impl fmt::Display for Written<'_, Expr> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Self(expression, isa) = *self;
+        match expression {
+            Expr::Reg { index, width } => f.write_str(&reg_name(isa, *index, *width)),
+            Expr::Const(value, _) => write!(f, "#0x{value:x}"),
             Expr::Bin {
                 op,
                 width,
                 lhs,
                 rhs,
             } => {
-                format!(
-                    "({} {}{} {})",
-                    lhs.render(isa),
-                    operator(*op),
-                    narrow(*width),
-                    rhs.render(isa)
-                )
+                let (lhs, rhs) = (Written(&**lhs, isa), Written(&**rhs, isa));
+                write!(f, "({lhs} {}{} {rhs})", operator(*op), Narrow(*width))
             }
             Expr::Load {
                 addr,
                 width,
                 signed,
-            } => format!(
-                "load{}({}){}",
-                width * 8,
-                addr.render(isa),
-                if *signed { "s" } else { "" }
-            ),
+            } => {
+                let sign = if *signed { "s" } else { "" };
+                write!(f, "load{}({}){sign}", width * 8, Written(&**addr, isa))
+            }
             Expr::SignExtend { value, width } => {
-                format!("sext{}({})", width * 8, value.render(isa))
+                write!(f, "sext{}({})", width * 8, Written(&**value, isa))
             }
             Expr::Select(select) => {
                 let Select {
@@ -569,25 +577,28 @@ impl Expr {
                     then,
                     els,
                 } = &**select;
-                format!(
+                write!(
+                    f,
                     "select{} {} {}, {} ? {}, {}",
-                    narrow(*width),
+                    Narrow(*width),
                     cond.text(),
-                    lhs.render(isa),
-                    rhs.render(isa),
-                    then.render(isa),
-                    els.render(isa)
+                    Written(lhs, isa),
+                    Written(rhs, isa),
+                    Written(then, isa),
+                    Written(els, isa)
                 )
             }
-            Expr::Apply { op, args } => format!(
-                "{}({})",
-                operation_name(*op),
-                args.iter()
-                    .map(|arg| arg.render(isa))
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            ),
+            Expr::Apply { op, args } => {
+                write!(f, "{}({})", operation_name(*op), Written(&**args, isa))
+            }
         }
+    }
+}
+
+impl Expr {
+    #[must_use]
+    pub fn render(&self, isa: Isa) -> String {
+        Written(self, isa).to_string()
     }
 }
 
@@ -628,20 +639,21 @@ impl FunctionIr {
     #[must_use]
     pub fn render(&self) -> String {
         let mut out = String::new();
+        self.write(&mut out).expect("a string takes all text");
+        out
+    }
+
+    fn write(&self, out: &mut String) -> fmt::Result {
         let name = self.name.as_deref().unwrap_or("<unnamed>");
-        out.push_str(&format!(
-            "fn {name} @ 0x{:x} (size {})\n",
-            self.addr, self.size
-        ));
+        let (addr, size) = (self.addr, self.size);
+        writeln!(out, "fn {name} @ 0x{addr:x} (size {size})")?;
         for (index, block) in self.code.blocks.iter().enumerate() {
-            out.push_str(&format!("  blk{index} @ 0x{:x}:\n", block.start));
+            writeln!(out, "  blk{index} @ 0x{:x}:", block.start)?;
             for stmt in &block.stmts {
-                out.push_str("    ");
-                out.push_str(&render_stmt(stmt, self.isa));
-                out.push('\n');
+                writeln!(out, "    {}", Written(stmt, self.isa))?;
             }
         }
-        out
+        Ok(())
     }
 }
 

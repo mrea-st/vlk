@@ -289,7 +289,8 @@ These features use emulation:
 - [crates/sigs/src/sigs/bytes.rs](../crates/sigs/src/sigs/bytes.rs) matches byte signatures to
   identify stripped library functions.
 - [src/compare.rs](../src/compare.rs) matches functions between program versions;
-  [src/similar.rs](../src/similar.rs) ranks similar functions.
+  [src/similar.rs](../src/similar.rs) ranks similar functions, and supplies what
+  [src/compare/pairing.rs](../src/compare/pairing.rs) compares.
 - [src/project/](../src/project/) keeps names, types and comments bound to a binary as JSON and
   applies them to analysis and output.
 

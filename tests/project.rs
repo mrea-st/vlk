@@ -3,7 +3,7 @@ use crate::common;
 use serde_json::{Value, json};
 use std::path::PathBuf;
 use std::process::Command;
-use vlk::project::{self, Annotation, Project, Target};
+use vlk::project::{self, Annotation, Project, Storage, Target};
 use vlk::service::Binary;
 
 struct Fixture {
@@ -267,11 +267,11 @@ fn names_comments_and_parameters_preserve_computation() {
     let origins = project::origins(ir);
     let parameter = origins
         .into_iter()
-        .find(|row| row["target"]["kind"] == "parameter")
+        .find(|row| matches!(row.target, Target::Parameter { .. }))
         .unwrap();
-    let parameter_type = parameter["c_type"].as_str().unwrap();
+    let parameter_type = &parameter.declared.as_ref().unwrap().c_type;
     fixture.set(json!({"target":{"kind":"function","address":address},"name":"multiply_three"}));
-    fixture.set(json!({"target":parameter["target"],"name":"input"}));
+    fixture.set(json!({"target":parameter.target,"name":"input"}));
     fixture.set(json!({"target":{"kind":"comment","address":address},"text":"checked */ *??/\n/ return 99; /* \\\nreturn 99; /*"}));
     let instructions = binary.disasm(address, usize::MAX).unwrap();
     let last = instructions.last().unwrap().addr;
@@ -401,9 +401,9 @@ fn structures_typedefs_enums_and_signatures_apply_and_compile() {
     let address = binary.find("add_pair").unwrap().addr;
     let parameter = project::origins(&binary.analysis(address, None).unwrap().ir)
         .into_iter()
-        .find(|row| row["target"]["kind"] == "parameter")
-        .unwrap()["target"]
-        .clone();
+        .find(|row| matches!(row.target, Target::Parameter { .. }))
+        .unwrap()
+        .target;
     fixture.set(json!({"target":{"kind":"declaration","name":"struct record"},"text":"struct record { int32_t left; int32_t right; };"}));
     fixture.set(
         json!({"target":{"kind":"declaration","name":"count"},"text":"typedef uint64_t count;"}),
@@ -536,13 +536,19 @@ fn globals_and_local_definition_names_apply() {
     let target = origins
         .iter()
         .find(|row| {
-            row["target"]["kind"] == "local"
-                && row["target"]["storage"]["kind"] == "stack"
-                && row["name"]
-                    .as_str()
-                    .is_some_and(|name| name.contains(".f_4"))
+            matches!(
+                &row.target,
+                Target::Local {
+                    storage: Storage::Stack { .. },
+                    ..
+                }
+            ) && row
+                .declared
+                .as_ref()
+                .is_some_and(|declared| declared.name.contains(".f_4"))
         })
-        .expect("a frame field")["target"]
+        .expect("a frame field")
+        .target
         .clone();
     fixture.set(json!({"target":target,"name":"saved_input","c_type":"int32_t"}));
     let code = binary.decompile(stack, None).unwrap();
@@ -578,17 +584,22 @@ fn definition_origins_rename_locals_without_changing_results() {
         .set(json!({"target":{"kind":"function","address":address},"name":"annotated_accumulate"}));
     let mut renamed = None;
     for row in origins.iter().filter(|row| {
-        row["target"]["kind"] == "local" && row["target"]["storage"]["kind"] == "definition"
+        matches!(
+            &row.target,
+            Target::Local {
+                storage: Storage::Definition { .. },
+                ..
+            }
+        )
     }) {
-        fixture.set(json!({"target":row["target"],"name":"partial_sum"}));
+        fixture.set(json!({"target":row.target,"name":"partial_sum"}));
         let code = binary.decompile(address, None).unwrap();
         if code.contains("partial_sum") {
             renamed = Some(code);
             break;
         }
-        let target: Target = serde_json::from_value(row["target"].clone()).unwrap();
         project::update(&fixture.binary, |project| {
-            project.remove(&target);
+            project.remove(&row.target);
             Ok(())
         })
         .unwrap();
@@ -730,9 +741,16 @@ fn stack_parameter_types_and_signatures_propagate_to_callers() {
     let target = origins
         .iter()
         .rfind(|row| {
-            row["target"]["kind"] == "parameter" && row["target"]["storage"]["kind"] == "stack"
+            matches!(
+                &row.target,
+                Target::Parameter {
+                    storage: Storage::Stack { .. },
+                    ..
+                }
+            )
         })
-        .expect("a stack parameter")["target"]
+        .expect("a stack parameter")
+        .target
         .clone();
     fixture.set(json!({"target":target,"name":"last_value","c_type":"uint32_t"}));
     let code = binary.decompile(address, None).unwrap();
@@ -850,9 +868,9 @@ fn shared_declarations_compile_once_across_callees_and_callers() {
     for (address, name) in [(add, "user_add"), (relay, "user_relay")] {
         let target = project::origins(&binary.analysis(address, None).unwrap().ir)
             .into_iter()
-            .find(|row| row["target"]["kind"] == "parameter")
-            .unwrap()["target"]
-            .clone();
+            .find(|row| matches!(row.target, Target::Parameter { .. }))
+            .unwrap()
+            .target;
         fixture.set(json!({"target":target,"name":"record","c_type":"struct record *"}));
         fixture.set(json!({"target":{"kind":"function","address":address},"name":name}));
     }

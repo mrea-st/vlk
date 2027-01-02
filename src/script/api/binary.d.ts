@@ -143,7 +143,7 @@ type AnalysisProject = { version: 1; binary_sha256: string; raw?: RawOptions; an
 
 type FunctionComparison = {
   first: ComparedFunction; second: ComparedFunction;
-  rule: "name" | "shape" | "references"; similarity: number;
+  rule: "name" | "shape" | "similarity"; similarity: number;
   cDiff: string; blockDiff: string;
 };
 type AnnotationTransfer = { source: ProjectTarget; destination: ProjectTarget | null; reason: string };

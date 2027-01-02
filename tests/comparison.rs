@@ -98,8 +98,9 @@ impl Fixture {
         );
         let parameter = origins
             .iter()
-            .find(|origin| origin["target"]["kind"] == "parameter")
-            .expect("comparison fixture must be valid")["target"]
+            .find(|origin| matches!(origin.target, Target::Parameter { .. }))
+            .expect("comparison fixture must be valid")
+            .target
             .clone();
         let annotations = [
             json!({"target":{"kind":"function","address":stable},"name":"calculation"}),
@@ -238,6 +239,44 @@ fn names_of_structures_are_carried_with_their_places() {
     assert_eq!(printed(&mut second), code);
 }
 
+/// Without names, most functions are found again where another optimization made their code.
+#[test]
+fn functions_are_paired_across_optimization_levels() {
+    let directory = common::fixtures_dir().join("metrics");
+    let (mut right, mut wrong, mut both) = (0, 0, 0);
+    for entry in fs::read_dir(&directory).expect("the fixtures are there") {
+        let name = entry.expect("an entry").file_name();
+        let name = name.to_str().expect("a name");
+        let Some(program) = name.strip_suffix(".O2.stripped.elf") else {
+            continue;
+        };
+        let open = |name: String| Binary::open(&directory.join(name)).expect("the fixture opens");
+        let names = |level: &str| -> BTreeMap<u64, String> {
+            let functions = open(format!("{program}.{level}.debug.elf")).functions();
+            let named = functions.into_iter();
+            named
+                .filter_map(|function| Some((function.addr, function.name?)))
+                .collect()
+        };
+        let (first_names, second_names) = (names("O2"), names("O0"));
+        let mut first = open(format!("{program}.O2.stripped.elf"));
+        let mut second = open(format!("{program}.O0.stripped.elf"));
+        let report = compare::compare(&mut first, &mut second, false, None).expect("they compare");
+        both += first_names
+            .values()
+            .filter(|name| second_names.values().any(|other| other == *name))
+            .count();
+        for pair in report.changed.iter().chain(&report.identical) {
+            match first_names.get(&pair.first.addr) == second_names.get(&pair.second.addr) {
+                true => right += 1,
+                false => wrong += 1,
+            }
+        }
+    }
+    eprintln!("{right} right and {wrong} wrong of {both}");
+    assert!(right * 2 > both && wrong * 20 < right);
+}
+
 fn check_comparison_and_transfer(arch: &str, stripped: bool) {
     let fixture = Fixture::new(arch, stripped);
     let mut first = Binary::open(&fixture.first).expect("comparison fixture must be valid");
@@ -292,7 +331,7 @@ fn check_comparison_and_transfer(arch: &str, stripped: bool) {
         .chain(&report.identical)
         .find(|pair| fixture.first_names[&pair.first.addr] == "route_before")
         .expect("comparison fixture must be valid");
-    assert_eq!(route.rule, "references");
+    assert_eq!(route.rule, "similarity");
     assert!(!route.c_diff.is_empty());
     assert!(!route.block_diff.is_empty());
     if stripped {
@@ -443,10 +482,10 @@ fn unchanged_functions_and_local_origins_transfer() {
             .ir,
     )
     .into_iter()
-    .filter(|origin| origin["target"]["kind"] == "local")
+    .filter(|origin| matches!(origin.target, Target::Local { .. }))
     .nth(1)
-    .expect("comparison fixture must be valid")["target"]
-        .clone();
+    .expect("comparison fixture must be valid")
+    .target;
     project::update(&fixture.first, |project| {
         project.set(
             serde_json::from_value(json!({"target":local,"name":"saved_value"}))
@@ -479,9 +518,9 @@ fn changed_functions_keep_parameter_and_signature_annotations_when_layouts_agree
     let address = first.find("edited").expect("fixture has edited").addr;
     let parameter = project::origins(&first.analysis(address, None).expect("fixture analyzes").ir)
         .into_iter()
-        .find(|origin| origin["target"]["kind"] == "parameter")
-        .expect("edited has a parameter")["target"]
-        .clone();
+        .find(|origin| matches!(origin.target, Target::Parameter { .. }))
+        .expect("edited has a parameter")
+        .target;
     project::update(&fixture.first, |project| {
         project.set(serde_json::from_value(json!({"target":parameter,"name":"edited_input","c_type":"int32_t"})).expect("annotation is valid"));
         project.set(serde_json::from_value(json!({"target":{"kind":"signature","function":address},"text":"int32_t (int32_t edited_input)"})).expect("annotation is valid"));
@@ -683,18 +722,15 @@ fn annotations_transfer_where_only_the_tags_of_structures_changed() {
         let ir = &first.analysis(address, None).expect("it analyzes").ir;
         let parameter = project::origins(ir)
             .into_iter()
-            .find(|origin| origin["target"]["kind"] == "parameter")
+            .find(|origin| matches!(origin.target, Target::Parameter { .. }))
             .expect("the function has a parameter");
-        targets.push(parameter["target"].clone());
+        targets.push(parameter.target);
 
         let similar = vlk::similar::search(&mut first, address, &mut second, 1, None)
             .expect("the search ends");
-        let evidence = similar.matches[0].evidence.iter();
-        let prototype = evidence.last().expect("the prototype is a feature");
-        assert_eq!(
-            (prototype.feature, prototype.similarity),
-            ("prototype", 1.0)
-        );
+        let mut evidence = similar.matches[0].evidence.iter();
+        let prototype = evidence.find(|evidence| evidence.feature == "prototype");
+        assert_eq!(prototype.expect("it is a feature").similarity, 1.0);
     }
     project::update(&old, |project| {
         for target in &targets {

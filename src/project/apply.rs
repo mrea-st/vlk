@@ -649,23 +649,54 @@ pub(crate) fn targets(ir: &FunctionIr, listing: &Listing) -> BTreeMap<String, Ta
     found.into_iter().filter_map(one).collect()
 }
 
+/// A variable that an annotation can name.
+#[derive(serde::Serialize)]
+pub struct Origin {
+    pub target: Target,
+    #[serde(flatten)]
+    pub declared: Option<Declared>,
+}
+
+/// How a variable is declared without an annotation.
+#[derive(serde::Serialize)]
+pub struct Declared {
+    pub name: String,
+    pub c_type: String,
+}
+
 #[must_use]
-pub fn origins(ir: &FunctionIr) -> Vec<serde_json::Value> {
-    use serde_json::json;
-    let mut result = Vec::new();
-    for param in &ir.declaration.params {
-        result.push(json!({"target": Target::Parameter { function: ir.addr, storage: Storage::Register { register: param.index } }, "name": param.name, "c_type": param.ty.to_string()}));
-    }
-    for param in &ir.declaration.stack_params {
-        result.push(json!({"target": Target::Parameter { function: ir.addr, storage: Storage::Stack { offset: param.offset } }, "name": param.name, "c_type": param.ty.to_string()}));
-    }
-    for (_, storage) in writes(ir).into_iter().filter(|(write, _)| write.is_first) {
-        result.push(json!({"target": Target::Local { function: ir.addr, storage }}));
-    }
-    for (offset, name, ty, _) in crate::render::project_locals(ir) {
-        result.push(json!({"target": Target::Local { function: ir.addr, storage: Storage::Stack { offset } }, "name": name, "c_type": ty.to_string()}));
-    }
-    result
+pub fn origins(ir: &FunctionIr) -> Vec<Origin> {
+    let function = ir.addr;
+    let declared = |target, name: &str, ty: &CType| Origin {
+        target,
+        declared: Some(Declared {
+            name: name.to_owned(),
+            c_type: ty.to_string(),
+        }),
+    };
+    let parameter = |storage| Target::Parameter { function, storage };
+    let local = |storage| Target::Local { function, storage };
+    let registers = ir.declaration.params.iter().map(|param| {
+        let storage = Storage::Register {
+            register: param.index,
+        };
+        declared(parameter(storage), &param.name, &param.ty)
+    });
+    let stacked = ir.declaration.stack_params.iter().map(|param| {
+        let storage = Storage::Stack {
+            offset: param.offset,
+        };
+        declared(parameter(storage), &param.name, &param.ty)
+    });
+    let first_writes = writes(ir).into_iter().filter(|(write, _)| write.is_first);
+    let written = first_writes.map(|(_, storage)| Origin {
+        target: local(storage),
+        declared: None,
+    });
+    let locals = crate::render::project_locals(ir).into_iter();
+    let locals =
+        locals.map(|(offset, name, ty, _)| declared(local(Storage::Stack { offset }), &name, &ty));
+    (registers.chain(stacked).chain(written).chain(locals)).collect()
 }
 
 pub(crate) fn scalar_parameters(ir: &FunctionIr) -> Result<Vec<(String, CType)>> {

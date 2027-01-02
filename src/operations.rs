@@ -395,7 +395,8 @@ fn answer(session: &mut Session, request: Request, deadline: Option<Instant>) ->
             carry_annotations,
         } => {
             let mut snapshot = |bin: &BinaryRef| {
-                crate::compare::Snapshot::read(bin.open(session, deadline)?, deadline)
+                let binary = bin.open(session, deadline)?;
+                crate::compare::Snapshot::read(binary, carry_annotations, deadline)
             };
             let (left, right) = (snapshot(&bin)?, snapshot(&second)?);
             let second = second.open(session, deadline)?;

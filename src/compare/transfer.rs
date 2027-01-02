@@ -49,10 +49,10 @@ fn globals(left: &Snapshot, right: &Snapshot, pairs: &[Pair]) -> BTreeMap<u64, u
         let first_entry = &left.entries[pair.first];
         let second_entry = &right.entries[pair.second];
         if left.isa != right.isa
-            || first_entry.hash.is_none()
-            || first_entry.hash != second_entry.hash
+            || first_entry.shown.hash.is_none()
+            || first_entry.shown.hash != second_entry.shown.hash
             || first_entry.constants != second_entry.constants
-            || first_entry.block_starts.len() != second_entry.block_starts.len()
+            || first_entry.shown.block_starts.len() != second_entry.shown.block_starts.len()
         {
             continue;
         }
@@ -63,7 +63,7 @@ fn globals(left: &Snapshot, right: &Snapshot, pairs: &[Pair]) -> BTreeMap<u64, u
             let Some(references) = references.get(&entry.function.addr) else {
                 continue;
             };
-            let blocks: BTreeMap<u64, usize> = std::iter::zip(&entry.block_starts, 0..)
+            let blocks: BTreeMap<u64, usize> = std::iter::zip(&entry.shown.block_starts, 0..)
                 .map(|(start, block)| (*start, block))
                 .collect();
             for reference in references {
@@ -179,8 +179,8 @@ fn target(
             address: destination,
         }),
         _ if left.isa != right.isa
-            || first_entry.layout.is_none()
-            || first_entry.layout != second_entry.layout =>
+            || first_entry.shown.layout.is_none()
+            || first_entry.shown.layout != second_entry.shown.layout =>
         {
             None
         }
@@ -193,16 +193,17 @@ fn target(
             {
                 return None;
             }
-            if !first_entry.origins.contains(source) {
+            if !first_entry.shown.origins.contains(source) {
                 return None;
             }
             let mut storage = storage.clone();
             if let Storage::Definition { block, .. } = &mut storage {
                 let index = first_entry
+                    .shown
                     .block_starts
                     .iter()
                     .position(|start| start == block)?;
-                let start = second_entry.block_starts.get(index)?;
+                let start = second_entry.shown.block_starts.get(index)?;
                 *block = *start;
             }
             let mapped = if matches!(source, Target::Parameter { .. }) {
@@ -216,7 +217,11 @@ fn target(
                     storage,
                 }
             };
-            second_entry.origins.contains(&mapped).then_some(mapped)
+            second_entry
+                .shown
+                .origins
+                .contains(&mapped)
+                .then_some(mapped)
         }
         _ => None,
     }

@@ -23,13 +23,16 @@ Matching tries these rules in order:
    exactly one unmatched function on each side. Project renames are not used.
 2. `shape`: on the same architecture, the function shape hash, numeric constants, referenced
    strings and number of callees agree, and the candidate is unique on both sides.
-3. `references`: referenced strings, numeric constants greater than 16 and already matched
-   callers and callees are shared. At least two features must agree, including a string or two
-   graph neighbours; the overlap must be at least 0.55, and every alternative must score at
-   least 0.15 lower. New matches can establish further matches.
+3. `similarity`: on the same architecture, the two are more like each other than like any other
+   function, by the [similarity score](SIMILARITY.md#score) over the functions of both binaries.
+   The score must be at least 0.2, what they share must weigh as much as one and a half names
+   that no other function has, and every other candidate must be clearly further away. Functions
+   that call, or are called by, functions already matched count as more alike, so new matches
+   can establish further ones.
 
 For `name` and `shape`, similarity is 1; it does not mean the bodies are identical. For
-`references`, it is the number of shared features divided by the number of distinct features.
+`similarity`, it is the score, including the matched functions around the two. Where a
+function was inlined into its only caller, that caller may be matched with it.
 Ambiguous functions remain unmatched. Only `name` matches across architectures.
 
 ## Carrying annotations

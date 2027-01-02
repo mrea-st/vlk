@@ -18,32 +18,38 @@ b.getFunction("pair_sum").similar({in: other, limit: 5});
 MCP's `vlk_run_script` accepts the same JavaScript. Without `in` / `--in`, the source binary is
 searched and the query function itself is excluded; naming the source binary explicitly includes
 it. The default limit is 10. JSON and JavaScript return `{matches, failures}`, where each match
-contains the candidate `function`, its `score`, and six `evidence` entries; text output prints
+contains the candidate `function`, its `score`, and eight `evidence` entries; text output prints
 the same feature scores and shared tokens. Addresses are strings in JSON.
 
 ## Score
 
-For each feature, the overlap is the multiset Jaccard index: the sum of the minimum token counts
-divided by the sum of the maximum counts, or zero when both sides are empty. The score is the
-weighted sum of these overlaps:
+A function is a set of tokens, each with a weight. The score is the weight of what both functions
+have divided by the weight of what either has:
 
 | Feature | Weight | Tokens |
 | --- | ---: | --- |
-| CFG | 0.15 | Block count, edge count, natural loop header count, histogram of incoming/outgoing degree pairs |
-| Calls | 0.20 | Set of resolved, demangled call target names |
-| Constants | 0.25 | Set of IR constants that are outside loaded sections |
-| Strings | 0.20 | Set of referenced string text |
-| Operations | 0.15 | Multiset of IR statement kinds, binary operators, applied operations, loads, extensions and selects |
-| Prototype | 0.05 | One token containing the recovered return type, ordered parameter types and variadic status |
+| `cfg` | 0.3 | Block count, edge count, natural loop header count, histogram of incoming/outgoing degree pairs |
+| `calls` | 1.0 | Resolved, demangled call target names |
+| `constants` | 1.0 | IR constants that are no address in a loaded section |
+| `strings` | 1.0 | Text of referenced strings |
+| `operations` | 0.3 | IR statement kinds, binary operators, applied operations, loads, extensions and selects |
+| `prototype` | 0.8 | Return type, number of parameters, each parameter type, variadic status |
+| `nearby` | 0.3 | Calls, constants and strings of the function and of those it calls |
+| `callers` | 0.1 | Calls, constants and strings of the functions that call it, if there are at most 64 |
 
-CFG edges include exception edges. Addresses, register numbers, parameter names, calling
-conventions and the function's own name are not features; names of called functions are. The
-prototype comes from analysis, without project type overrides, and recovered structures stand in
-it as their members instead of their tags.
+- A token counts more the fewer functions of the searched binary have it: its weight is that of
+  the feature times `ln(1 + functions / (functions with it + 0.5))`.
+- A token that occurs `n` times counts `1 + ln(n)` times.
+- CFG edges include exception edges. Addresses, register numbers, parameter names, calling
+  conventions and the function's own name are not tokens.
+- The prototype comes from analysis, without project type overrides, and recovered structures
+  stand in it as their members instead of their tags.
 
-The score ranges from 0 to 1. Missing calls or strings earn no agreement, so even identical leaf
-functions may score below 1. Evidence gives each weight, overlap and up to sixteen shared tokens.
-Results are sorted by descending score, then ascending address, with no minimum score.
+The score ranges from 0 to 1. Each `evidence` entry has the share of its feature in what either
+function has (`weight`), how much of that both have (`similarity`), and up to sixteen shared
+tokens, those that count most first; the score is the sum of `weight` times `similarity`. Results
+are sorted by descending score, then ascending address, with no minimum score. Scores of searches
+in different binaries are not comparable, since the weights of the tokens differ.
 
 Small unrelated functions can share a shape and prototype, and optimization, inlining,
 vectorization, unresolved calls and stripped names change the ranking. A low score does not

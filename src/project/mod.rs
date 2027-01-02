@@ -1,5 +1,5 @@
 mod apply;
-pub use apply::origins;
+pub use apply::{Declared, Origin, origins};
 pub(crate) use apply::{Prepared, called, scalar_parameters, targets};
 mod storage;
 mod structures;

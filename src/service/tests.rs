@@ -63,7 +63,7 @@ fn similarity_index_keeps_candidates_after_one_analysis_fails() {
     let failed = binary.find("pair_sum").unwrap().addr;
     binary
         .derived
-        .shared_analyses
+        .analyses
         .insert(failed, Err(LiftError::Unreadable));
     let index = binary.similarity_index(None).unwrap();
     assert!(index.features(failed).is_none());
@@ -971,7 +971,7 @@ fn a_binary_in_memory_holds_annotations_as_a_file_keeps_them() {
     };
     let addr = file.find("pair_sum").unwrap().addr;
     let other = file.find("sum3").unwrap().addr;
-    let parameter = &crate::project::origins(&file.analysis(other, None).unwrap().ir)[0]["target"];
+    let parameter = &crate::project::origins(&file.analysis(other, None).unwrap().ir)[0].target;
     let annotations = serde_json::json!([
         {"target": {"kind": "function", "address": addr}, "name": "renamed"},
         {"target": {"kind": "comment", "address": addr}, "text": "adds both"},

@@ -70,6 +70,9 @@ const RECENT: usize = 64;
 
 type Rendered = Result<Unit>;
 
+/// Takes the analysis of each function of a request with its address.
+type See<'a> = dyn Fn(u64, &Analysis) + Sync + 'a;
+
 /// The analyses a request made, as made, by address.
 type Made = Vec<(u64, Result<Analysis, LiftError>)>;
 
@@ -345,14 +348,53 @@ impl Binary {
             passed(deadline)?;
             return Ok(vec![self.decompile_unit(*address, deadline)]);
         }
+        self.decompile_all(addresses, deadline, &|_, _| ())
+    }
+
+    /// The same of any number of functions, with each analysis shown to `see` with its
+    /// address before the function is rendered from it.
+    pub(crate) fn decompile_all(
+        &mut self,
+        addresses: &[u64],
+        deadline: Option<Instant>,
+        see: &See<'_>,
+    ) -> Result<Vec<Result<Unit>>> {
         let kept = addresses.len() <= KEPT_ANALYSES;
-        let mut results = self.render_batch(addresses, kept, deadline)?;
+        let mut results = self.render_batch(addresses, kept, deadline, see)?;
         let mut units: Vec<&mut Unit> = results.iter_mut().flatten().collect();
         self.close(addresses, &mut units, deadline)?;
+        self.forget_spill();
+        Ok(results)
+    }
+
+    /// What `of` tells of the analysis each of `addresses` is printed from, in their order.
+    /// The analyses are not kept.
+    pub(crate) fn map_analyses<T: Send>(
+        &mut self,
+        addresses: &[u64],
+        deadline: Option<Instant>,
+        of: impl Fn(&Analysis) -> T + Sync,
+    ) -> Result<Vec<Result<T>>> {
+        let found = self.with_request(addresses, false, deadline, |binary, request| {
+            let started = AtomicUsize::new(0);
+            let found = crate::parallel::map(addresses, |&addr| {
+                binary.drop_lifts(&started);
+                let addr = binary.program.image().code_address(addr);
+                Ok(binary
+                    .own_analysis(addr, request)?
+                    .map(|analysis| of(&analysis)))
+            });
+            found.into_iter().collect()
+        })?;
+        self.forget_spill();
+        Ok(found)
+    }
+
+    /// Lets the analyses of a pass go unless a cache takes them.
+    fn forget_spill(&mut self) {
         if self.cache.is_none() {
             self.derived.spill = None;
         }
-        Ok(results)
     }
 
     /// The same, each with what it leaves to the program open. Their analyses are `kept` for
@@ -362,31 +404,48 @@ impl Binary {
         addresses: &[u64],
         kept: bool,
         deadline: Option<Instant>,
+        see: &See<'_>,
     ) -> Result<Vec<Result<Unit>>> {
-        self.refresh_project(deadline)?;
-        passed(deadline)?;
         if addresses.is_empty() {
             return Ok(Vec::new());
         }
+        self.with_request(addresses, kept, deadline, |binary, request| {
+            binary.render_program(addresses, request, see)
+        })
+    }
+
+    /// What `answer` makes of a request for `addresses`, whose analyses, and those around
+    /// them, are made by then.
+    fn with_request<T>(
+        &mut self,
+        addresses: &[u64],
+        kept: bool,
+        deadline: Option<Instant>,
+        answer: impl FnOnce(&Self, &Request<'_>) -> Result<T>,
+    ) -> Result<T> {
+        self.refresh_project(deadline)?;
+        passed(deadline)?;
         self.symbols();
         let declared = self.declared_signatures(deadline)?;
         self.prepare_summaries(deadline)?;
         // The analyses a cache holds come with the structures.
         let held = self.held_sharing();
         let spill = self.derived.spill.take().unwrap_or_else(Spill::new);
-        let results = self.render_spilled(addresses, &declared, (&spill, kept), held, deadline);
+        let answer =
+            self.answer_spilled(addresses, &declared, (&spill, kept), held, deadline, answer);
         self.derived.spill = Some(spill);
-        results
+        answer
     }
 
-    fn render_spilled(
+    fn answer_spilled<T>(
         &mut self,
         addresses: &[u64],
         declared: &super::decompile::Declared,
         (spill, kept): (&Spill, bool),
         held: Option<Arc<Sharing>>,
         deadline: Option<Instant>,
-    ) -> Result<Vec<Result<Unit>>> {
+        answer: impl FnOnce(&Self, &Request<'_>) -> Result<T>,
+    ) -> Result<T> {
         let (made_sharing, made) =
             self.share_program(addresses, (spill, kept), held.is_none(), deadline)?;
         let sharing = match held {
@@ -405,13 +464,13 @@ impl Binary {
             declared,
             deadline,
         };
-        let results = self.render_program(addresses, &request)?;
+        let answer = answer(self, &request)?;
         // The analyses as made, before the request shared its structures, serve
         // later requests; what the request shared is its own.
         for (addr, analysis) in made {
             self.derived.analyses.entry(addr).or_insert(analysis);
         }
-        Ok(results)
+        Ok(answer)
     }
 
     /// Runs the call summaries of the whole binary ahead, where threads can
@@ -549,7 +608,12 @@ impl Binary {
     /// declare their parameters. Each analysis goes once its function is
     /// rendered, so that a large request holds only those of the functions
     /// still waiting for callees.
-    fn render_program(&self, addresses: &[u64], request: &Request<'_>) -> Result<Vec<Rendered>> {
+    fn render_program(
+        &self,
+        addresses: &[u64],
+        request: &Request<'_>,
+        see: &See<'_>,
+    ) -> Result<Vec<Rendered>> {
         let image = self.program.image();
         let code: Vec<u64> = addresses
             .iter()
@@ -570,22 +634,11 @@ impl Binary {
             }
             results.lock().expect("results lock")[position] = Some(result);
         };
-        // The analysis of a function, or why it alone has none.
-        let analysis = |addr: u64| -> Result<Result<Analysis>> {
-            if !image.functions.contains_key(&addr) {
-                return Ok(Err(Error::NoFunctionAt(addr)));
-            }
-            match self.shared_one(addr, request) {
-                Err(error) if !matches!(error, Error::Lift { .. } | Error::NoFunctionAt(_)) => {
-                    Err(error)
-                }
-                result => Ok(result),
-            }
-        };
         let render = |position: usize| -> Result<()> {
             let addr = code[position];
-            let (placed, item, callees) = match analysis(addr)? {
+            let (placed, item, callees) = match self.own_analysis(addr, request)? {
                 Ok(analysis) => {
+                    see(addr, &analysis);
                     let callees: Vec<u64> =
                         defined_callees(image, &analysis.ir).into_iter().collect();
                     (
@@ -616,7 +669,8 @@ impl Binary {
                     Ok(analysis) if declared_alone(&analysis.ir) => {
                         definition(&self.program, &analysis.ir)
                     }
-                    Ok(_) => analysis(callee)?
+                    Ok(_) => self
+                        .own_analysis(callee, request)?
                         .ok()
                         .and_then(|analysis| definition(&self.program, &analysis.ir)),
                     Err(_) => None,
@@ -669,6 +723,19 @@ impl Binary {
             == LIFTS_DROPPED_EVERY - 1
         {
             self.program.facts().lifts.clear();
+        }
+    }
+
+    /// The analysis of `addr`, or why this function alone has none.
+    fn own_analysis(&self, addr: u64, request: &Request<'_>) -> Result<Result<Analysis>> {
+        if !self.program.image().functions.contains_key(&addr) {
+            return Ok(Err(Error::NoFunctionAt(addr)));
+        }
+        match self.shared_one(addr, request) {
+            Err(error) if !matches!(error, Error::Lift { .. } | Error::NoFunctionAt(_)) => {
+                Err(error)
+            }
+            result => Ok(result),
         }
     }
 
