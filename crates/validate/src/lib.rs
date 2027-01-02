@@ -2266,6 +2266,9 @@ const PREAMBLE: &str = "(set-option :produce-models true)\n";
 pub enum Strategy {
     /// Word-level reasoning, quick for most rewrites.
     WordLevel,
+    /// Bits for a SAT solver where the query needs no other theory, which settles sums of
+    /// values that are put together from parts.
+    Bits,
     /// Word-level reasoning after bounds propagation, which settles address
     /// arithmetic under masks that ranges keep exact.
     Bounded,
@@ -2282,6 +2285,7 @@ impl Strategy {
                 "(check-sat-using (then simplify solve-eqs (using-params simplify :som true :sort-sums true \
                  :bv-sort-ac true :bv-extract-prop true) reduce-bv-size smt))"
             }
+            Self::Bits => "(check-sat-using qfaufbv)",
             Self::Bounded => {
                 "(check-sat-using (then simplify solve-eqs propagate-bv-bounds simplify \
                  reduce-bv-size smt))"

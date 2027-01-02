@@ -273,7 +273,9 @@ a time, the application is checked as a whole:
   constant an argument, and a tenth of the query's limit. Only a proof is taken. It decides a
   rewrite whose two sides compute the same product and differ in how an operand is found, such as a
   value read from constant data against the value itself.
-- A query that word-level reasoning leaves undecided is asked again over integers, where linear
+- A query that word-level reasoning leaves undecided is first asked again with its words turned into
+  bits for a SAT solver, which proves sums whose halves were computed apart.
+- One that stays undecided is asked again over integers, where linear
   operations keep their exact meaning modulo the width and other operations become unknown
   functions. This decides, for example, quotients recovered from a multiplication by a reciprocal
   and addresses masked to 32 bits. Only proofs are taken from this phase.

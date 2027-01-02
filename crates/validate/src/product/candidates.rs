@@ -420,6 +420,9 @@ pub(super) fn candidates(application: &Application, every: bool) -> (Vec<Candida
             }
         }
     }
+    for pair in range_facts(application) {
+        push(pair);
+    }
     // Where its low bits alone do, a branch that leaves one value may say so of bits that
     // stay within the constant, as those of a flag do.
     for (register, width, constant) in narrow_constants {
@@ -1137,6 +1140,134 @@ fn decided_tests(application: &Application, push: &mut impl FnMut(Candidate)) {
     }
 }
 
+/// What the range of a value must hold for a rewrite that took a constant for it, or left out
+/// a mask or an extension of it: the equation of the two before each assignment of a register
+/// it reads, and how many bits the registers it is computed from hold.
+fn range_facts(application: &Application) -> Vec<Candidate> {
+    let mut simplified = Vec::new();
+    for (old, new) in application.before.iter().zip(&application.after) {
+        for (old, new) in paired(old, new) {
+            for (a, b) in old.operands().into_iter().zip(new.operands()) {
+                simplifications(a, b, &mut simplified);
+            }
+        }
+    }
+    let assignments = |blocks: &[Block]| {
+        let mut found: BTreeMap<RegisterIndex, Vec<Expr>> = BTreeMap::new();
+        for stmt in blocks.iter().flat_map(|block| &block.stmts) {
+            if let StmtKind::Assign { dest, value, .. } = &stmt.kind {
+                let value = kept(value.clone(), dest.width);
+                found.entry(dest.index).or_default().push(value);
+            }
+        }
+        found
+    };
+    let (before, after) = (
+        assignments(&application.before),
+        assignments(&application.after),
+    );
+    let mut facts = Vec::new();
+    let mut computed = BTreeSet::new();
+    for root in simplified {
+        registers_read(&root.0, &mut computed);
+        let mut reached = vec![root];
+        let mut next = 0;
+        while let Some((old, new)) = reached.get(next).cloned() {
+            next += 1;
+            let mut read = BTreeSet::new();
+            registers_read(&old, &mut read);
+            for register in read {
+                let (Some(olds), Some(news)) = (before.get(&register), after.get(&register)) else {
+                    continue;
+                };
+                if olds.len() != news.len() {
+                    continue;
+                }
+                for (a, b) in olds.iter().zip(news) {
+                    let assigned = |expr: &Expr, value: &Expr| {
+                        let values = [(register, value.clone())];
+                        vlk_ir::ir::visit::substitute_values(expr.clone(), &values)
+                    };
+                    let fact = (assigned(&old, a), assigned(&new, b));
+                    if reached.len() < RANGE_FACTS
+                        && nodes(&fact.0) <= RANGE_NODES
+                        && !reached.contains(&fact)
+                    {
+                        reached.push(fact);
+                    }
+                }
+            }
+        }
+        facts.extend(reached);
+    }
+    if facts.is_empty() {
+        return facts;
+    }
+    let mut left: Vec<RegisterIndex> = computed.iter().copied().collect();
+    while let Some(register) = left.pop() {
+        for value in before.get(&register).into_iter().flatten() {
+            let mut read = BTreeSet::new();
+            registers_read(value, &mut read);
+            left.extend(
+                read.into_iter()
+                    .filter(|&register| computed.insert(register)),
+            );
+        }
+    }
+    for (register, bits) in settable_on_entry(application) {
+        if computed.contains(&register) {
+            let bits = u64::from(64 - bits.leading_zeros());
+            let high = Expr::bin(
+                vlk_ir::ir::BinOp::Shr,
+                Expr::reg(register, 64),
+                Expr::number(bits),
+            );
+            facts.push((high.clone(), Expr::number(0)));
+            facts.push((Expr::number(0), high));
+        }
+    }
+    facts
+}
+
+/// The equations [`range_facts`] follows from one place, and how large they may become.
+const RANGE_FACTS: usize = 12;
+const RANGE_NODES: usize = 24;
+
+/// The parts of `old` for which `new` has a constant, or what they mask or extend.
+fn simplifications(old: &Expr, new: &Expr, found: &mut Vec<Candidate>) {
+    if old == new {
+        return;
+    }
+    let inner = match old {
+        Expr::SignExtend { value, .. } => Some(&**value),
+        Expr::Bin {
+            op: vlk_ir::ir::BinOp::And,
+            lhs,
+            rhs,
+            ..
+        } if matches!(**rhs, Expr::Const(..)) => Some(&**lhs),
+        _ => None,
+    };
+    if matches!(new, Expr::Const(..)) && !matches!(old, Expr::Const(..)) || inner == Some(new) {
+        let pair = (old.clone(), new.clone());
+        if !found.contains(&pair) {
+            found.push(pair);
+        }
+        return;
+    }
+    let children = |expr| {
+        vlk_ir::ir::visit::children(expr)
+            .into_iter()
+            .collect::<Vec<_>>()
+    };
+    let (a, b) = (children(old), children(new));
+    if std::mem::discriminant(old) == std::mem::discriminant(new) && a.len() == b.len() {
+        for (a, b) in a.into_iter().zip(b) {
+            simplifications(a, b, found);
+        }
+    }
+}
+
 /// The low bits that hold one value on every way into some block, as those of the counter of an
 /// unrolled loop do, of `registers` and those they are computed from: how many and the value.
 fn low_bits(
@@ -1368,13 +1499,25 @@ fn settable(expr: &Expr, bounds: &BTreeMap<RegisterIndex, u64>) -> u64 {
         } => settable(lhs, bounds) & settable(rhs, bounds),
         Expr::Select(select) => settable(&select.then, bounds) | settable(&select.els, bounds),
         Expr::Bin {
-            op: BinOp::Mul,
+            op: op @ (BinOp::Mul | BinOp::Add),
             lhs,
             rhs,
             ..
-        } => settable(lhs, bounds)
-            .checked_mul(settable(rhs, bounds))
-            .map_or(u64::MAX, |most| mask(64 - most.leading_zeros())),
+        } => {
+            let (lhs, rhs) = (settable(lhs, bounds), settable(rhs, bounds));
+            let most = if *op == BinOp::Mul {
+                lhs.checked_mul(rhs)
+            } else {
+                lhs.checked_add(rhs)
+            };
+            most.map_or(u64::MAX, |most| mask(64 - most.leading_zeros()))
+        }
+        Expr::Bin {
+            op: BinOp::Shr,
+            lhs,
+            rhs,
+            ..
+        } if let Expr::Const(places @ ..64, _) = **rhs => settable(lhs, bounds) >> places,
         Expr::Bin {
             op: BinOp::ModU,
             rhs,

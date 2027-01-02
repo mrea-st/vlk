@@ -24,7 +24,7 @@ passes::deobfuscation::dispatcher	0	0	10
 passes::division::recover_divisions	0	16	4
 passes::frame::drop_dead_frame_stores	17	2	60
 passes::frame::elide_callee_saves	12	1	137
-passes::frame_objects::place	0	0	6932
+passes::frame_objects::place	0	0	6943
 passes::frame_slots::name_addresses	1	0	95
 passes::frame_slots::settle	87	76	137
 passes::induction::count_stepped_loops	0	3	0

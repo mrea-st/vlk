@@ -864,9 +864,10 @@ fn check_each_model(
 
 /// Each stronger strategy is for what the ones before leave undecided. Replies
 /// are kept, so a stage asks again only what was undecided.
-fn strategies(rlimit: u64, bounded_rlimit: u64) -> [(Strategy, u64); 3] {
+fn strategies(rlimit: u64, bounded_rlimit: u64) -> [(Strategy, u64); 4] {
     [
         (Strategy::WordLevel, rlimit),
+        (Strategy::Bits, rlimit),
         (Strategy::Integer, rlimit),
         (Strategy::Bounded, bounded_rlimit),
     ]
@@ -875,7 +876,7 @@ fn strategies(rlimit: u64, bounded_rlimit: u64) -> [(Strategy, u64); 3] {
 /// Most applications are proved with a tenth of the limits, and a query undecided
 /// with them mostly stays so with all; only an application left unproved gets the
 /// whole limits.
-fn tenth(rlimit: u64, bounded_rlimit: u64) -> [(Strategy, u64); 3] {
+fn tenth(rlimit: u64, bounded_rlimit: u64) -> [(Strategy, u64); 4] {
     strategies(rlimit, bounded_rlimit).map(|(strategy, limit)| (strategy, limit / 10))
 }
 

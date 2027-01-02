@@ -72,11 +72,11 @@ pub struct Stats {
     /// Passes of the invariant inference over every edge.
     pub rounds: usize,
     /// Queries, undecided answers and seconds, by strategy: word-level,
-    /// bounded, Horn, integer, and the states found with guessed inputs,
-    /// undecided when none is.
-    pub queries: [usize; 5],
-    pub undecided: [usize; 5],
-    pub seconds: [f64; 5],
+    /// bounded, Horn, integer, the states found with guessed inputs, undecided
+    /// when none is, and bits.
+    pub queries: [usize; 6],
+    pub undecided: [usize; 6],
+    pub seconds: [f64; 6],
     /// The work z3 counted against the queries' resource limits, which
     /// is the same on any machine.
     pub units: u64,
@@ -324,6 +324,7 @@ impl Solver {
             Strategy::WordLevel => 0,
             Strategy::Bounded => 1,
             Strategy::Integer => 3,
+            Strategy::Bits => 5,
         };
         self.stats.queries[kind] += 1;
         self.stats.seconds[kind] += started.elapsed().as_secs_f64();
