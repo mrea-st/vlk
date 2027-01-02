@@ -422,6 +422,53 @@ fn windows_programs_are_recovered_with_the_imports_they_resolve() {
     }
 }
 
+/// A file packed by UPX whose header is gone is left to its own code: the decoders pass bits
+/// in the carry, and the code after them sets the protection of the image's headers.
+#[test]
+fn files_packed_by_upx_without_their_header_are_recovered() {
+    let directory = common::root().join("tests/data/upx");
+    let scratch = common::scratch("upx-header");
+    for architecture in ["x86_64", "i386"] {
+        let reference = Binary::open(&directory.join(format!("{architecture}.reference.exe")))
+            .expect("opening the original program");
+        for method in ["nrv2b", "nrv2d", "nrv2e", "lzma"] {
+            let name = format!("{architecture}.{method}.filter49.exe");
+            let mut packed = fs::read(directory.join(&name)).unwrap();
+            let header = (packed.windows(4).position(|bytes| bytes == b"UPX!")).unwrap();
+            packed[header..header + 32].fill(0);
+            let input = scratch.join(&name);
+            fs::write(&input, packed).unwrap();
+
+            let error = Binary::open(&input)
+                .err()
+                .expect("the decoder needs the header");
+            assert!(error.to_string().contains("UPX"), "{name}: {error}");
+            let recovered = Binary::open_with(&input, &unpack_options(unpack::Options::default()))
+                .unwrap_or_else(|error| panic!("{name}: {error}"));
+            let report = recovered.unpacking().expect("unpack report");
+            assert_eq!(report.stop_reason, "written code reached", "{name}");
+            let original = reference.image();
+            assert_eq!(recovered.image().entry, original.entry, "{name}");
+            let imports = &recovered.image().qualified_imports;
+            for (slot, import) in &original.qualified_imports {
+                let found = imports.get(slot).map(|name| name.to_lowercase());
+                assert_eq!(found, Some(import.to_lowercase()), "{name}: {slot:x}");
+            }
+            for section in original
+                .sections
+                .iter()
+                .filter(|section| section.executable)
+            {
+                let bytes = original.bytes_from(section.vaddr, section.size).unwrap();
+                let found = recovered
+                    .image()
+                    .read_vaddr(section.vaddr, bytes.len() as u64);
+                assert!(found == Some(bytes), "{name}: {}", section.name);
+            }
+        }
+    }
+}
+
 #[test]
 fn code_a_windows_program_runs_from_allocated_memory_is_followed() {
     let directory = common::scratch("windows-stage");

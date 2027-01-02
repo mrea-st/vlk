@@ -7,7 +7,7 @@ use vlk_base::target::{Format, Isa};
 use vlk_loader::loader::{Image, Section};
 use vlk_program::program::Program;
 
-const MAX_STEP_LIMIT: usize = 10_000_000;
+const MAX_STEP_LIMIT: usize = 1_000_000_000;
 const MAX_MEMORY_LIMIT: usize = 256 << 20;
 const MAX_TIME_LIMIT_MS: u64 = 60_000;
 const PAGE_SIZE: u64 = 4096;
@@ -30,7 +30,7 @@ impl Default for Options {
     fn default() -> Self {
         Self {
             stop_address: None,
-            step_limit: 1_000_000,
+            step_limit: 200_000_000,
             memory_limit: 64 << 20,
             time_limit_ms: None,
         }

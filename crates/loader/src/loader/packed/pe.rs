@@ -139,6 +139,8 @@ fn copy(bytes: &mut [u8], offset: usize, source: &[u8]) -> Result<(), DecodeErro
     Ok(())
 }
 
+/// Restores the import tables. The names are put one after another from `names`, or, if that is
+/// zero, where the image says already.
 fn imports(
     image: &mut [u8],
     source: &[u8],
@@ -159,6 +161,7 @@ fn imports(
         Name { thunk: usize, name: &'input [u8] },
         Ordinal { thunk: usize, ordinal: u64 },
     }
+    let in_place = names == 0;
     let mut functions = Vec::new();
     loop {
         let library = number(source, position, 4)?;
@@ -176,11 +179,15 @@ fn imports(
         position += 4;
         slice(image, thunk, header.word)?;
         let library = string(packed_imports, library)?;
-        let names_offset = image_offset(names, base)?;
-        copy(image, names_offset, library)?;
-        put(image, descriptor + 12, names as u64, 4)?;
+        if in_place {
+            let place = image_offset(number(image, descriptor + 12, 4)?, base)?;
+            copy(image, place, library)?;
+        } else {
+            copy(image, image_offset(names, base)?, library)?;
+            put(image, descriptor + 12, names as u64, 4)?;
+            names += library.len();
+        }
         put(image, descriptor + 16, (thunk + base) as u64, 4)?;
-        names += library.len();
         loop {
             let kind = number(source, position, 1)?;
             position += 1;
@@ -211,6 +218,10 @@ fn imports(
     }
     for import in functions {
         match import {
+            Import::Name { thunk, name } if in_place => {
+                let place = image_offset(number(image, thunk, header.word)?, base)?;
+                copy(image, place + 2, name)?;
+            }
             Import::Name { thunk, name } => {
                 names = (names + 1) & !1;
                 let offset = image_offset(names, base)?;
@@ -228,13 +239,151 @@ fn imports(
     Ok(position)
 }
 
+/// The address of a directory of the packed file, and what its section has from there on.
+fn packed_directory<'a>(
+    bytes: &'a [u8],
+    packed: &Header,
+    index: usize,
+) -> Result<(usize, &'a [u8]), DecodeError> {
+    let address = number(bytes, packed.directories + index * 8, 4)?;
+    for section in &packed.sections {
+        if let Some(inside) = address.checked_sub(section.address)
+            && inside < section.size
+        {
+            let found = slice(bytes, section.offset + inside, section.size - inside)?;
+            return Ok((address, found));
+        }
+    }
+    Err(DecodeError::invalid(
+        address,
+        "packed PE directory is outside sections",
+    ))
+}
+
+/// Puts the export `table`, which the packer moved to `address`, back to `original`.
+fn restore_exports(
+    image: &mut [u8],
+    table: &[u8],
+    address: usize,
+    original: usize,
+    base: usize,
+) -> Result<(), DecodeError> {
+    let place = image_offset(original, base)?;
+    copy(image, place, table)?;
+    let inside = |value: usize| value.checked_sub(address).filter(|at| *at < table.len());
+    let mut moved = |field: usize| match inside(number(table, field, 4)?) {
+        Some(at) => put(image, place + field, (original + at) as u64, 4),
+        None => Ok(()),
+    };
+    for field in [12, 28, 32, 36] {
+        moved(field)?;
+    }
+    // A function inside the table is the name of one in another library.
+    for (count, entries) in [(20, 28), (24, 32)] {
+        let Some(start) = inside(number(table, entries, 4)?) else {
+            continue;
+        };
+        let count = number(table, count, 4)?;
+        if count > (table.len() - start) / 4 {
+            return Err(DecodeError::invalid(start, "PE export table is cut off"));
+        }
+        for index in 0..count {
+            moved(start + index * 4)?;
+        }
+    }
+    Ok(())
+}
+
+const GROUP_ICON: usize = 14;
+
+/// The resources that the packed file shows to the system. Those that the packer left as they
+/// were follow their directories, each after its original address.
+struct Resources<'a> {
+    packed: &'a [u8],
+    /// The address of the directories in the packed file.
+    address: usize,
+    base: usize,
+    /// Where the directories belong in the image.
+    place: usize,
+    /// How many more entries fit in the directories.
+    entries: usize,
+    /// How many pictures the first icon had, if the packer left only one.
+    pictures: u64,
+}
+
+impl Resources<'_> {
+    /// Restores the directory at `offset` and all below it. There are three levels, of which the
+    /// first has the kinds of resources.
+    fn restore(
+        &mut self,
+        image: &mut [u8],
+        offset: usize,
+        level: usize,
+        kind: usize,
+    ) -> Result<(), DecodeError> {
+        let count = number(self.packed, offset + 12, 2)? + number(self.packed, offset + 14, 2)?;
+        let Some(left) = self.entries.checked_sub(count) else {
+            return Err(DecodeError::invalid(offset, "too many PE resource entries"));
+        };
+        self.entries = left;
+        let directory = slice(self.packed, offset, 16 + count * 8)?;
+        copy(image, self.place + offset, directory)?;
+        for entry in directory[16..].as_chunks::<8>().0 {
+            let (name, below) = (number(entry, 0, 4)?, number(entry, 4, 4)?);
+            let kind = if level == 1 { name } else { kind };
+            match below.checked_sub(1 << 31) {
+                Some(below) if level < 3 => self.restore(image, below, level + 1, kind)?,
+                Some(_) => return Err(DecodeError::invalid(offset, "too deep PE resources")),
+                None => self.restore_data(image, below, kind)?,
+            }
+        }
+        Ok(())
+    }
+
+    fn restore_data(
+        &mut self,
+        image: &mut [u8],
+        offset: usize,
+        kind: usize,
+    ) -> Result<(), DecodeError> {
+        let entry = slice(self.packed, offset, 16)?;
+        copy(image, self.place + offset, entry)?;
+        let data = number(entry, 0, 4)?.checked_sub(self.address);
+        let Some(data) = data.filter(|data| *data < self.packed.len()) else {
+            // It was packed with the rest of the image.
+            return Ok(());
+        };
+        let Some(before) = data.checked_sub(4) else {
+            return Err(DecodeError::invalid(
+                offset,
+                "PE resource without an address",
+            ));
+        };
+        let address = number(self.packed, before, 4)?;
+        let place = image_offset(address, self.base)?;
+        put(image, self.place + offset, address as u64, 4)?;
+        copy(
+            image,
+            place,
+            slice(self.packed, data, number(entry, 4, 4)?)?,
+        )?;
+        if kind == GROUP_ICON && self.pictures != 0 {
+            put(image, place + 4, std::mem::take(&mut self.pictures), 2)?;
+        }
+        Ok(())
+    }
+}
+
+/// Adds the addresses of the image to the fields that the list at `position` names, and rebuilds
+/// the relocation table. Returns the end of the list and the size of the table, which has none of
+/// the padding between the blocks of the original one.
 fn relocations(
     image: &mut [u8],
     source: &[u8],
     header: &Header,
     base: usize,
     mut position: usize,
-) -> Result<usize, DecodeError> {
+) -> Result<(usize, usize), DecodeError> {
     let image_base = word(
         source,
         header.optional + if header.word == 8 { 24 } else { 28 },
@@ -259,6 +408,10 @@ fn relocations(
             let low_bits = number(source, position, 2)?;
             delta = ((delta & 15) << 16) | low_bits;
             position += 2;
+            if delta == 0 {
+                delta = number(source, position, 4)?;
+                position += 4;
+            }
         }
         let Some(next) = offset.checked_add(delta) else {
             return Err(DecodeError::invalid(
@@ -278,16 +431,11 @@ fn relocations(
                 "overlapping PE base relocations".to_owned(),
             ));
         }
-        slice(image, start, header.word)?;
         previous_end = start + header.word;
-        let table_bytes = slice(source, start, header.word)?;
-        let relative = crate::loader::image_reads::unsigned(table_bytes, false);
-        let Some(value) = address_base.checked_add(relative) else {
-            return Err(DecodeError::invalid(start, "PE relocated address overflow"));
-        };
-        if header.word == 4 && value > u64::from(u32::MAX) {
-            return Err(DecodeError::invalid(start, "PE relocation exceeds 32 bits"));
-        }
+        let field = slice(image, start, header.word)?;
+        let relative = crate::loader::image_reads::unsigned(field, false);
+        // An address before the image is less than zero here.
+        let value = address_base.wrapping_add(relative);
         put(image, start, value, header.word)?;
         let address = start + base;
         let kind = if header.word == 8 { 10 } else { 3 };
@@ -309,14 +457,15 @@ fn relocations(
             table.extend_from_slice(&entry.to_le_bytes());
         }
     }
-    if table.len() != size {
-        return Err(DecodeError::Unsupported(
-            "PE relocation block layout".to_owned(),
+    if table.len() > size {
+        return Err(DecodeError::invalid(
+            directory,
+            "PE relocation table does not fit",
         ));
     }
     let table_offset = image_offset(directory, base)?;
     copy(image, table_offset, &table)?;
-    Ok(position)
+    Ok((position, table.len()))
 }
 
 pub(super) fn unpack(bytes: &[u8]) -> Result<Vec<u8>, DecodeError> {
@@ -330,27 +479,34 @@ pub(super) fn unpack(bytes: &[u8]) -> Result<Vec<u8>, DecodeError> {
         .iter()
         .map(|section| section.offset + section.size)
         .max();
-    if packed_end != Some(bytes.len()) {
-        return Err(DecodeError::Unsupported("PE file overlay".to_owned()));
-    }
+    // What follows the sections was not packed.
+    let overlay = &bytes[packed_end.unwrap_or_default()..];
     let offset = locate(bytes, &packed)?;
     let pack = slice(bytes, offset, 32)?;
     let (decoded, file_size) = decode_payload(bytes, offset, pack, &packed)?;
-    let original_offset = number(&decoded, decoded.len() - 4, 4)?;
-    let original = header(&decoded, original_offset)?;
+    rebuild(
+        bytes, &packed, pe_offset, pack, overlay, &decoded, file_size,
+    )
+}
+
+/// The original file, of which `decoded` has the image, the headers and what the packer wrote down
+/// to restore the tables.
+fn rebuild(
+    bytes: &[u8],
+    packed: &Header,
+    pe_offset: usize,
+    pack: &[u8],
+    overlay: &[u8],
+    decoded: &[u8],
+    file_size: usize,
+) -> Result<Vec<u8>, DecodeError> {
+    let original_offset = number(decoded, decoded.len() - 4, 4)?;
+    let original = header(decoded, original_offset)?;
     if packed.machine != original.machine {
         return Err(DecodeError::invalid(
             original_offset,
             "recovered PE machine differs",
         ));
-    }
-    for index in [2, 4, 9, 10, 11, 13, 14] {
-        let directory_size = number(&decoded, original.directories + index * 8, 4)?;
-        if directory_size != 0 {
-            return Err(DecodeError::Unsupported(format!(
-                "PE directory {index} reconstruction"
-            )));
-        }
     }
     let Some(first) = packed.sections.first() else {
         return Err(DecodeError::invalid(
@@ -360,16 +516,16 @@ pub(super) fn unpack(bytes: &[u8]) -> Result<Vec<u8>, DecodeError> {
     };
     let base = first.address;
     let mut image = decoded[..original_offset].to_vec();
-    let code = number(&decoded, original.optional + 20, 4)?;
-    let code_size = number(&decoded, original.optional + 4, 4)?;
+    let code = number(decoded, original.optional + 20, 4)?;
+    let code_size = number(decoded, original.optional + 4, 4)?;
     if code != base || code_size > image.len() {
         return Err(DecodeError::Unsupported("PE code filter range".to_owned()));
     }
-    filter::decode(&mut image[..code_size], pack[28], pack[29])?;
-    restore_tables(
+    filter::decode(&mut image[..code_size], pack[28], pack[29], true)?;
+    let relocation_size = restore_tables(
         bytes,
-        &decoded,
-        &packed,
+        decoded,
+        packed,
         &original,
         original_offset,
         base,
@@ -379,20 +535,35 @@ pub(super) fn unpack(bytes: &[u8]) -> Result<Vec<u8>, DecodeError> {
     let mut output = vec![0; file_size];
     let header_bytes = slice(bytes, 0, pe_offset)?;
     copy(&mut output, 0, header_bytes)?;
-    let bytes = slice(&decoded, original_offset, header_size)?;
+    let bytes = slice(decoded, original_offset, header_size)?;
     copy(&mut output, pe_offset, bytes)?;
-    for index in [6, 12] {
-        let offset = pe_offset + original.directories - original_offset + index * 8;
-        put(&mut output, offset, 0, 8)?;
+    // The checksum, the times of bound libraries and the range of the import addresses do not hold
+    // for the recovered file.
+    let headers = pe_offset + original.optional - original_offset;
+    let directories = headers + original.directories - original.optional;
+    for (offset, width) in [
+        (headers + 64, 4),
+        (directories + 88, 8),
+        (directories + 96, 8),
+    ] {
+        put(&mut output, offset, 0, width)?;
     }
-    copy_sections(
+    put(&mut output, directories + 44, relocation_size as u64, 4)?;
+    let end = copy_sections(
         &mut output,
         &image,
         &original.sections,
         base,
         pe_offset + header_size,
-        file_size,
     )?;
+    if end + overlay.len() < file_size {
+        return Err(DecodeError::invalid(
+            bytes.len(),
+            "PE file overlay is cut off",
+        ));
+    }
+    output.truncate(end);
+    output.extend_from_slice(overlay);
     Ok(output)
 }
 
@@ -402,12 +573,6 @@ fn decode_payload(
     pack: &[u8],
     packed: &Header,
 ) -> Result<(Vec<u8>, usize), DecodeError> {
-    if !matches!(pack[28], 0 | 0x26 | 0x46 | 0x49) {
-        return Err(DecodeError::Unsupported(format!(
-            "PE branch filter 0x{:02x}",
-            pack[28]
-        )));
-    }
     if pack[30] != 0 {
         return Err(DecodeError::Unsupported(format!(
             "UPX PackHeader parameter at byte 30: 0x{:02x}",
@@ -457,7 +622,7 @@ fn decode_payload(
 
 /// Rebuilds the import and relocation tables of `image` from the recovery
 /// data that follows the original headers in `decoded`, and checks that the
-/// tables and the data end where the layout says.
+/// tables and the data end where the layout says. Returns the size of the relocation table.
 fn restore_tables(
     bytes: &[u8],
     decoded: &[u8],
@@ -466,7 +631,7 @@ fn restore_tables(
     original_offset: usize,
     base: usize,
     image: &mut [u8],
-) -> Result<(), DecodeError> {
+) -> Result<usize, DecodeError> {
     let mut footer = original.end;
     let mut imports_end = None;
     let import_directory_size = number(decoded, original.directories + 8, 4)?;
@@ -474,19 +639,7 @@ fn restore_tables(
         let imports_offset = number(decoded, footer, 4)?;
         let names = number(decoded, footer + 4, 4)?;
         footer += 8;
-        let address = number(bytes, packed.directories + 8, 4)?;
-        let Some(section) = packed
-            .sections
-            .iter()
-            .find(|section| address >= section.address && address - section.address < section.size)
-        else {
-            return Err(DecodeError::invalid(
-                address,
-                "packed PE import directory is outside sections",
-            ));
-        };
-        let start = section.offset + address - section.address;
-        let packed_imports = slice(bytes, start, section.size - (address - section.address))?;
+        let (_, packed_imports) = packed_directory(bytes, packed, 1)?;
         let new_imports_end = imports(
             image,
             decoded,
@@ -498,8 +651,8 @@ fn restore_tables(
         )?;
         imports_end = Some(new_imports_end);
     }
-    let relocation_directory_size = number(decoded, original.directories + 40, 4)?;
-    if relocation_directory_size != 0 {
+    let mut relocation_size = number(decoded, original.directories + 44, 4)?;
+    if number(decoded, original.directories + 40, 4)? != 0 {
         let relocations_offset = number(decoded, footer, 4)?;
         if imports_end.is_some_and(|end| end != relocations_offset) {
             return Err(DecodeError::invalid(
@@ -514,7 +667,8 @@ fn restore_tables(
             ));
         }
         footer += 5;
-        let end = relocations(image, decoded, original, base, relocations_offset)?;
+        let (end, size) = relocations(image, decoded, original, base, relocations_offset)?;
+        relocation_size = size;
         if end != original_offset {
             return Err(DecodeError::invalid(
                 end,
@@ -527,28 +681,49 @@ fn restore_tables(
             "PE import table end mismatch",
         ));
     }
+    let exports = number(decoded, original.directories, 4)?;
+    if exports != 0 && exports != number(bytes, packed.directories, 4)? {
+        let size = number(decoded, original.directories + 4, 4)?;
+        let (address, table) = packed_directory(bytes, packed, 0)?;
+        restore_exports(image, slice(table, 0, size)?, address, exports, base)?;
+    }
+    let resources = number(decoded, original.directories + 20, 4)?;
+    if resources != 0 && number(bytes, packed.directories + 20, 4)? != 0 {
+        let pictures = word(decoded, footer, 2)?;
+        footer += 2;
+        let place = image_offset(number(decoded, original.directories + 16, 4)?, base)?;
+        let (address, packed_resources) = packed_directory(bytes, packed, 2)?;
+        Resources {
+            packed: packed_resources,
+            address,
+            base,
+            place,
+            entries: packed_resources.len() / 8,
+            pictures,
+        }
+        .restore(image, 0, 1, 0)?;
+    }
     if footer != decoded.len() - 4 {
         return Err(DecodeError::Unsupported(
             "PE recovery metadata layout".to_owned(),
         ));
     }
-    Ok(())
+    Ok(relocation_size)
 }
 
 /// Copies each section of the original file from `image` to its place in
-/// `output`. The sections must follow the headers in order and end with the
-/// file.
+/// `output`, and returns the end of the last. The sections must follow the
+/// headers in order.
 fn copy_sections(
     output: &mut [u8],
     image: &[u8],
     sections: &[Section],
     base: usize,
     headers_end: usize,
-    file_size: usize,
-) -> Result<(), DecodeError> {
+) -> Result<usize, DecodeError> {
     let mut end = headers_end;
-    for section in sections {
-        if section.offset < end || section.offset + section.size > file_size {
+    for section in sections.iter().filter(|section| section.size != 0) {
+        if section.offset < end || section.offset + section.size > output.len() {
             return Err(DecodeError::Unsupported(
                 "overlapping or unordered PE sections".to_owned(),
             ));
@@ -559,10 +734,7 @@ fn copy_sections(
         copy(output, section.offset, bytes)?;
         end = section.offset + section.size;
     }
-    if end != file_size {
-        return Err(DecodeError::Unsupported("PE file overlay".to_owned()));
-    }
-    Ok(())
+    Ok(end)
 }
 
 #[cfg(kani)]
@@ -683,6 +855,57 @@ mod proofs {
             );
             assert!(header.directories < header.end);
             kani::cover!(header.word == 8, "a PE32+ header is read");
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The checksums of a file made to do harm are right, so what they cover can be anything.
+    #[test]
+    fn damaged_recovery_data_does_not_panic() {
+        let directory = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
+            .join("tests/data/upx");
+        let mut state = 0x9e37_79b9_7f4a_7c15u64;
+        let mut random = |end: usize| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state >> 16) as usize % end
+        };
+        for name in ["x86_64.icons1", "x86_64.icons2", "i386.icons1"] {
+            let bytes = std::fs::read(directory.join(format!("library.{name}.dll"))).unwrap();
+            let pe_offset = number(&bytes, 60, 4).unwrap();
+            let packed = header(&bytes, pe_offset).unwrap();
+            let offset = locate(&bytes, &packed).unwrap();
+            let pack = slice(&bytes, offset, 32).unwrap();
+            let (decoded, size) = decode_payload(&bytes, offset, pack, &packed).unwrap();
+            let rebuild = |bytes: &[u8], decoded: &[u8]| {
+                let packed = header(bytes, pe_offset)?;
+                rebuild(bytes, &packed, pe_offset, pack, &[], decoded, size - 21)
+            };
+            assert!(rebuild(&bytes, &decoded).is_ok());
+            let headers = number(&decoded, decoded.len() - 4, 4).unwrap();
+            let payload = offset + 32 + number(pack, 20, 4).unwrap();
+            let mut recovered = 0;
+            for _ in 0..20_000 {
+                let (mut bytes, mut decoded) = (bytes.clone(), decoded.clone());
+                for _ in 0..1 + random(3) {
+                    let data = match random(4) {
+                        0 => &mut bytes[payload..],
+                        1 => &mut bytes[pe_offset..offset],
+                        _ => &mut decoded[headers - 200..],
+                    };
+                    let value = [0, 1, 0xff, 0x7fff_ffff, 0x8000_0000, u32::MAX, 0x2000][random(7)];
+                    let width = [1, 2, 4][random(3)];
+                    let at = random(data.len() - 4);
+                    data[at..at + width].copy_from_slice(&value.to_le_bytes()[..width]);
+                }
+                recovered += usize::from(rebuild(&bytes, &decoded).is_ok());
+            }
+            assert!(recovered > 1000, "{name}: only {recovered} were accepted");
         }
     }
 }

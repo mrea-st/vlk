@@ -416,8 +416,10 @@ vlk --unpack --unpack-at 0x401200 -D packed.elf main
 ```
 
 Unpacking supports Linux ELF on x86-64, i386 and AArch64, and Windows PE on x86-64 and i386.
-Emulation stops before executing an address written during the run, or before the mapped
-`--unpack-at` address. The report gives entry, stop address, steps, reason, mapped, written
+Emulation stops before a jump to code written during the run, or before the mapped
+`--unpack-at` address. Restored functions that are called before that jump, such as thread-local
+storage callbacks, run first for up to 65,536 IR statements; where no jump follows, emulation
+stops at the first such call. The report gives entry, stop address, steps, reason, mapped, written
 and executed regions, and `newEntry` when written code or the requested address is reached;
 otherwise it reports `no unpacking observed`. The CLI prints it to standard error, and
 `--save-unpacked` writes the rebuilt image, in the input's format, to a new path. JavaScript,
@@ -426,13 +428,13 @@ MCP and `--serve` expose it as `b.unpacking`; limits go in the `unpack` option:
 ```js
 const b = vlk.open("packed.elf", {
   cache: false,
-  unpack: {stepLimit: 1000000, memoryLimit: 67108864, timeLimitMs: 5000}
+  unpack: {stepLimit: 200000000, memoryLimit: 67108864, timeLimitMs: 5000}
 });
 JSON.stringify(b.unpacking, null, 2);
 ```
 
-`stopAddress` and `timeLimitMs` are optional. Defaults are 1,000,000 IR statements and 64 MiB of
-written and saved bytes, with no time limit; maximums are 10,000,000 IR statements, 256 MiB and
+`stopAddress` and `timeLimitMs` are optional. Defaults are 200,000,000 IR statements and 64 MiB of
+written and saved bytes, with no time limit; maximums are 1,000,000,000 IR statements, 256 MiB and
 60,000 milliseconds.
 
 An ELF rebuild keeps the input's load regions with emulation's writes applied, and adds
@@ -441,12 +443,12 @@ sections succeed whatever their protection.
 
 A PE runs in the modeled process with calls skipped: `LoadLibraryA/W` gives any library a
 modeled image, `GetProcAddress` gives any name its own address there, and `VirtualProtect` on
-an image section succeeds. Modeled libraries list every function with a known prototype, so
+an image section or the headers succeeds. Modeled libraries list every function with a known prototype, so
 import lookup by [hashed export names](API_HASHES.md) works. The rebuilt PE keeps the headers
 and sections with memory's final bytes and uses the stop address as entry point. Words holding
 addresses of modeled functions become entries of an import table in a separate `.idata`
 section, so recovered code calls imports by name; without header room for that section, the
-words stay as they are. A signature directory that pointed past the last section is cleared.
+last section grows to hold the table. Functions looked up by number stay imports by number. A signature directory that pointed past the last section is cleared.
 
 Code copied into `VirtualAlloc` memory runs from there, and emulation stops at the first
 written address reached in the image; the allocation is not part of the output. If control

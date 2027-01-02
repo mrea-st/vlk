@@ -23,7 +23,7 @@ use vlk_base::target::Isa;
 use vlk_ir::ir::semantics;
 use vlk_ir::ir::{Block, Call, CallOutput, Cond, Expr, ReturnInstruction, Select, Stmt, StmtKind};
 use vlk_loader::loader::Image;
-use vlk_program::program::{Code, Program};
+use vlk_program::program::{Code, FLAGS, Program};
 use vlk_smt::smt;
 use vlk_types::types::CallKind;
 
@@ -67,8 +67,8 @@ impl Cursor {
     }
 }
 
-/// The code lifted so far, by address, which the states of one search share.
-type Lifted = Rc<RefCell<BTreeMap<u64, Arc<Code>>>>;
+/// The code lifted so far, by address and whether its flags are read after it, which the states of one search share.
+type Lifted = Rc<RefCell<BTreeMap<(u64, bool), Arc<Code>>>>;
 
 #[derive(Clone)]
 struct ReturnFrame {
@@ -230,7 +230,7 @@ impl State {
         }
         let address = binary.find_address(start)?;
         let lifted = Lifted::default();
-        let code = lift(&lifted, binary.program(), address)?;
+        let code = lift(&lifted, binary.program(), address, false)?;
         let tls_base = match &options.tls_base {
             Some(word) => Some(word.value()?),
             None => None,
@@ -1303,7 +1303,7 @@ impl State {
                 }],
             }]))
         } else {
-            lift(&self.lifted, binary.program(), target)?
+            lift(&self.lifted, binary.program(), target, self.returns_flags())?
         };
         self.cursor = Cursor::new(code);
         Ok(())
@@ -1926,20 +1926,33 @@ fn memory_failure(memory: &Memory<'_>) -> Error {
     invalid(fault.map_or_else(|| "invalid memory access".to_owned(), |fault| fault.message))
 }
 
-fn lift(lifted: &Lifted, program: &Program, address: u64) -> Result<Arc<Code>> {
-    if let Some(code) = lifted.borrow().get(&address) {
+fn lift(
+    lifted: &Lifted,
+    program: &Program,
+    address: u64,
+    returns_flags: bool,
+) -> Result<Arc<Code>> {
+    if let Some(code) = lifted.borrow().get(&(address, returns_flags)) {
         return Ok(Arc::clone(code));
     }
     let ends = FxHashSet::default();
     let size = crate::eval::emulation::runner::code_range(program.image(), address, &ends)
         .map_err(invalid)?;
-    let code = vlk_analysis::lift::code_for_execution(program, address, size, &ends)
+    let code = vlk_analysis::lift::code_for_execution(program, address, size, &ends, returns_flags)
         .map_err(|error| invalid(format!("cannot lift 0x{address:x}: {error}")))?;
-    lifted.borrow_mut().insert(address, Arc::clone(&code));
+    lifted
+        .borrow_mut()
+        .insert((address, returns_flags), Arc::clone(&code));
     Ok(code)
 }
 
 impl State {
+    /// Whether the caller reads the flags that the function leaves.
+    fn returns_flags(&self) -> bool {
+        let caller = self.returns.last();
+        caller.is_some_and(|frame| frame.cursor.code.reads_returned_flags)
+    }
+
     fn call(
         &mut self,
         binary: &dyn crate::emulation::Executable,
@@ -1951,6 +1964,11 @@ impl State {
     ) -> Evaluation<()> {
         if kind == CallKind::Syscall {
             return Err(invalid("unsupported symbolic system call").into());
+        }
+        if kind != CallKind::Tail && self.cursor.code.reads_returned_flags {
+            for register in &FLAGS {
+                self.registers.remove(register);
+            }
         }
         let image = binary.image();
         let library = Rc::clone(&self.cxx);
@@ -2000,7 +2018,11 @@ impl State {
             }
             return self.modelled_call(binary, name, convention, kind, outputs);
         }
-        let code = lift(&self.lifted, binary.program(), target)?;
+        let returns_flags = match kind {
+            CallKind::Tail => self.returns_flags(),
+            _ => self.cursor.code.reads_returned_flags,
+        };
+        let code = lift(&self.lifted, binary.program(), target, returns_flags)?;
         if let Some(observations) = &self.branch_observations {
             record_branches(observations, &code.blocks);
         }
@@ -2211,10 +2233,15 @@ impl State {
         for output in &frame.outputs {
             outputs.push((output.dest, self.registers.get(&output.register).cloned()));
         }
+        let flags = match frame.cursor.code.reads_returned_flags {
+            true => FLAGS.map(|register| Some((register, self.registers.get(&register)?.clone()))),
+            false => [None, None],
+        };
         self.registers.retain(|index, _| {
             *index < vlk_ir::ir::TEMP_BASE || *index == vlk_analysis::lift::execution::DIRECTION
         });
         self.registers.extend(frame.temporaries);
+        self.registers.extend(flags.into_iter().flatten());
         for (dest, value) in outputs {
             match value {
                 Some(value) => {

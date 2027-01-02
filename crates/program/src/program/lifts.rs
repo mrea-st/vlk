@@ -10,8 +10,8 @@ mod code;
 mod packed;
 mod recent;
 
-pub use code::Code;
 use code::RunCode;
+pub use code::{Code, FLAGS};
 use packed::PackedLifts;
 
 type Lifted = Result<Arc<Vec<Block>>, LiftError>;
@@ -26,7 +26,8 @@ pub struct Lifts {
     pub call_states: Memo<(u64, bool), Option<Arc<CallStates>>>,
     /// Lifts from before pairs of registers are found. Forgetting a lift leaves these.
     pub packed: PackedLifts,
-    pub executed: RunCode,
+    /// Lifts to run, and those whose callers read the flags they leave.
+    pub executed: [RunCode; 2],
     kept: Mutex<FxHashMap<u64, KeptLifts>>,
     bodies: Mutex<FxHashMap<u64, Arc<Body>>>,
     tables: Mutex<FxHashMap<u64, KeptTables>>,

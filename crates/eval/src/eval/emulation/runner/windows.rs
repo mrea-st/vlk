@@ -657,19 +657,20 @@ impl Runner<'_> {
                 else {
                     return self.windows_failure(6);
                 };
-                let address = if args[1] <= 0xffff {
-                    self.windows_state().modules[index]
-                        .exports
-                        .values()
+                let by_number = args[1] <= 0xffff;
+                let address = if by_number && (index == 0 || !self.options.skip_calls) {
+                    let mut exports = self.windows_state().modules[index].exports.values();
+                    exports
                         .find(|(_, ordinal)| u64::from(*ordinal) == args[1])
                         .map(|(address, _)| *address)
                 } else {
-                    let text = self.windows_string(args[1], false)?;
-                    let known = self.windows_state().modules[index]
-                        .exports
-                        .get(&text)
-                        .map(|(address, _)| *address);
-                    match known {
+                    // The numbers of a modeled library are not those of the library.
+                    let text = match by_number {
+                        true => format!("#{}", args[1]),
+                        false => self.windows_string(args[1], false)?,
+                    };
+                    let exports = &self.windows_state().modules[index].exports;
+                    match exports.get(&text).map(|(address, _)| *address) {
                         None if self.options.skip_calls => self.add_export(index, &text),
                         known => known,
                     }

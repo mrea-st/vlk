@@ -10,7 +10,10 @@ pub const ADDRESS: RegisterIndex = RegisterIndex::MAX;
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Mode {
     Analysis,
-    Execution,
+    Execution {
+        /// Whether the caller reads the flags that the function leaves.
+        returns_flags: bool,
+    },
 }
 
 /// Names the address of the instruction whose statements follow.

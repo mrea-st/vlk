@@ -125,7 +125,7 @@ impl Runner<'_> {
         }
         let known = &self.program.facts().never_return;
         known.get((target, levels)).unwrap_or_else(|| {
-            let code = self.lift(target);
+            let code = self.lift(target, false);
             let found = code.is_ok_and(|code| !self.returns(&code, levels - 1));
             known.insert((target, levels), found);
             found

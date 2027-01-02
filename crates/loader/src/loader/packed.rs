@@ -123,15 +123,22 @@ pub fn detect(bytes: &[u8]) -> Option<Report> {
     })
 }
 
-/// Whether the `upx` program on PATH may read a file that the built-in decoder does not
-/// support. The file is untrusted input to it.
+/// What to do with a packed file that the built-in decoder does not recover.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum UpxProgram {
-    Allowed,
-    Refused,
+pub enum Fallback {
+    Refuse,
+    /// Let the `upx` program on PATH read the file, which is untrusted input to it.
+    Upx,
+    /// Load the file as it is, which emulation recovers or has recovered.
+    Emulation,
 }
 
-pub(super) fn unpack(bytes: &[u8], report: &mut Report, upx: UpxProgram) -> Result<Vec<u8>> {
+/// Recovers the original file, or returns `None` where that is left to emulation.
+pub(super) fn unpack(
+    bytes: &[u8],
+    report: &mut Report,
+    fallback: Fallback,
+) -> Result<Option<Vec<u8>>> {
     if bytes.len() as u64 > MAX_FILE_SIZE {
         return Err(Error::Packed("UPX input exceeds 128 MiB".to_owned()));
     }
@@ -144,14 +151,15 @@ pub(super) fn unpack(bytes: &[u8], report: &mut Report, upx: UpxProgram) -> Resu
         Ok(output) => {
             validate(bytes, &output)?;
             report.method = "built-in UPX (direct decoder)".to_owned();
-            return Ok(output);
+            return Ok(Some(output));
         }
+        Err(_) if fallback == Fallback::Emulation => return Ok(None),
         Err(DecodeError::Invalid { offset, cause }) => {
             return Err(Error::Packed(format!("at offset 0x{offset:x}: {cause}")));
         }
         Err(DecodeError::Unsupported(cause)) => cause,
     };
-    if upx == UpxProgram::Refused {
+    if fallback == Fallback::Refuse {
         return Err(Error::Packed(format!(
             "unsupported built-in UPX variant ({cause}); the upx program on PATH may recover it: open the file with --upx, or with upx: true from a script or MCP"
         )));
@@ -164,7 +172,7 @@ pub(super) fn unpack(bytes: &[u8], report: &mut Report, upx: UpxProgram) -> Resu
         "bounded UPX decoding is currently supported on Linux and macOS only".to_owned(),
     ));
     match recovered {
-        Ok(output) => Ok(output),
+        Ok(output) => Ok(Some(output)),
         Err(error) => Err(Error::Packed(format!(
             "unsupported built-in UPX variant ({cause}); external fallback failed: {error}"
         ))),
@@ -189,7 +197,7 @@ fn validate(bytes: &[u8], recovered: &[u8]) -> Result<()> {
         }
     };
     if object::FileKind::parse(recovered).ok() != Some(original)
-        || file.entry() == 0
+        || (file.entry() == 0 && file.kind() != object::ObjectKind::Dynamic)
         || detect(recovered).is_some()
     {
         return Err(Error::Packed(

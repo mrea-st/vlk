@@ -185,16 +185,12 @@ fn damaged_upx_and_unpacked_save_requests_fail_clearly() {
 }
 
 #[test]
-fn an_unsupported_pe_overlay_uses_the_bounded_external_fallback() {
+fn an_unsupported_relocation_uses_the_bounded_external_fallback() {
     if !common::tool_available("upx", "packed input") {
         return;
     }
-    let directory = common::scratch("overlay");
-    let path = directory.join("packed.exe");
-    let mut bytes =
-        fs::read(common::root().join("tests/data/upx/x86_64.nrv2b.filter49.exe")).unwrap();
-    bytes.extend_from_slice(b"file overlay");
-    fs::write(&path, bytes).unwrap();
+    let directory = common::scratch("half-relocation");
+    let path = common::root().join("tests/data/upx/i386.half.exe");
     let reference = directory.join("reference.exe");
     run(Command::new("upx")
         .env_remove("UPX")

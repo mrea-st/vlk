@@ -111,7 +111,7 @@ fn page(id: u64, text: &str, offset: usize, limit: usize) -> String {
 
 const RUN_DESCRIPTION: &str = "Run synchronous JavaScript against the cached binary-analysis API. \
 Start with vlk_read_api, then e.g. const b = vlk.open('/path/to/binary'); \
-For bounded unpacking of an ELF or a PE pass {unpack:{stepLimit:1000000}} to vlk.open and read b.unpacking. \
+For bounded unpacking of an ELF or a PE pass {unpack:{}} to vlk.open and read b.unpacking. \
 b.functions().slice(0, 5).map(f => ({addr:f.addr,name:f.name})). \
 Each call has fresh JS variables; binaries and analysis remain cached. \
 Return console output, then the final value, limited to 4000 characters by default. \

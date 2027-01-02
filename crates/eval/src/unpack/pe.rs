@@ -138,8 +138,9 @@ fn place_sections(
 }
 
 /// Writes an import table for the imports the program resolved while it ran,
-/// in a section of its own after `image_end`. Returns the new end of the
-/// image, or `None` when no table was written.
+/// after `image_end`: in a section of its own, or where the headers have no room for one in
+/// the last section. Returns the new end of the image and how many sections were added, or
+/// `None` when no table was written.
 fn add_import_section(
     headers: &Headers,
     output: &mut Vec<u8>,
@@ -147,17 +148,29 @@ fn add_import_section(
     exports: &BTreeMap<u64, String>,
     table_end: usize,
     image_end: u64,
-) -> Result<Option<u64>> {
+) -> Result<Option<(u64, usize)>> {
     let base = headers.base;
     let [section_alignment, file_alignment, headers_size] = sizes(headers);
     let width = headers.width();
     let directory = headers.directories + pe::IMPORTS * 8;
     let described = headers.tables.len() > pe::IMPORTS;
     let mut resolved = resolved_imports(output, placed, exports, base, width);
-    // The table needs a section header of its own.
-    if !described || resolved.is_empty() || (table_end + SECTION_HEADER) as u64 > headers_size {
+    if !described || resolved.is_empty() {
         return Ok(None);
     }
+    let added = usize::from((table_end + SECTION_HEADER) as u64 <= headers_size);
+    let (offset, section) = if added == 1 {
+        (align(output.len() as u64, file_alignment)?, image_end)
+    } else {
+        let Some(&(start, size, offset)) = placed.last() else {
+            return Ok(None);
+        };
+        let start = start - base;
+        if align(start + size, section_alignment)? != image_end {
+            return Ok(None);
+        }
+        (offset as u64 + image_end - start, start)
+    };
     // The imports of the code that did the unpacking come first, as
     // the input lists them.
     let mapped = |address| loaded(output, placed, base, address).map(|(bytes, _)| bytes);
@@ -179,10 +192,7 @@ fn add_import_section(
     let resolved = imports;
     let rva = image_end;
     let data = import_section(&resolved, rva, width);
-    let (offset, raw_size) = (
-        align(output.len() as u64, file_alignment)?,
-        align(data.bytes.len() as u64, file_alignment)?,
-    );
+    let raw_size = align(data.bytes.len() as u64, file_alignment)?;
     // Each slot holds what the file of a loaded program holds there:
     // where the name of its function is.
     for (import, names) in resolved.iter().zip(&data.names) {
@@ -196,21 +206,22 @@ fn add_import_section(
     }
     output.resize((offset + raw_size) as usize, 0);
     output[offset as usize..offset as usize + data.bytes.len()].copy_from_slice(&data.bytes);
-    let header = table_end;
-    output[header..header + SECTION_HEADER].fill(0);
-    output[header..header + 6].copy_from_slice(b".idata");
-    put(output, header + 8, data.bytes.len() as u64, 4)?;
-    put(output, header + 12, rva, 4)?;
-    put(output, header + 16, raw_size, 4)?;
-    put(output, header + 20, offset, 4)?;
-    // Initialized data that is read.
-    put(output, header + 36, 0x4000_0040, 4)?;
+    let header = table_end + added * SECTION_HEADER - SECTION_HEADER;
+    if added == 1 {
+        output[header..header + SECTION_HEADER].fill(0);
+        output[header..header + 6].copy_from_slice(b".idata");
+        put(output, header + 12, rva, 4)?;
+        // Initialized data that is read.
+        put(output, header + 36, 0x4000_0040, 4)?;
+    }
+    let before = rva - section;
+    put(output, header + 8, before + data.bytes.len() as u64, 4)?;
+    put(output, header + 16, before + raw_size, 4)?;
+    put(output, header + 20, offset - before, 4)?;
     put(output, directory, rva, 4)?;
     put(output, directory + 4, data.descriptors as u64, 4)?;
-    Ok(Some(align(
-        rva + data.bytes.len() as u64,
-        section_alignment,
-    )?))
+    let end = align(rva + data.bytes.len() as u64, section_alignment)?;
+    Ok(Some((end, added)))
 }
 
 /// Appends the data that follows the last section of the input, which is no
@@ -285,7 +296,7 @@ pub(super) fn rebuild(
     } = place_sections(input, &headers, extra, limit, &mut output)?;
     let mut sections = count + extra.len();
     super::apply_changes(&mut output, &placed, changes);
-    if let Some(end) = add_import_section(
+    if let Some((end, added)) = add_import_section(
         &headers,
         &mut output,
         &placed,
@@ -293,7 +304,7 @@ pub(super) fn rebuild(
         table_end,
         image_end,
     )? {
-        sections += 1;
+        sections += added;
         image_end = end;
     }
     if u32::try_from(image_end).is_err() {
@@ -378,17 +389,27 @@ fn resolved_imports(
         let Some(bytes) = output.get(offset..offset.saturating_add(size as usize)) else {
             continue;
         };
-        for (index, slot) in bytes.chunks_exact(width).enumerate() {
+        // Some linkers align the slots of a 64-bit program to 4 bytes only.
+        let mut at = 0;
+        while let Some(word) = bytes.get(at..at + width) {
             let mut value = [0u8; 8];
-            value[..width].copy_from_slice(slot);
+            value[..width].copy_from_slice(word);
             let Some((library, function)) = exports
                 .get(&u64::from_le_bytes(value))
                 .and_then(|name| name.split_once('!'))
             else {
+                at += 4;
                 continue;
             };
-            let slot = (start - base) as usize + index * width;
-            let function = Imported::Name(function.to_owned());
+            let slot = (start - base) as usize + at;
+            at += width;
+            let number = function
+                .strip_prefix('#')
+                .and_then(|number| number.parse().ok());
+            let function = match number {
+                Some(ordinal) => Imported::Ordinal(ordinal),
+                None => Imported::Name(function.to_owned()),
+            };
             match imports.last_mut() {
                 Some(import)
                     if import.library == library

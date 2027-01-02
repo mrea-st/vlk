@@ -61,7 +61,7 @@ UPX decoding and Windows page ranges:
 | `headers_from_arbitrary_bytes` | 312 bytes; an accepted PE header has its section table and data directories inside the input. |
 | `bit_reads` | One NRV bit read and integer extension; bits are 0 or 1 and positions stay inside the input. |
 | `match_copies` | A 0–4 byte block and every match distance and length; accepted matches fit and copy from the given distance. |
-| `x86_branch_filters` | Filters 0x26, 0x46 and 0x49 on lengths 0–12; decoding does not panic. |
+| `x86_branch_filters` | Every x86 filter on lengths 0–12; decoding does not panic. |
 | `arm_branch_filter`, `aarch64_branch_filter` | Filters 0x50 and 0x52 on lengths 0–13; decoding undoes the packer's transform. |
 | `page_ranges_cover_the_request` | Every 64-bit address and size; a range is page aligned and covers exactly the pages of the request. |
 

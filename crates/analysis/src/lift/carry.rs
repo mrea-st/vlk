@@ -128,8 +128,17 @@ impl Form {
     }
 }
 
+/// Leaves the values of `flags` for the code after a function that returns.
+pub(super) fn leave(flags: &flags::Flags, isa: Isa) -> Option<Vec<Stmt>> {
+    let (byte, overflow) = condition_values(flags, isa)?;
+    Some(assigned_together(vec![
+        (CONDITION_BYTE, byte),
+        (CONDITION_OVERFLOW, overflow),
+    ]))
+}
+
 /// The flags a block receives as values, but `unknown`.
-fn received(unknown: u16, undefined: u16) -> flags::Flags {
+pub(super) fn received(unknown: u16, undefined: u16) -> flags::Flags {
     let flags = flags::Flags::stored(
         Expr::reg(CONDITION_BYTE, 64),
         Some(Expr::reg(CONDITION_OVERFLOW, 64)),

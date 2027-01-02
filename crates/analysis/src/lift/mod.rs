@@ -178,27 +178,39 @@ pub fn lift_for_execution(
     size: u64,
     targets: &FxHashSet<u64>,
 ) -> Result<Vec<Block>, LiftError> {
+    lift_to_run(program, addr, size, targets, false)
+}
+
+fn lift_to_run(
+    program: &Program,
+    addr: u64,
+    size: u64,
+    targets: &FxHashSet<u64>,
+    returns_flags: bool,
+) -> Result<Vec<Block>, LiftError> {
     lift_in_mode(
         program,
         addr,
         size,
         targets,
         &|_| Summary::default(),
-        execution::Mode::Execution,
+        execution::Mode::Execution { returns_flags },
     )
 }
 
-/// The function at `addr` as the engines run it. Where code after it is one of the block
-/// starts `targets`, it ends in an empty block there.
+/// The function at `addr` as the engines run it, which leaves the flags as [`FLAGS`] says
+/// where `returns_flags`. Where code after it is one of the block starts `targets`, it ends in
+/// an empty block there.
 pub fn code_for_execution(
     program: &Program,
     addr: u64,
     size: u64,
     targets: &FxHashSet<u64>,
+    returns_flags: bool,
 ) -> Result<Arc<Code>, LiftError> {
-    let executed = &program.facts().lifts.executed;
+    let executed = &program.facts().lifts.executed[usize::from(returns_flags)];
     executed.get(addr, size, targets, || {
-        let mut blocks = lift_for_execution(program, addr, size, targets)?;
+        let mut blocks = lift_to_run(program, addr, size, targets, returns_flags)?;
         let end = addr.wrapping_add(size);
         if targets.contains(&end) {
             blocks.push(Block {
@@ -249,6 +261,7 @@ pub fn lift_written_for_execution(
     program: &Program,
     addr: u64,
     bytes: &[u8],
+    returns_flags: bool,
 ) -> Result<Vec<Block>, LiftError> {
     lift_bytes(
         program,
@@ -256,7 +269,7 @@ pub fn lift_written_for_execution(
         bytes,
         &FxHashSet::default(),
         &|_| Summary::default(),
-        execution::Mode::Execution,
+        execution::Mode::Execution { returns_flags },
     )
 }
 

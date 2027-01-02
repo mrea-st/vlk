@@ -9,6 +9,7 @@ use vlk::emulation::{self, MemoryWrite, Options};
 use vlk::loader::{ByteOrder, RawArchitecture, RawOptions};
 use vlk::service::OpenOptions;
 use vlk::service::{Binary, Session};
+use vlk::symbolic;
 
 fn mapped(raw: RawOptions) -> OpenOptions {
     OpenOptions {
@@ -194,6 +195,54 @@ fn a_run_takes_the_x87_result_its_callee_left() {
     let report = emulation::run(&binary, "0x7000", &Options::default(), None).unwrap();
     assert_eq!(report.error, None);
     assert_eq!(report.return_value, "0x3ff00000");
+}
+
+/// A function may give its caller the carry, as the decoders of packed programs do.
+#[test]
+fn a_run_takes_the_flags_its_callee_left() {
+    let scratch = common::scratch("raw-returned-flags");
+    let path = scratch.join("code.bin");
+    #[rustfmt::skip]
+    let code = [
+        0x89, 0xf8,             // mov eax, edi
+        0xe8, 15, 0, 0, 0,      // call 22
+        0x11, 0xd2,             // adc edx, edx
+        0xe8, 8, 0, 0, 0,       // call 22
+        0x11, 0xd2,             // adc edx, edx
+        0x89, 0xd0,             // mov eax, edx
+        0x83, 0xe0, 3,          // and eax, 3
+        0xc3,                   // ret
+        0x01, 0xc0,             // add eax, eax
+        0x75, 6,                // jne 32
+        0xb8, 1, 0, 0, 0,       // mov eax, 1
+        0xf9,                   // stc
+        0xc3,                   // ret
+    ];
+    fs::write(&path, code).unwrap();
+    let options = at_0x7000(RawArchitecture::X86_64, ByteOrder::Little);
+    let binary = Binary::open_with(&path, &options).unwrap();
+    for (argument, result) in [
+        (0xc000_0001, "0x3"),
+        (0x8000_0001, "0x2"),
+        (0x4000_0001, "0x1"),
+        (1, "0x0"),
+        (0, "0x2"),
+    ] {
+        let options = Options {
+            arguments: [argument, 0, 0].map(Word::Integer).into(),
+            ..Options::default()
+        };
+        let report = emulation::run(&binary, "0x7000", &options, None).unwrap();
+        assert_eq!(report.error, None, "{argument:x}");
+        assert_eq!(report.return_value, result, "{argument:x}");
+    }
+    let options = serde_json::from_value(json!({
+        "arguments": [0], "argumentValues": [0, 0, 0], "returns": {"eq": 1}
+    }));
+    let solved = symbolic::solve(&binary, "0x7000", &options.unwrap(), None).unwrap();
+    let inputs = solved.inputs.expect("an argument with the result");
+    let argument = u64::from_str_radix(&inputs.arguments[&0][2..], 16).unwrap();
+    assert_eq!(argument as u32 >> 30, 1, "{argument:x}");
 }
 
 #[test]

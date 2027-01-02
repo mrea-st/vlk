@@ -71,6 +71,13 @@ impl Section {
 }
 
 impl Headers {
+    /// Whether `address` is in the headers as they lie in memory.
+    pub fn covers(&self, address: u64) -> bool {
+        address
+            .checked_sub(self.base)
+            .is_some_and(|offset| offset < self.headers_size.into())
+    }
+
     /// Reads the headers at the start of `bytes`, a file or an image in
     /// memory. A program may have wiped the first two characters of an image.
     pub fn parse(bytes: &[u8]) -> Result<Self, String> {

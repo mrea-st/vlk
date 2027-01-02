@@ -7,6 +7,7 @@ use vlk_base::target::Isa;
 use vlk_ir::ir::{Block, Expr, Stmt, StmtKind, visit};
 use vlk_loader::loader::Image;
 use vlk_program::program::Program;
+use vlk_types::types::CallKind;
 
 use super::carry::{self, Carried, Exit, drop_unread_compare_operands, finish_block};
 use super::execution::{self, Mode};
@@ -140,18 +141,37 @@ fn begin<M: Machine>(machine: &mut M, calls: &mut calls::Calls, carried: &Carrie
 
 fn end<M: Machine>(
     machine: &mut M,
-    isa: Isa,
+    (isa, mode): (Isa, Mode),
     start: u64,
-    stmts: Vec<Stmt>,
+    mut stmts: Vec<Stmt>,
     carried: &Carried,
     exits: &mut FxHashMap<u64, Exit>,
 ) -> Block {
     let state = &machine.out().flags;
-    let exit = Exit {
+    let mut exit = Exit {
         flags: state.pending.clone(),
         touched: state.touched,
         wanted: state.wanted.get(),
     };
+    if matches!(
+        mode,
+        Mode::Execution {
+            returns_flags: true
+        }
+    ) && let Some(Stmt {
+        kind: StmtKind::Ret { .. },
+        ..
+    }) = stmts.last()
+    {
+        match exit
+            .flags
+            .as_ref()
+            .and_then(|flags| carry::leave(flags, isa))
+        {
+            Some(values) => drop(stmts.splice(stmts.len() - 1..stmts.len() - 1, values)),
+            None => exit.wanted = super::flags::ALL,
+        }
+    }
     finish_block(exit, isa, start, stmts, carried, exits)
 }
 
@@ -229,7 +249,7 @@ pub(super) fn lift_continuing<M: Machine>(
         if known == (pulled.len(), targets.len()) {
             match request.mode {
                 Mode::Analysis => machine().finish(&mut built.blocks),
-                Mode::Execution => execution::drop_unknown_results(&mut built.blocks),
+                Mode::Execution { .. } => execution::drop_unknown_results(&mut built.blocks),
             }
             return Ok(built.blocks);
         }
@@ -458,7 +478,7 @@ fn build<M: Machine>(
                 let stmts = std::mem::take(&mut pending);
                 blocks.push(end(
                     &mut machine,
-                    image.isa,
+                    (image.isa, mode),
                     block_start,
                     stmts,
                     carried,
@@ -482,7 +502,7 @@ fn build<M: Machine>(
                 let stmts = std::mem::take(&mut pending);
                 blocks.push(end(
                     &mut machine,
-                    image.isa,
+                    (image.isa, mode),
                     block_start,
                     stmts,
                     carried,
@@ -496,7 +516,7 @@ fn build<M: Machine>(
         machine.out().flags.written = false;
         let origin = machine.origin(&d.instruction, d.pc);
         machine.out().control = carried.controls.get(&origin).copied().unwrap_or_default();
-        if mode == Mode::Execution {
+        if mode != Mode::Analysis {
             machine.out().stmts.push(execution::marker(d.pc));
         }
         let first = machine.out().stmts.len();
@@ -510,7 +530,7 @@ fn build<M: Machine>(
             ended = false;
         }
         finish_instruction(&mut machine, &d.instruction, from);
-        let facts = (mode == Mode::Execution).then(|| execution::Facts::of(&machine, d));
+        let facts = (mode != Mode::Analysis).then(|| execution::Facts::of(&machine, d));
         let out = machine.out();
         let new = from.min(out.stmts.len());
         // Flags of an earlier instruction were marked by it.
@@ -518,6 +538,16 @@ fn build<M: Machine>(
         origins::mark(image, d.pc, d.next, &mut out.stmts[new..], flags);
         let stmts = &mut out.stmts;
         ended |= calls.settle(program, summaries, stmts, from);
+        // What runs has the flags as the function that was called left them.
+        if mode != Mode::Analysis
+            && matches!(image.isa, Isa::I386 | Isa::X86_64)
+            && out.flags.pending.is_none()
+            && (stmts.iter().skip(from).filter_map(Stmt::call))
+                .any(|call| call.kind == CallKind::Invoke)
+        {
+            out.flags.pending = Some(carry::received(0, 0));
+            out.flags.touched = true;
+        }
         // Each statement names its instruction; a temporary's assignment
         // and the mark of an instruction's address do not.
         let from = from.min(stmts.len());
@@ -537,14 +567,14 @@ fn build<M: Machine>(
             let stmts = std::mem::take(&mut pending);
             blocks.push(end(
                 &mut machine,
-                image.isa,
+                (image.isa, mode),
                 block_start,
                 stmts,
                 carried,
                 &mut exits,
             ));
             for (mut extra, exit) in machine.take_extra_blocks() {
-                if mode == Mode::Execution {
+                if mode != Mode::Analysis {
                     extra.stmts.insert(0, execution::marker(d.pc));
                 }
                 calls.enter(extra.start, carried.constants.get(&extra.start));
@@ -581,7 +611,7 @@ fn build<M: Machine>(
     if !pending.is_empty() || blocks.is_empty() {
         blocks.push(end(
             &mut machine,
-            image.isa,
+            (image.isa, mode),
             block_start,
             pending,
             carried,

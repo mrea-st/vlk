@@ -1,4 +1,4 @@
-//! Decode the UPX LZMA properties used by the checked fixtures with a bounded sink.
+//! Decodes the LZMA streams of UPX with a bounded sink.
 
 use std::io;
 
@@ -30,15 +30,21 @@ pub(super) fn decode(input: &[u8], size: usize) -> Result<Vec<u8>, DecodeError> 
     if size > super::MAX_FILE_SIZE as usize || input.len() < 7 {
         return Err(DecodeError::invalid(0, "invalid UPX LZMA block size"));
     }
-    if input[..2] != [0x1a, 3] {
-        return Err(DecodeError::Unsupported(format!(
-            "UPX LZMA properties {:02x?}",
-            &input[..2]
-        )));
+    let (literal_context, literal_position) = (input[1] & 15, input[1] >> 4);
+    let position = input[0] & 7;
+    if literal_context > 8
+        || literal_position > 4
+        || position > 4
+        || input[0] >> 3 != literal_context + literal_position
+    {
+        return Err(DecodeError::invalid(
+            0,
+            format!("UPX LZMA properties {:02x?}", &input[..2]),
+        ));
     }
     let dictionary = size.max(4096);
     let mut stream = Vec::with_capacity(input.len() + 3);
-    stream.push(0x5d);
+    stream.push((position * 5 + literal_position) * 9 + literal_context);
     stream.extend_from_slice(&(dictionary as u32).to_le_bytes());
     stream.extend_from_slice(&input[2..]);
     let mut reader = io::Cursor::new(stream);

@@ -23,7 +23,7 @@ use vlk_base::error::Result;
 use vlk_base::target::Isa;
 use vlk_ir::ir::{Call, CallOutput, Expr, RegRef, ReturnInstruction, Stmt, StmtKind, Trap};
 use vlk_loader::loader::Image;
-use vlk_program::program::{Code, Program};
+use vlk_program::program::{Code, FLAGS, Program};
 use vlk_prototypes::prototypes::syscalls;
 use vlk_types::types::{CallKind, Convention};
 
@@ -34,6 +34,10 @@ use crate::eval::written::Written;
 /// The most code lifted at once. The step limit does not count lifting, so
 /// this bounds what one step can cost.
 const MAX_CODE_SIZE: u64 = 1 << 16;
+
+/// The most steps in a function that a packed program restored and calls before it jumps to
+/// the entry.
+const CALLED_STEPS: usize = 1 << 16;
 
 /// Standard input, and what the program wrote to the standard streams.
 struct Console {
@@ -59,9 +63,10 @@ struct Network {
 
 #[derive(Default)]
 struct Lifted {
-    code: FxHashMap<u64, Arc<Code>>,
+    /// By address and whether the caller reads the flags it leaves.
+    code: FxHashMap<(u64, bool), Arc<Code>>,
     /// Code the program wrote, with the bytes it was lifted from.
-    written: FxHashMap<u64, (Vec<u8>, Arc<Code>)>,
+    written: FxHashMap<(u64, bool), (Vec<u8>, Arc<Code>)>,
 }
 
 struct Runner<'a> {
@@ -89,6 +94,8 @@ struct Runner<'a> {
     random: crate::eval::random::Random,
     cxx: Rc<crate::eval::cxx::Library>,
     return_cleanup: u64,
+    /// Whether the code that makes the next call reads the flags it leaves.
+    reads_returned_flags: bool,
     errno_address: u64,
     /// Where the memory that `sbrk` gives starts and ends.
     data_end: Option<(u64, u64)>,
@@ -98,6 +105,11 @@ struct Runner<'a> {
     windows: Option<windows::Process>,
     api_calls: Vec<crate::emulation::ApiCall>,
     unpacking: Option<UnpackEnd>,
+    /// The first function called that the program wrote.
+    called: Option<u64>,
+    /// How many calls of such functions have not returned.
+    in_called: usize,
+    step_limit: usize,
     executed_addresses: BTreeSet<u64>,
 }
 
@@ -105,7 +117,10 @@ struct Runner<'a> {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum UnpackEnd {
     Address(u64),
+    /// A jump to code the program wrote. What it calls before, such as the functions a
+    /// Windows program has run before its entry, is run.
     WrittenCode,
+    WrittenCodeAt(u64),
 }
 
 #[derive(Debug)]
@@ -180,7 +195,19 @@ pub(crate) fn run_for_unpack(
     unpack: &crate::unpack::Options,
 ) -> Result<Report> {
     let limit = time_limit(unpack.time_limit_ms, None)?;
-    run_with_recovery(program, start, options, limit, None, Some(unpack)).map(Run::report)
+    let run = |end| {
+        let unpack = Some((end, unpack.memory_limit));
+        run_with_recovery(program, start, options, limit, None, unpack)
+    };
+    let end = unpack.stop_address.as_deref();
+    let end = end.and_then(vlk_base::addr::parse);
+    let first = run(end.map_or(UnpackEnd::WrittenCode, UnpackEnd::Address))?;
+    let run = match (first.runner.called, &first.stopped) {
+        (None, _) | (_, Stop::WrittenCode) => first,
+        // Nothing but that call leads to the code the program restored.
+        (Some(called), _) => run(UnpackEnd::WrittenCodeAt(called))?,
+    };
+    Ok(run.report())
 }
 
 /// The earlier of `deadline` and the end of a requested time limit.
@@ -209,7 +236,7 @@ fn run_with_recovery<'a>(
     options: &'a Options,
     deadline: Option<Instant>,
     mut recovery: Option<strings::Recovery>,
-    unpack: Option<&crate::unpack::Options>,
+    unpack: Option<(UnpackEnd, usize)>,
 ) -> Result<Run<'a>> {
     let image = program.image();
     if image.isa == Isa::Unsupported {
@@ -224,7 +251,7 @@ fn run_with_recovery<'a>(
         None => None,
     };
     let memory = match unpack {
-        Some(unpack) => Memory::for_unpack(image, tls_base, unpack.memory_limit),
+        Some((_, memory_limit)) => Memory::for_unpack(image, tls_base, memory_limit),
         None => Memory::with_tls(image, tls_base),
     }
     .map_err(invalid)?;
@@ -293,6 +320,7 @@ fn run_with_recovery<'a>(
         random: crate::eval::random::Random::of(image.format),
         cxx: Rc::default(),
         return_cleanup: 0,
+        reads_returned_flags: false,
         next: None,
         errno_address,
         data_end: None,
@@ -301,13 +329,10 @@ fn run_with_recovery<'a>(
         recovery,
         windows: None,
         api_calls: Vec::new(),
-        unpacking: unpack.map(|unpack| {
-            unpack
-                .stop_address
-                .as_deref()
-                .and_then(vlk_base::addr::parse)
-                .map_or(UnpackEnd::WrittenCode, UnpackEnd::Address)
-        }),
+        unpacking: unpack.map(|(end, _)| end),
+        called: None,
+        in_called: 0,
+        step_limit: options.step_limit,
         executed_addresses: BTreeSet::new(),
     };
     if let Err(error) = runner.initialize_windows() {
@@ -539,7 +564,15 @@ impl Runner<'_> {
         self.address = address;
         match self.unpacking? {
             UnpackEnd::Address(end) if end == address => return Some(Stop::UnpackAddress),
-            UnpackEnd::WrittenCode if self.written(address) && !self.passing_code(address) => {
+            UnpackEnd::WrittenCodeAt(end) if end == address && self.written(address) => {
+                return Some(Stop::WrittenCode);
+            }
+            UnpackEnd::WrittenCode
+                if self.in_called == 0
+                    && self.written(address)
+                    && !self.passing_code(address)
+                    && !self.patched(address) =>
+            {
                 return Some(Stop::WrittenCode);
             }
             _ => {}
@@ -564,35 +597,55 @@ impl Runner<'_> {
             && self.windows_mapped_program(address).is_none()
     }
 
-    fn written_bytes(&self, address: u64, limit: u64) -> Vec<u8> {
+    /// Whether code that ran at `address` was changed since: no code the program restored.
+    fn patched(&self, address: u64) -> bool {
+        self.executed_addresses.contains(&address)
+    }
+
+    /// The bytes from `address` as they are now, where the program wrote them or its file
+    /// has them.
+    fn current_bytes(&self, address: u64, limit: u64) -> Vec<u8> {
+        let image = self.program.image();
         let mut bytes = Vec::new();
-        let mut at = address;
-        while (bytes.len() as u64) < limit && self.written(at) {
-            bytes.push(self.machine.memory.get(at).unwrap_or(0));
-            let Some(next) = at.checked_add(1) else {
-                break;
-            };
-            at = next;
+        let mut file: &[u8] = &[];
+        let end = address.saturating_add(limit);
+        for at in address..end {
+            if !self.written(at) && file.is_empty() {
+                file = image.bytes_from(at, end - at).unwrap_or_default();
+            }
+            let of_file = file.split_off_first();
+            match self.machine.memory.get(at).or(of_file.copied()) {
+                Some(byte) => bytes.push(byte),
+                None => break,
+            }
         }
         bytes
     }
 
-    fn lift_written(&mut self, address: u64) -> std::result::Result<Arc<Code>, Stop> {
-        let bytes = self.written_bytes(address, MAX_CODE_SIZE);
-        if let Some((known, code)) = self.lifted.written.get(&address)
+    fn lift_written(
+        &mut self,
+        address: u64,
+        returns_flags: bool,
+    ) -> std::result::Result<Arc<Code>, Stop> {
+        let bytes = self.current_bytes(address, MAX_CODE_SIZE);
+        if let Some((known, code)) = self.lifted.written.get(&(address, returns_flags))
             && *known == bytes
         {
             return Ok(Arc::clone(code));
         }
-        let blocks =
-            match vlk_analysis::lift::lift_written_for_execution(self.program, address, &bytes) {
-                Ok(blocks) => blocks,
-                Err(error) => return Err(Stop::Error(error.to_string())),
-            };
+        let blocks = match vlk_analysis::lift::lift_written_for_execution(
+            self.program,
+            address,
+            &bytes,
+            returns_flags,
+        ) {
+            Ok(blocks) => blocks,
+            Err(error) => return Err(Stop::Error(error.to_string())),
+        };
         let code = Arc::new(Code::new(blocks));
         self.lifted
             .written
-            .insert(address, (bytes, Arc::clone(&code)));
+            .insert((address, returns_flags), (bytes, Arc::clone(&code)));
         Ok(code)
     }
 
@@ -738,7 +791,7 @@ impl Runner<'_> {
         if self.steps.is_multiple_of(1024) {
             self.check_deadline()?;
         }
-        if self.steps >= self.options.step_limit {
+        if self.steps >= self.step_limit {
             return Err(Stop::Steps);
         }
         self.steps += 1;
@@ -787,12 +840,12 @@ impl Runner<'_> {
         }
     }
 
-    fn lift(&mut self, address: u64) -> std::result::Result<Arc<Code>, Stop> {
-        if let Some(code) = self.lifted.code.get(&address) {
-            return Ok(Arc::clone(code));
+    fn lift(&mut self, address: u64, returns_flags: bool) -> std::result::Result<Arc<Code>, Stop> {
+        if self.unpacking.is_some() && self.written(address) {
+            return self.lift_written(address, returns_flags);
         }
-        if self.written(address) && self.passing_code(address) {
-            return self.lift_written(address);
+        if let Some(code) = self.lifted.code.get(&(address, returns_flags)) {
+            return Ok(Arc::clone(code));
         }
         let size = match code_range(self.program.image(), address, &self.ends) {
             Ok(size) => size,
@@ -800,10 +853,18 @@ impl Runner<'_> {
         };
         let mut targets = self.ends.clone();
         targets.retain(|target| *target >= address && *target - address <= size);
-        let code = vlk_analysis::lift::code_for_execution(self.program, address, size, &targets)
-            .map_err(|error| Stop::Error(error.to_string()))?;
+        let code = vlk_analysis::lift::code_for_execution(
+            self.program,
+            address,
+            size,
+            &targets,
+            returns_flags,
+        )
+        .map_err(|error| Stop::Error(error.to_string()))?;
         self.check_deadline()?;
-        self.lifted.code.insert(address, Arc::clone(&code));
+        self.lifted
+            .code
+            .insert((address, returns_flags), Arc::clone(&code));
         Ok(code)
     }
 
@@ -811,9 +872,10 @@ impl Runner<'_> {
         let pointer = vlk_arch::arch::stack_pointer(self.program.image().isa);
         let mut stack = self.machine.register(pointer);
         let called = depth;
+        let returns_flags = std::mem::take(&mut self.reads_returned_flags);
         let mut target = address;
         loop {
-            let stopped = match self.execute_code(target, depth) {
+            let stopped = match self.execute_code(target, depth, returns_flags) {
                 Ok(next) | Err(Stop::Jump(next)) => {
                     stack = stack.max(self.machine.register(pointer));
                     // What a function jumps to is not its own code.
@@ -841,7 +903,12 @@ impl Runner<'_> {
 
     /// Runs the code around `address` until it jumps out of it, and returns
     /// where to.
-    fn execute_code(&mut self, address: u64, depth: usize) -> std::result::Result<u64, Stop> {
+    fn execute_code(
+        &mut self,
+        address: u64,
+        depth: usize,
+        returns_flags: bool,
+    ) -> std::result::Result<u64, Stop> {
         if let Some(recovery) = &mut self.recovery {
             recovery.depth = depth;
         }
@@ -858,11 +925,12 @@ impl Runner<'_> {
             return Err(Stop::End);
         }
         self.check_deadline()?;
-        if self.steps >= self.options.step_limit {
+        if self.steps >= self.step_limit {
             return Err(Stop::Steps);
         }
         self.recovery_entry(depth)?;
-        let code = self.lift(self.program.image().code_address(address))?;
+        let code = self.lift(self.program.image().code_address(address), returns_flags)?;
+        let of_file = self.unpacking.is_some() && !self.written(address);
         let mut index = 0;
         while let Some(block) = code.blocks.get(index) {
             if let Some(stop) = self.unpack_stop(block.start) {
@@ -887,13 +955,17 @@ impl Runner<'_> {
                     if let Some(stop) = self.unpack_stop(*address) {
                         return Err(stop);
                     }
+                    // The program changed its code since.
+                    if of_file && self.written(*address) {
+                        return Err(Stop::Jump(*address));
+                    }
                     if let Some(windows) = &mut self.windows {
                         windows.overwritten.clear();
                     }
                     if self.ends.contains(address) {
                         return Err(Stop::End);
                     }
-                    if self.steps >= self.options.step_limit {
+                    if self.steps >= self.step_limit {
                         return Err(Stop::Steps);
                     }
                     if self.options.trace {
@@ -902,6 +974,13 @@ impl Runner<'_> {
                     continue;
                 }
                 self.tick()?;
+                if matches!(statement.kind, StmtKind::Call(_)) {
+                    self.reads_returned_flags = code.reads_returned_flags;
+                    for index in FLAGS.into_iter().filter(|_| code.reads_returned_flags) {
+                        self.machine.registers.remove(index);
+                        self.facts.remove(index);
+                    }
+                }
                 if let Some(target) = self.statement(statement, depth)? {
                     let target = self.program.image().code_address(target);
                     if self.ends.contains(&target) {
@@ -946,8 +1025,8 @@ impl Runner<'_> {
     }
 
     fn x86_instruction(&self) -> std::result::Result<iced_x86::Instruction, Stop> {
-        if self.written(self.address) && self.passing_code(self.address) {
-            let bytes = self.written_bytes(self.address, 15);
+        if self.unpacking.is_some() && self.written(self.address) {
+            let bytes = self.current_bytes(self.address, 15);
             return decoded_x86(self.program.image().isa, &bytes, self.address)
                 .map_err(Stop::Error);
         }
@@ -1698,7 +1777,25 @@ impl Runner<'_> {
         let origins = self.recovery.as_mut();
         let origins = origins.map(|recovery| recovery.registers.take_temporaries());
         let (caller, next) = (self.address, self.next);
+        let reads_returned_flags = self.reads_returned_flags;
+        let restored = kind == CallKind::Invoke
+            && self.unpacking == Some(UnpackEnd::WrittenCode)
+            && (self.in_called != 0
+                || self.written(target) && !self.passing_code(target) && !self.patched(target));
+        if restored {
+            if self.in_called == 0 {
+                self.called.get_or_insert(target);
+                self.step_limit = (self.options.step_limit).min(self.steps + CALLED_STEPS);
+            }
+            self.in_called += 1;
+        }
         let stopped = self.execute(target, depth + 1);
+        if restored {
+            self.in_called -= 1;
+            if self.in_called == 0 {
+                self.step_limit = self.options.step_limit;
+            }
+        }
         if !matches!(stopped, Stop::Return) {
             return Err(stopped);
         }
@@ -1708,8 +1805,15 @@ impl Runner<'_> {
             recovery.depth = depth;
         }
         self.finish_candidate(candidate, target, caller, callee_sp);
+        let flags = match reads_returned_flags {
+            true => FLAGS.map(|index| Some((index, self.register_fact(index, 64).ok()?))),
+            false => [None, None],
+        };
         self.machine.registers.restore_temporaries(temporaries);
         self.facts.restore_temporaries(facts);
+        for (index, value) in flags.into_iter().flatten() {
+            self.assign_fact(RegRef { index, width: 64 }, value);
+        }
         if let (Some(recovery), Some(origins)) = (&mut self.recovery, origins) {
             recovery.registers.restore_temporaries(origins);
             for &register in convention.arguments() {

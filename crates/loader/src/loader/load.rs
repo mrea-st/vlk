@@ -50,7 +50,7 @@ pub fn load(
         }
         return input::load_raw(source, raw, scan, restore);
     }
-    let input = Input::read(source, member, packed::UpxProgram::Refused, scan)?;
+    let input = Input::read(source, member, packed::Fallback::Refuse, scan)?;
     load_input(source, input, arch, scan, restore)
 }
 
@@ -561,7 +561,7 @@ impl Input {
     pub fn read(
         source: &Source,
         member: Option<&str>,
-        upx: packed::UpxProgram,
+        fallback: packed::Fallback,
         scan: &dyn Fn(Isa) -> Option<&'static dyn Scan>,
     ) -> Result<Self> {
         if dyld_cache::is_cache(source) {
@@ -582,7 +582,7 @@ impl Input {
             Source::File(_) => input.digest().get().into(),
             Source::Memory { .. } => input.digest(),
         };
-        select_input(input, digest, member, upx)
+        select_input(input, digest, member, fallback)
     }
 
     /// The name of the slice loading takes for `arch`, when this is a universal
@@ -602,7 +602,7 @@ fn select_input(
     mut input: bytes::Bytes,
     input_digest: bytes::Digest,
     member: Option<&str>,
-    upx: packed::UpxProgram,
+    fallback: packed::Fallback,
 ) -> Result<Input> {
     let mut image4 = None;
     if let Some((bytes, container)) = img4::payload(&input)? {
@@ -618,15 +618,17 @@ fn select_input(
         Some((bytes, container)) => (bytes::Bytes::from(bytes), Some(container)),
         None => (input, image4),
     };
-    let (input, packing, recovered) = if let Some(mut report) = packed::detect(&input) {
-        let recovered = packed::unpack(&input, &mut report, upx)?;
-        (
-            bytes::Bytes::from(recovered.clone()),
-            Some(report),
-            Some(recovered),
-        )
-    } else {
-        (input, None, None)
+    let mut packing = packed::detect(&input);
+    let recovered = match &mut packing {
+        Some(report) => packed::unpack(&input, report, fallback)?,
+        None => None,
+    };
+    let input = match &recovered {
+        Some(recovered) => bytes::Bytes::from(recovered.clone()),
+        None => {
+            packing = None;
+            input
+        }
     };
     Ok(Input {
         input,
@@ -2145,7 +2147,8 @@ pub fn load_unpacked(
         name: "unpacked image".into(),
         bytes: recovered.clone().into(),
     };
-    let mut unpacked = load(&source, None, None, None, scan, |_| false)?;
+    let input = Input::read(&source, None, packed::Fallback::Emulation, scan)?;
+    let mut unpacked = load_input(&source, input, None, scan, |_| false)?;
     unpacked.input_digest = packed.input_digest.clone();
     unpacked.debug_path = packed.debug_path.clone();
     unpacked.packing = packed.packing.clone();

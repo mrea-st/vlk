@@ -4,7 +4,9 @@ use std::sync::{Arc, Mutex};
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use vlk_ir::ir::{BinOp, Block, Expr, semantics, visit};
+use vlk_arch::arch::RegisterIndex;
+use vlk_ir::ir::temporaries::{CONDITION_BYTE, CONDITION_OVERFLOW};
+use vlk_ir::ir::{BinOp, Block, Expr, Stmt, StmtKind, semantics, visit};
 
 use super::recent::Recent;
 use super::{LiftKey, key};
@@ -44,10 +46,16 @@ impl RunCode {
     }
 }
 
+/// Where a function leaves its flags for a caller that reads them: a byte as x86 stores it, and
+/// the overflow.
+pub const FLAGS: [RegisterIndex; 2] = [CONDITION_BYTE, CONDITION_OVERFLOW];
+
 #[derive(Debug)]
 pub struct Code {
     pub blocks: Vec<Block>,
     starts: FxHashMap<u64, usize>,
+    /// Whether the flags that a call leaves are read.
+    pub reads_returned_flags: bool,
 }
 
 impl Code {
@@ -62,7 +70,20 @@ impl Code {
             .enumerate()
             .map(|(index, block)| (block.start, index))
             .collect();
-        Self { blocks, starts }
+        let reads_returned_flags = blocks.iter().any(|block| {
+            let calls = |stmt: &Stmt| matches!(stmt.kind, StmtKind::Call(_));
+            let after = block.stmts.iter().skip_while(|stmt| !calls(stmt));
+            let mut read = false;
+            for stmt in after {
+                visit::for_each_read(stmt, |register| read |= FLAGS.contains(&register));
+            }
+            read
+        });
+        Self {
+            blocks,
+            starts,
+            reads_returned_flags,
+        }
     }
 
     /// The block that begins at `address`.

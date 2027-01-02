@@ -610,11 +610,14 @@ impl Runner<'_> {
     }
 
     fn main_exports(&self, header: &Headers) -> Result<BTreeMap<String, (u64, u32)>, String> {
-        let Some(table) = header.table(pe::EXPORTS) else {
+        let image = self.program.image();
+        let bytes = |address| mapped(image, header.base, address);
+        // A packed program has restored its directory only once it runs.
+        let table = header.table(pe::EXPORTS);
+        let Some(table) = table.filter(|(start, _)| bytes(*start).is_some()) else {
             return Ok(BTreeMap::new());
         };
-        let image = self.program.image();
-        let exports = pe::exports(&|address| mapped(image, header.base, address), table)?;
+        let exports = pe::exports(&bytes, table)?;
         Ok(exports
             .into_iter()
             .filter(|export| export.address < header.size)

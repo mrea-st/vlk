@@ -168,7 +168,7 @@ interface RawOptions {
 interface UnpackOptions {
   /** Stop before this mapped virtual address. */
   stopAddress?: string;
-  /** Maximum number of executed IR statements. Defaults to 1,000,000. */
+  /** Maximum number of executed IR statements. Defaults to 200,000,000. */
   stepLimit?: number;
   /** Limit for distinct bytes written and mapped bytes saved. Defaults to 64 MiB. */
   memoryLimit?: number;

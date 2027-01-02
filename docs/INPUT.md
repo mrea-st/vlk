@@ -129,23 +129,30 @@ with LZSS or LZFSE. An encrypted payload and one larger than 1 GiB are refused.
 Opening a recognized UPX ELF or PE file first uses vlk's built-in decoder; the input executable
 is never run. The decoder supports:
 
-- methods NRV2B, NRV2D, NRV2E and LZMA (with UPX properties `1a 03`);
-- x86-64, i386, AArch64 and little-endian ARM32 ELF, and x86-64 and i386 PE;
-- branch filters `0x26`, `0x46`, `0x49`, `0x50` (ARM) and `0x52` (AArch64), and unfiltered
-  blocks; x86 branch-filter ranges are limited to 16 MiB.
+- methods NRV2B, NRV2D, NRV2E and LZMA;
+- ELF for x86-64, i386, AArch64, RISC-V 64, and ARM32, MIPS32 and PowerPC in both byte orders
+  (32-bit PowerPC only big-endian), and PE for x86-64 and i386;
+- programs at a fixed address, position-independent programs and shared libraries;
+- every branch filter that UPX applies to these files; those of x86 are limited to 16 MiB of code.
 
-ELF recovery restores the stored program headers, load segments, gaps and remaining file bytes;
-it requires ordered, non-overlapping load segments with the headers in the first segment. PE
-recovery restores the original headers, sections and entry point, rebuilds named and ordinal
-imports, and restores HIGHLOW or DIR64 base relocations. It clears the debug and IAT directory
-entries and rebuilds imports with zero hints and no separate lookup table.
+ELF recovery restores the original file byte for byte. It requires ordered load segments with the
+headers in the first one. PE recovery restores the headers, sections, imports, exports, resources
+and base relocations, and gives the same bytes as `upx -d` of UPX 5.3. These differ from the
+original file in what UPX does not keep: the checksum, the debug directory, the import hints and the
+separate import lookup table. Bytes after the end of either kind of file are kept.
 
-Other header layouts, methods, filters or LZMA properties, and PE resources, TLS, load
-configuration, bound or delayed imports, CLR metadata, file overlays and other relocation encodings,
-are refused unless the file is opened with `--upx`, or with `upx: true` from a script or MCP. Then
+Files that the decoder does not know, such as ELF files whose packing format is not version 14, are
+refused unless the file is opened with `--upx`, or with `upx: true` from a script or MCP. Then
 `upx -d` from PATH reads the file, which is untrusted input to it. It runs on Linux and macOS with a
 five-second CPU limit, a ten-second elapsed limit, core dumps disabled and a 512 MiB memory limit,
 which `sh` and, for the memory on macOS, `ps` keep.
+
+An ELF file has the size of the original both where its packed data starts and in the header at its
+end. Either may be erased or changed; without the end header its checksums are not verified.
+
+A Windows program whose packing header was erased or changed is recovered by running its own
+unpacking code in the emulator: open it with [`--unpack`](EMULATION.md#unpacking-linux-elf-and-windows-pe-files).
+
 Input and recovered files are limited to 128 MiB. Malformed sizes, truncated blocks and checksum
 mismatches return errors, and no partial file is returned. The output must parse as the same
 executable format with an entry point before normal loading begins.
@@ -171,8 +178,7 @@ b.getFunction("add3").decompile();
 Saving requires a successful recovery and a destination that does not exist. The saved bytes are
 the complete decoder output before analysis relocations.
 
-The fixtures in `tests/data/upx` cover all four methods on every listed format and architecture,
-PE imports and relocations, and branch filters. Their recovered bytes are compared with
-`upx -d` output, and the ELF ones also with the original files. Rebuild them with
-`bash tests/scripts/make_upx_fixtures.sh OUTPUT_DIRECTORY`. Further packing tests need UPX on
-PATH and check the CLI, JavaScript, MCP, saved files and compiled printed C.
+The fixtures in `tests/data/upx` cover every listed format, method and filter. Their recovered
+bytes are compared with the original files for ELF, and with the output of `upx -d` for PE. Rebuild
+them with `bash tests/scripts/make_upx_fixtures.sh OUTPUT_DIRECTORY`. Further packing tests need UPX
+on PATH and check the CLI, JavaScript, MCP, saved files and compiled printed C.

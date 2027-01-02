@@ -1,47 +1,106 @@
 use super::DecodeError;
 
-pub(super) fn decode(bytes: &mut [u8], filter: u8, target: u8) -> Result<(), DecodeError> {
+/// Takes the position of each branch out of its target again. `little` is the byte order of
+/// the instructions.
+pub(super) fn decode(
+    bytes: &mut [u8],
+    filter: u8,
+    target: u8,
+    little: bool,
+) -> Result<(), DecodeError> {
+    // The packer leaves the last word of ARM code alone.
+    let most = bytes.len().saturating_sub(1);
     match filter {
-        0 => return Ok(()),
-        0x52 => {
-            let end = bytes.len().saturating_sub(1);
-            let (words, _) = bytes[..end].as_chunks_mut::<4>();
-            for (index, word) in words.iter_mut().enumerate() {
-                let instruction = u32::from_le_bytes(*word);
-                if instruction & 0x7c000000 == 0x14000000 {
-                    let relative = instruction.wrapping_sub(index as u32) & 0x03ffffff;
-                    word.copy_from_slice(&((instruction & 0xfc000000) | relative).to_le_bytes());
-                }
-            }
-            return Ok(());
+        0 => Ok(()),
+        0x11..=0x16 => {
+            all_calls(bytes, filter);
+            Ok(())
         }
+        0x24..=0x26 | 0x46 | 0x49 => calls(bytes, target, filter),
         0x50 => {
-            let end = bytes.len().saturating_sub(1);
-            let (words, _) = bytes[..end].as_chunks_mut::<4>();
-            for (index, word) in words.iter_mut().enumerate() {
-                if word[3] == 0xeb {
-                    let instruction = u32::from_le_bytes(*word);
-                    let relative = instruction.wrapping_sub(index as u32) & 0x00ffffff;
-                    word[..3].copy_from_slice(&relative.to_le_bytes()[..3]);
-                }
-            }
-            return Ok(());
+            words(&mut bytes[..most], 1, little, |word| {
+                (word >> 24 == 0xeb).then_some(0x00ff_ffff)
+            });
+            Ok(())
         }
-        0x26 | 0x46 | 0x49 => {}
-        _ => {
-            return Err(DecodeError::Unsupported(format!(
-                "branch filter 0x{filter:02x}"
-            )));
+        0x52 => {
+            words(&mut bytes[..most], 1, little, |word| {
+                (word & 0x7c00_0000 == 0x1400_0000).then_some(0x03ff_ffff)
+            });
+            Ok(())
+        }
+        0xd0 => {
+            words(bytes, 4, little, |word| {
+                (word >> 26 == 18).then_some(0x03ff_fffc)
+            });
+            Ok(())
+        }
+        _ => Err(DecodeError::Unsupported(format!(
+            "branch filter 0x{filter:02x}"
+        ))),
+    }
+}
+
+/// Restores the field that `field` gives for a branch, which counts `step` for each word.
+fn words(bytes: &mut [u8], step: u32, little: bool, field: impl Fn(u32) -> Option<u32>) {
+    let (words, _) = bytes.as_chunks_mut::<4>();
+    for (index, word) in words.iter_mut().enumerate() {
+        // Both orders change an instruction the same way, so this also puts it back.
+        let ordered = |word: u32| if little { word } else { word.swap_bytes() };
+        let instruction = ordered(u32::from_le_bytes(*word));
+        if let Some(field) = field(instruction) {
+            let position = (index as u32).wrapping_mul(step);
+            let relative = instruction.wrapping_sub(position) & field;
+            *word = ordered(instruction & !field | relative).to_le_bytes();
         }
     }
+}
+
+/// Whether a filter changed the x86 instruction `code`, which is a call or a jump.
+fn covers(filter: u8, code: u8) -> bool {
+    match (filter, code) {
+        (0x11 | 0x14 | 0x24, 0xe9) | (0x12 | 0x15 | 0x25, 0xe8) => false,
+        _ => code & 0xfe == 0xe8,
+    }
+}
+
+/// Restores x86 calls and jumps whatever their targets are.
+fn all_calls(bytes: &mut [u8], filter: u8) {
+    let mut offset = 0;
+    while offset + 5 <= bytes.len() {
+        if !covers(filter, bytes[offset]) {
+            offset += 1;
+            continue;
+        }
+        let (_, rest) = bytes.split_at_mut(offset + 1);
+        let field = rest
+            .first_chunk_mut::<4>()
+            .expect("four-byte branch address");
+        let address = match filter {
+            0x11..=0x13 => u32::from_le_bytes(*field),
+            _ => u32::from_be_bytes(*field),
+        };
+        *field = address.wrapping_sub((offset + 1) as u32).to_le_bytes();
+        offset += 5;
+    }
+}
+
+/// Restores the x86 calls and jumps whose field starts with `target`.
+fn calls(bytes: &mut [u8], target: u8, filter: u8) -> Result<(), DecodeError> {
     if bytes.len() > 1 << 24 {
         return Err(DecodeError::Unsupported(
             "x86 branch filter span exceeds 24 bits".to_owned(),
         ));
     }
-    let mut offset = 0;
+    let (mut offset, mut restored) = (0, 0);
     while offset + 5 < bytes.len() {
-        if bytes[offset] & 0xfe == 0xe8 && bytes[offset + 1] == target {
+        let code = bytes[offset];
+        let branch = covers(filter, code)
+            || filter == 0x49
+                && code & 0xf0 == 0x80
+                && offset > restored
+                && bytes[offset - 1] == 0x0f;
+        if branch && bytes[offset + 1] == target {
             let address = u32::from_be_bytes(
                 bytes[offset + 1..offset + 5]
                     .try_into()
@@ -50,6 +109,7 @@ pub(super) fn decode(bytes: &mut [u8], filter: u8, target: u8) -> Result<(), Dec
             let relative = address.wrapping_sub((offset + 1) as u32);
             bytes[offset + 1..offset + 5].copy_from_slice(&relative.to_le_bytes());
             offset += 5;
+            restored = offset;
         } else {
             offset += 1;
         }
@@ -62,9 +122,9 @@ mod proofs {
     fn decode_length<const N: usize>(filter: u8) {
         let mut bytes: [u8; N] = kani::any();
         let original = bytes;
-        assert!(super::decode(&mut bytes, filter, kani::any()).is_ok());
-        // x86 needs one call and its four address bytes before the last byte; the
-        // word filters leave the first word alone, since its distance is zero.
+        assert!(super::decode(&mut bytes, filter, kani::any(), true).is_ok());
+        // x86 needs one call and its four address bytes, and most filters one byte after them;
+        // the word filters leave the first word alone, since its distance is zero.
         let shortest = if matches!(filter, 0x50 | 0x52) { 9 } else { 6 };
         if N >= shortest {
             kani::cover!(bytes != original, "a branch is rewritten");
@@ -118,7 +178,7 @@ mod proofs {
         let mut bytes = original;
         encode_words(&mut bytes, filter == 0x50);
         let encoded = bytes;
-        assert!(super::decode(&mut bytes, filter, 0).is_ok());
+        assert!(super::decode(&mut bytes, filter, 0, true).is_ok());
         assert_eq!(bytes, original);
         if N >= 9 {
             kani::cover!(
@@ -141,9 +201,11 @@ mod proofs {
     #[kani::proof]
     #[kani::unwind(14)]
     fn x86_branch_filters() {
-        decode_every_length(0x26);
-        decode_every_length(0x46);
-        decode_every_length(0x49);
+        for filter in [
+            0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x24, 0x25, 0x26, 0x46, 0x49,
+        ] {
+            decode_every_length(filter);
+        }
     }
 
     #[kani::proof]

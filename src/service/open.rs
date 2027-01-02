@@ -165,15 +165,15 @@ impl Binary {
         let input = match options.raw {
             Some(_) => None,
             None => {
-                let upx = if options.upx {
-                    loader::packed::UpxProgram::Allowed
-                } else {
-                    loader::packed::UpxProgram::Refused
+                let fallback = match (options.upx, &options.unpack) {
+                    (true, _) => loader::packed::Fallback::Upx,
+                    (false, Some(_)) => loader::packed::Fallback::Emulation,
+                    (false, None) => loader::packed::Fallback::Refuse,
                 };
                 Some(loader::Input::read(
                     &source,
                     member,
-                    upx,
+                    fallback,
                     &crate::lift::scan,
                 ))
             }

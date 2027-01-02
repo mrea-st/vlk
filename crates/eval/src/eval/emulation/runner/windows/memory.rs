@@ -171,8 +171,12 @@ impl Runner<'_> {
         }
     }
 
-    /// `VirtualProtect` on memory the program did not allocate itself: a
-    /// section of its file, or the heap.
+    fn image_headers(&self) -> Result<Headers, Stop> {
+        Headers::parse(self.program.image().input()).map_err(Stop::Error)
+    }
+
+    /// `VirtualProtect` on memory the program did not allocate itself: the
+    /// headers or a section of its file, or the heap.
     fn protect_image_or_heap(&mut self, args: &[u64]) -> Result<u64, Stop> {
         let protection = args[2] as u32;
         let permissions = access(protection)?;
@@ -183,8 +187,7 @@ impl Runner<'_> {
             return self.windows_failure(998);
         }
         self.check_memory_range(args[3], 4, /* write */ true)?;
-        let image = self.program.image();
-        let headers = Headers::parse(image.input()).map_err(Stop::Error)?;
+        let headers = self.image_headers()?;
         let section = args[0].checked_sub(headers.base).and_then(|address| {
             headers.sections.iter().find(|section| {
                 address
@@ -194,7 +197,8 @@ impl Runner<'_> {
         });
         // A writable page of a file is copied when it is first written.
         let written = (start..start + 0x1000).any(|at| self.machine.memory.contains(at));
-        let initial = section.map_or(0x04, |section| {
+        let of_headers = headers.covers(args[0]);
+        let initial = section.map_or(if of_headers { 0x02 } else { 0x04 }, |section| {
             let executable = section.characteristics & IMAGE_SCN_MEM_EXECUTE.0 != 0;
             let writable = section.characteristics & IMAGE_SCN_MEM_WRITE.0 != 0;
             match (executable, writable, written) {
@@ -233,6 +237,7 @@ impl Runner<'_> {
         let address = args[0];
         if name == "VirtualProtect"
             && (self.program.image().section_at(address).is_some()
+                || self.image_headers()?.covers(address)
                 || (self.heap.base..self.heap.base + HEAP_SIZE).contains(&address))
         {
             return self.protect_image_or_heap(args);

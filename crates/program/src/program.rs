@@ -19,7 +19,7 @@ pub use facts::{
     RegisterState, RegistersGiven, ReturnedArguments, Undecided, UsedFloats, VirtualTables,
     WholeArguments,
 };
-pub use lifts::{Answers, Body, Code, JumpTable, JumpTables, Lifts};
+pub use lifts::{Answers, Body, Code, FLAGS, JumpTable, JumpTables, Lifts};
 pub use memo::Memo;
 pub use summary::{ParameterKinds, Returned, Summary, UpperUse, WideValues};
 

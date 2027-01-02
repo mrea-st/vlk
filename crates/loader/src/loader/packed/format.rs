@@ -17,7 +17,18 @@ pub(super) fn word(bytes: &[u8], offset: usize, length: usize) -> Result<u64, De
 }
 
 pub(super) fn number(bytes: &[u8], offset: usize, length: usize) -> Result<usize, DecodeError> {
-    match usize::try_from(word(bytes, offset, length)?) {
+    number_in(bytes, offset, length, true)
+}
+
+/// A number in the byte order of its file.
+pub(super) fn number_in(
+    bytes: &[u8],
+    offset: usize,
+    length: usize,
+    little: bool,
+) -> Result<usize, DecodeError> {
+    let field = slice(bytes, offset, length)?;
+    match usize::try_from(crate::loader::image_reads::unsigned(field, little)) {
         Ok(value) => Ok(value),
         Err(_) => Err(DecodeError::invalid(
             offset,

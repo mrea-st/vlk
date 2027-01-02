@@ -113,6 +113,7 @@ fn data_after_the_last_section_is_kept() {
 fn resolved_addresses_become_an_import_table() {
     for (name, base, slots, width) in [
         ("pe64.exe", 0x1_4000_0000u64, 0x20e0u64, 8usize),
+        ("pe64.exe", 0x1_4000_0000, 0x20e4, 8),
         ("crt_windows.i686.exe", 0x40_0000, 0x3100, 4),
     ] {
         let image = fixture(name);
@@ -162,6 +163,16 @@ fn resolved_addresses_become_an_import_table() {
         assert_eq!(found.len(), kept + 3, "{name}: {found:?}");
         let table = file.section_by_name(".idata").expect("the import section");
         assert!(table.address() > base + slots, "{name}");
+        // Headers without room for that section leave the table to the last one.
+        let headers = Headers::parse(image.input()).unwrap();
+        let end = headers.section_table + headers.sections.len() * SECTION_HEADER;
+        let mut full = image.input().to_vec();
+        put(&mut full, headers.optional + 60, end as u64, 4).unwrap();
+        let changes = [change(base + slots, &written)];
+        let rebuilt = rebuild(&full, &changes, base + 0x1000, &[], &exports, 1 << 20).unwrap();
+        let file = object::File::parse(rebuilt.as_slice()).expect("a PE file");
+        assert_eq!(file.sections().count(), headers.sections.len(), "{name}");
+        assert_eq!(imports(&file), found, "{name}");
         // The loader of this crate names the slots as well.
         let directory =
             std::env::temp_dir().join(format!("vlk-pe-rebuild-{}-{name}", std::process::id()));
