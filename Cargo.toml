@@ -198,6 +198,8 @@ unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)'] }
 
 [profile.dev]
 opt-level = 2
+# A panic names its file and line without it, and a build takes two thirds of the time.
+debug = false
 
 # What `cargo install vlk` builds: a few minutes for about 5 % more speed.
 [profile.release]

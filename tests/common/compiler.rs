@@ -1,6 +1,9 @@
+use std::collections::BTreeMap;
+use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
+use std::sync::Mutex;
 
 use vlk::service::Binary;
 
@@ -22,6 +25,71 @@ pub fn run(command: &mut Command, source: Option<&str>) -> Output {
         .write_all(source.as_bytes())
         .expect("writing to C compiler");
     compiler.wait_with_output().expect("C compiler")
+}
+
+/// The compiler proper, as clang starts it for a file of `language` when it is itself started
+/// as `command` says. It compiles any number of files in one process, each to the name it
+/// gives an output by itself: starting one for each takes ten times as long as compiling
+/// a small function.
+pub fn for_many_files(command: &Command, language: &str) -> Command {
+    static KNOWN: Mutex<BTreeMap<Vec<OsString>, Vec<String>>> = Mutex::new(BTreeMap::new());
+    let given: Vec<OsString> = std::iter::once(command.get_program())
+        .chain(command.get_args())
+        .chain(["-###", "-x", language, "-"].map(std::ffi::OsStr::new))
+        .map(ToOwned::to_owned)
+        .collect();
+    let mut known = KNOWN.lock().expect("no panic while it is held");
+    let words = known.entry(given).or_insert_with_key(|given| {
+        let shown = vlk_base::tool_output(Command::new(&given[0]).args(&given[1..])).stderr;
+        let shown = String::from_utf8_lossy(&shown);
+        let line = shown.lines().last().expect("the compiler's own command");
+        let mut words: Vec<String> = (line.trim().trim_matches('"').split("\" \""))
+            .map(|word| word.replace("\\\"", "\"").replace("\\\\", "\\"))
+            .collect();
+        assert_eq!(words.pop().as_deref(), Some("-"), "{line}");
+        if let Some(output) = words.iter().position(|word| word == "-o") {
+            words.drain(output..output + 2);
+        }
+        words
+    });
+    let mut proper = Command::new(&words[0]);
+    proper.args(&words[1..]);
+    proper
+}
+
+/// What `command`, a check of the syntax by clang, says about each of `files` with an error.
+pub fn errors_of_each(command: &Command, files: &[PathBuf]) -> Vec<Option<String>> {
+    let checked = vlk_base::tool_output(for_many_files(command, "c").args(files));
+    if checked.status.success() {
+        return vec![None; files.len()];
+    }
+    if checked.status.code() != Some(1) {
+        // It stopped at one of them.
+        let alone = |file| {
+            let mut one = Command::new(command.get_program());
+            let checked = vlk_base::tool_output(one.args(command.get_args()).arg(file));
+            let errors = String::from_utf8_lossy(&checked.stderr).into_owned();
+            (!checked.status.success()).then_some(errors)
+        };
+        return files.iter().map(alone).collect();
+    }
+    let mut said = vec![String::new(); files.len()];
+    let names: Vec<String> = (files.iter())
+        .map(|file| format!("{}:", file.display()))
+        .collect();
+    let mut file = None;
+    for line in String::from_utf8_lossy(&checked.stderr).lines() {
+        file = names.iter().position(|name| line.contains(name)).or(file);
+        if let Some(file) = file {
+            said[file].extend([line, "\n"]);
+        }
+    }
+    // The rest are warnings.
+    let errors: Vec<_> = (said.into_iter())
+        .map(|text| text.contains("error: ").then_some(text))
+        .collect();
+    assert!(errors.iter().any(Option::is_some), "{checked:?}");
+    errors
 }
 
 pub fn compile_file(command: &mut Command, path: &Path, source: &str) {

@@ -959,16 +959,14 @@ pub(super) fn check(code: &str, path: &Path) -> Option<String> {
     if output.status.success() {
         return None;
     }
-    let errors = String::from_utf8_lossy(&output.stderr);
-    Some(
-        errors
-            .lines()
-            .find_map(|line| {
-                line.split_once("error: ")
-                    .map(|(_, message)| message.to_owned())
-            })
-            .unwrap_or_else(|| errors.into_owned()),
-    )
+    Some(first_error(&String::from_utf8_lossy(&output.stderr)))
+}
+
+/// The first message among the compiler's `errors`, or all of them where none is marked.
+fn first_error(errors: &str) -> String {
+    let message = |line: &str| Some(line.split_once("error: ")?.1.to_owned());
+    let first = errors.lines().find_map(message);
+    first.unwrap_or_else(|| errors.to_owned())
 }
 
 fn syntax_command() -> Command {
@@ -1130,20 +1128,14 @@ fn check_batch(codes: &[(u64, String)], scratch: &Path) -> Vec<(u64, Option<Stri
             path
         })
         .collect();
-    let output = syntax_command().args(&paths).output().expect("C compiler");
-    codes
-        .iter()
-        .zip(paths)
-        .map(|((address, code), path)| {
-            let error = if output.status.success() {
-                None
-            } else {
-                check(code, &path)
-            };
-            if error.is_none() {
+    let checked = common::compiler::errors_of_each(&syntax_command(), &paths);
+    let results = codes.iter().zip(&paths).zip(checked);
+    results
+        .map(|(((address, _), path), errors)| {
+            if errors.is_none() {
                 std::fs::remove_file(path).expect("removed successful syntax source");
             }
-            (*address, error)
+            (*address, errors.as_deref().map(first_error))
         })
         .collect()
 }
@@ -1171,7 +1163,7 @@ pub(super) fn scan(fixtures: &[PathBuf], name: &str) {
         let mut compiled = 0;
         let mut unavailable = 0;
         let mut errors = Vec::new();
-        for chunk in functions.chunks(16) {
+        for chunk in functions.chunks(64) {
             let mut codes = Vec::new();
             for function in chunk {
                 match binary.decompile(function.addr, None) {

@@ -1309,6 +1309,20 @@ pub struct Findings {
     pub lines: Vec<String>,
 }
 
+impl Findings {
+    fn add(&mut self, other: Self) {
+        self.compiled += other.compiled;
+        self.failed += other.failed;
+        self.compared += other.compared;
+        self.runs += other.runs;
+        self.differing += other.differing;
+        for (reason, count) in other.skipped {
+            *self.skipped.entry(reason).or_default() += count;
+        }
+        self.lines.extend(other.lines);
+    }
+}
+
 #[derive(Clone, PartialEq)]
 pub enum ExecutionOutcome {
     /// The result, the checksum of memory after the run in the memory pass,
@@ -1358,41 +1372,35 @@ pub fn check(
         .collect()
 }
 
+/// Functions of several fixtures are compiled together: most of the time goes into starting
+/// the compiler, the linker and the programs, not into what these are given.
 pub fn check_parallel(fixtures: &[Fixture], scratch: &Path, mode: Mode) -> Vec<Findings> {
-    let mut batches = Vec::new();
-    for (index, fixture) in fixtures.iter().enumerate() {
-        for candidates in fixture.candidates.chunks(32) {
-            batches.push((index, candidates));
-        }
-    }
-    let indexed: Vec<_> = batches.iter().enumerate().collect();
-    let checked = common::in_parallel(&indexed, |(index, (fixture, candidates))| {
+    let mut candidates: Vec<(usize, &Candidate)> = (fixtures.iter().enumerate())
+        .flat_map(|(index, fixture)| fixture.candidates.iter().map(move |found| (index, found)))
+        .collect();
+    candidates.sort_by_key(|(_, candidate)| candidate.ir.isa as u8);
+    let batches: Vec<_> = candidates
+        .chunk_by(|(_, a), (_, b)| a.ir.isa == b.ir.isa)
+        .flat_map(|same_isa| same_isa.chunks(64))
+        .enumerate()
+        .collect();
+    let checked = common::in_parallel(&batches, |(index, batch)| {
         let directory = scratch.join(index.to_string());
         std::fs::create_dir_all(&directory)
             .unwrap_or_else(|error| panic!("{}: {error}", directory.display()));
-        let candidates: Vec<&Candidate> = candidates.iter().collect();
         // A batch that never ends is known by this line alone.
-        if let [first, ..] = candidates.as_slice() {
-            eprintln!(
-                "recompile start {index}: {} functions from {}",
-                candidates.len(),
-                first.label
-            );
-        }
-        check_batch(&fixtures[*fixture], &candidates, &directory, mode, &[])
+        let (count, first) = (batch.len(), &batch[0].1.label);
+        eprintln!("recompile start {index}: {count} functions from {first}");
+        let candidates: Vec<(&Fixture, &Candidate)> = (batch.iter())
+            .map(|(fixture, candidate)| (&fixtures[*fixture], *candidate))
+            .collect();
+        check_together(&candidates, &directory, mode, &[])
     });
     let mut results: Vec<Findings> = fixtures.iter().map(|_| Findings::default()).collect();
-    for ((index, _), batch) in batches.iter().zip(checked) {
-        let result = &mut results[*index];
-        result.compiled += batch.compiled;
-        result.failed += batch.failed;
-        result.compared += batch.compared;
-        result.runs += batch.runs;
-        result.differing += batch.differing;
-        for (reason, count) in batch.skipped {
-            *result.skipped.entry(reason).or_default() += count;
+    for ((_, batch), checked) in batches.iter().zip(checked) {
+        for ((fixture, _), found) in batch.iter().zip(checked) {
+            results[*fixture].add(found);
         }
-        result.lines.extend(batch.lines);
     }
     results
 }
@@ -1431,6 +1439,26 @@ pub fn check_batch(
     mode: Mode,
     compiler_args: &[&str],
 ) -> Findings {
+    let candidates: Vec<_> = (candidates.iter())
+        .map(|candidate| (fixture, *candidate))
+        .collect();
+    let mut whole = Findings::default();
+    for found in check_together(&candidates, scratch, mode, compiler_args) {
+        whole.add(found);
+    }
+    whole
+}
+
+/// Compares functions for one ISA in one program; what is found of each.
+fn check_together(
+    candidates: &[(&Fixture, &Candidate)],
+    scratch: &Path,
+    mode: Mode,
+    compiler_args: &[&str],
+) -> Vec<Findings> {
+    let (fixtures, candidates): (Vec<&Fixture>, Vec<&Candidate>) =
+        candidates.iter().copied().unzip();
+    let candidates = candidates.as_slice();
     let mut arguments = compiler_args.to_vec();
     if let Some(candidate) = candidates.first() {
         arguments.extend(target_flags(candidate.ir.isa));
@@ -1443,10 +1471,11 @@ pub fn check_batch(
     }
     let compiler_args = arguments.as_slice();
     let started = std::time::Instant::now();
-    let mut result = Findings::default();
+    let mut results: Vec<Findings> = candidates.iter().map(|_| Findings::default()).collect();
     let initial_memory: Vec<Vec<(u64, u64)>> = candidates
         .iter()
-        .map(|candidate| {
+        .zip(&fixtures)
+        .map(|(candidate, fixture)| {
             let mut memory = fixture.initial_memory.clone();
             memory.extend(table_words(&candidate.ir));
             memory
@@ -1460,21 +1489,24 @@ pub fn check_batch(
         }
     }
     if candidates.is_empty() {
-        return result;
+        return results;
     }
     let syntax_started = std::time::Instant::now();
     let (alive, failures) = compiles(candidates, &initial_memory, &scratch.join("check.c"), mode);
     let syntax_seconds = syntax_started.elapsed().as_secs_f64();
     for (index, message) in &failures {
         let candidate = candidates[*index];
+        let result = &mut results[*index];
         result.failed += 1;
         result
             .lines
             .push(format!("{}: does not compile: {message}", candidate.label));
     }
-    result.compiled = alive.len();
+    for &index in &alive {
+        results[index].compiled = 1;
+    }
     if alive.is_empty() {
-        return result;
+        return results;
     }
     let source = program(candidates, &initial_memory, &alive, mode);
     let build_started = std::time::Instant::now();
@@ -1506,6 +1538,7 @@ pub fn check_batch(
         if arguments.is_empty() {
             continue;
         }
+        let result = &mut results[index];
         // Another function's address differs between the binary and
         // the compiled program.
         if !declared_functions(&candidate.code).is_empty() {
@@ -1515,7 +1548,7 @@ pub fn check_batch(
                 .or_default() += arguments.len();
             continue;
         }
-        let interpreted = interpretations(fixture, candidate, &arguments, mode);
+        let interpreted = interpretations(fixtures[index], candidate, &arguments, mode);
         let trials = arguments.into_iter().zip(interpreted).enumerate();
         for (trial, (arguments, interpreted)) in trials {
             match interpreted {
@@ -1557,6 +1590,7 @@ pub fn check_batch(
     let mut agreeing: BTreeMap<usize, bool> = BTreeMap::new();
     for (position, run) in expected.iter().enumerate() {
         let candidate = candidates[run.function];
+        let result = &mut results[run.function];
         // An address no page can be mapped at, as one past the 48 bits of
         // addresses, leaves the compiled code nothing to read there.
         if outputs
@@ -1606,18 +1640,18 @@ pub fn check_batch(
             candidate.ir.declaration.ret_type
         ));
     }
-    for same in agreeing.into_values() {
-        result.compared += 1;
-        result.differing += usize::from(!same);
+    for (index, same) in agreeing {
+        results[index].compared = 1;
+        results[index].differing = usize::from(!same);
     }
     eprintln!(
         "recompile phase {}: total={:.3} syntax={syntax_seconds:.3} canonical={canonical_seconds:.3} interpret={interpretation_seconds:.3} execute={execution_seconds:.3} build={:.3} compare={:.3}",
-        fixture.name.display(),
+        candidates[0].label,
         started.elapsed().as_secs_f64(),
         build_seconds,
         comparison_started.elapsed().as_secs_f64()
     );
-    result
+    results
 }
 
 /// `ir` returning the parts `slices` of its result as one value: those of its `registers`

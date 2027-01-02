@@ -295,11 +295,33 @@ fn build(script: &str, args: &[&str]) -> PathBuf {
             .and_then(|()| std::fs::write(&complete, ""))
             .unwrap_or_else(|error| panic!("{}: {error}", directory.display()));
     }
+    let copies = directory.with_extension("copies");
+    remove_unused(&copies);
+    let copy = copies.join(std::process::id().to_string());
+    std::fs::create_dir_all(&copy).unwrap_or_else(|error| panic!("{}: {error}", copy.display()));
+    let used = std::fs::File::create(copies.join(format!("{}.used", std::process::id())))
+        .and_then(|used| used.lock().map(|()| used))
+        .unwrap_or_else(|error| panic!("{}: {error}", copy.display()));
+    // Held until the process ends.
+    std::mem::forget(used);
     drop(lock);
-    let copy = directory.with_extension(std::process::id().to_string());
-    std::fs::remove_dir_all(&copy).ok();
     copy_tree(&directory, &copy);
     copy
+}
+
+/// Removes the copies of processes that ended.
+fn remove_unused(copies: &Path) {
+    for entry in std::fs::read_dir(copies).into_iter().flatten().flatten() {
+        let used = entry.path();
+        if used
+            .extension()
+            .is_some_and(|extension| extension == "used")
+            && std::fs::File::open(&used).is_ok_and(|file| file.try_lock().is_ok())
+        {
+            std::fs::remove_dir_all(used.with_extension("")).ok();
+            std::fs::remove_file(&used).ok();
+        }
+    }
 }
 
 fn copy_tree(from: &Path, to: &Path) {

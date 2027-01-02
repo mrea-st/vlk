@@ -23,13 +23,16 @@ cargo clippy --workspace --all-targets --features validate -- -D warnings
 
 - `cargo test --workspace` tests the `vlk` package and every crate under `crates/`; without
   `--workspace`, only the `vlk` package is tested. The `test` profile checks integer overflow and
-  debug assertions that a release build leaves out. `cargo test --test suite raw_input::` runs the
-  tests of one file, each a module of [suite.rs](../tests/suite.rs),
-  and `cargo test -p vlk-analysis lift::mips32` the unit tests of one module.
+  debug assertions that a release build leaves out. `cargo test --workspace --test suite raw_input::`
+  runs the tests of one file, each a module of [suite.rs](../tests/suite.rs), and
+  `cargo test --workspace --lib lift::mips32` the unit tests of one module.
 - `--profile release-test` runs the tests on optimized code without the link-time optimization of
   `--release`, which takes minutes for each test binary. Build the program with it too while working
   on it: `cargo build --profile release-test` takes a third of the time and writes
   `target/release-test/vlk`, which is about 5 % slower.
+- Give every command `--workspace` and choose with `--test suite`, `--lib` or `-E 'package(vlk-ir)'`
+  of nextest: `-p` builds the libraries with other features, which compiles them all again. A build
+  for a debugger needs `CARGO_PROFILE_DEV_DEBUG=2`.
 - The tests run with the analysis cache off (`VLK_CACHE=off`, set in
   [.cargo/config.toml](../.cargo/config.toml)), so no run reads a cache an earlier
   one left beside a fixture.
@@ -134,10 +137,10 @@ The [CI workflow](../.github/workflows/ci.yml) runs the tests on Linux x86-64 fo
 runs them on macOS or on Linux AArch64 only when started by hand (`gh workflow run ci.yml -f
 host=macos`), for a change to host-specific code or before a release.
 
-The Linux run builds the tests once and shares them among five jobs by the seconds each took in the
-last run that finished, so that no job gets several of the longest. The last job also runs the tests
-of the binaries too short to be listed, whose seconds count as its share, and any test that run did
-not have. [test_seconds.tsv](../tests/test_seconds.tsv) stands in when no run left its seconds, as
+The Linux run has one job for the unit tests of every crate. It builds the integration tests once
+and shares them among six jobs by the seconds each took in the last run that finished, so that no
+job gets several of the longest. The last job also runs any test that run did not have.
+[test_seconds.tsv](../tests/test_seconds.tsv) stands in when no run left its seconds, as
 after a week without one. To write it again, download the `test-seconds-N` artifacts of a run:
 
 ```bash

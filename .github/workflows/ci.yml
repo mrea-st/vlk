@@ -26,6 +26,8 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: "0"
+  # The test jobs, one for each partition their matrix lists.
+  PARTITIONS: 6
 
 jobs:
   # A commit that passed on work is not checked again when it reaches main.
@@ -79,7 +81,7 @@ jobs:
           key: test-seconds-suite-${{ github.run_id }}
           restore-keys: test-seconds-suite-
       - run: |
-          if [ "$(find test-seconds -mindepth 2 -maxdepth 2 -name test-seconds.tsv 2>/dev/null | wc -l)" = 5 ]; then
+          if [ -d test-seconds ]; then
             python3 -I tests/scripts/test_partition.py --table test-seconds/*/test-seconds.tsv > table.tsv
           else
             cp tests/test_seconds.tsv table.tsv
@@ -90,9 +92,9 @@ jobs:
           path: table.tsv
           retention-days: 1
 
-  # The tests are built once, in the reference environment, docker/Dockerfile,
-  # whose compiler versions are pinned; each test job runs its share from the
-  # archive instead of building them again.
+  # The integration tests are built once, in the reference environment,
+  # docker/Dockerfile, whose compiler versions are pinned; each test job runs its
+  # share from the archive instead of building them again.
   build:
     needs: earlier
     if: needs.earlier.outputs.passed == 'false'
@@ -101,11 +103,6 @@ jobs:
     permissions:
       contents: read
       packages: write
-    # Every test job downloads the archive, and a panic names its file and line
-    # without debug information.
-    env:
-      CARGO_PROFILE_DEV_DEBUG: "0"
-      CARGO_PROFILE_TEST_DEBUG: "0"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: ./.github/actions/reference
@@ -116,9 +113,8 @@ jobs:
           docker run --rm
           -v "$PWD:/work"
           -v "$HOME/.cargo/registry:/root/.cargo/registry"
-          -e CARGO_TERM_COLOR -e CARGO_INCREMENTAL
-          -e CARGO_PROFILE_DEV_DEBUG -e CARGO_PROFILE_TEST_DEBUG vlk-reference
-          sh -c 'cargo nextest archive --workspace --profile ci --archive-file target/tests.tar.zst
+          -e CARGO_TERM_COLOR -e CARGO_INCREMENTAL vlk-reference
+          sh -c 'cargo nextest archive --workspace --test suite --profile ci --archive-file target/tests.tar.zst
           && cargo test --workspace --doc'
       # The container writes as root, whose files the cache cannot save.
       - run: sudo chown -R "$(id -u):$(id -g)" target ~/.cargo/registry
@@ -129,20 +125,17 @@ jobs:
           retention-days: 1
           compression-level: 0
 
-  # The validator's own unit tests need the validate feature, with which every
-  # crate from vlk-analysis up is compiled again, so they run beside the build
-  # rather than hold up the tests that wait for it.
-  validator:
+  # The unit tests compile every crate once more, so they are built and run beside
+  # the build rather than hold up the tests that wait for it. Those of the
+  # validator need the validate feature.
+  units:
     needs: earlier
     if: needs.earlier.outputs.passed == 'false'
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 60
     permissions:
       contents: read
       packages: read
-    env:
-      CARGO_PROFILE_DEV_DEBUG: "0"
-      CARGO_PROFILE_TEST_DEBUG: "0"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: ./.github/actions/reference
@@ -152,12 +145,11 @@ jobs:
           -v "$PWD:/work"
           -v "$HOME/.cargo/registry:/root/.cargo/registry"
           -e CARGO_TERM_COLOR -e CARGO_INCREMENTAL
-          -e CARGO_PROFILE_DEV_DEBUG -e CARGO_PROFILE_TEST_DEBUG
           -e VLK_REQUIRE_TOOLS=1 vlk-reference
-          cargo nextest run -p vlk-validate --lib --features validate --profile ci
+          cargo nextest run --workspace --lib --bins --features validate --profile ci
       - run: sudo chown -R "$(id -u):$(id -g)" target ~/.cargo/registry
 
-  # The tests are shared among five runners by the seconds each took, so no
+  # The tests are shared among the runners by the seconds each took, so no
   # runner gets several of the longest.
   test:
     needs: [plan, build]
@@ -169,9 +161,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        partition: [1, 2, 3, 4, 5]
-    env:
-      PARTITIONS: 5
+        partition: [1, 2, 3, 4, 5, 6]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: ./.github/actions/reference
@@ -260,6 +250,10 @@ jobs:
     if: github.ref == 'refs/heads/work' && needs.earlier.outputs.passed == 'false'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
+    # Optimizing across the crates takes five minutes and changes nothing the tests see.
+    env:
+      CARGO_PROFILE_RELEASE_LTO: "off"
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
@@ -293,7 +287,7 @@ jobs:
           path: test-seconds
       - id: lists
         run: echo "count=$(find test-seconds -mindepth 2 -maxdepth 2 -name test-seconds.tsv 2>/dev/null | wc -l)" >> "$GITHUB_OUTPUT"
-      - if: steps.lists.outputs.count == 5
+      - if: steps.lists.outputs.count == env.PARTITIONS
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: test-seconds

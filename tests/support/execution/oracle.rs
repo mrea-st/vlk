@@ -4518,20 +4518,22 @@ fn build(
     // The functions compile at once, and again without those that do not
     // when any does not.
     let mut alive: Vec<usize> = cases.iter().map(|(index, _)| *index).collect();
-    for (from, stage) in [
+    for (from, language, stage) in [
         (
+            "c",
             "c",
             &["-S", "-emit-llvm", "-Xclang", "-disable-llvm-passes"][..],
         ),
-        ("ll", &["-c"]),
+        ("ll", "ir", &["-c"]),
     ] {
         let compile = |indices: &[usize]| {
-            let files = named(indices, from);
-            let mut arguments: Vec<&str> = flags.clone();
-            arguments.extend([LEVEL, "-ferror-limit=0"]);
-            arguments.extend(stage);
-            arguments.extend(files.iter().map(String::as_str));
-            clang(scratch, &arguments)
+            let mut command = Command::new(compiler());
+            command.args(&flags).args([LEVEL, "-ferror-limit=0"]);
+            crate::common::compiler::for_many_files(command.args(stage), language)
+                .current_dir(scratch)
+                .args(named(indices, from))
+                .output()
+                .unwrap_or_else(|error| panic!("{}: {error}", compiler().display()))
         };
         if !compile(&alive).status.success() {
             alive.retain(|index| {

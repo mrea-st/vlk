@@ -1,7 +1,7 @@
 name: Reference environment
 description: >
-  Loads the image of docker/ as vlk-reference: from the registry when it holds
-  the image of docker/Dockerfile, built otherwise. With publish, a built image is
+  Loads the stage `tests` of docker/Dockerfile as vlk-reference: from the registry when it
+  holds the one this file and that make, built otherwise. With publish, a built image is
   pushed and every other version of the package is deleted, so the registry
   keeps only the image in use.
 inputs:
@@ -18,7 +18,7 @@ runs:
         ACTOR: ${{ github.actor }}
         OWNER: ${{ github.repository_owner }}
       run: |
-        tag=$(sha256sum docker/Dockerfile | cut -c1-16)
+        tag=$(cat docker/Dockerfile .github/actions/reference/action.yml | sha256sum | cut -c1-16)
         image="ghcr.io/$OWNER/vlk-reference:$tag"
         echo "tag=$tag" >> "$GITHUB_OUTPUT"
         echo "image=$image" >> "$GITHUB_OUTPUT"
@@ -32,9 +32,11 @@ runs:
       uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
       with:
         context: docker
-        tags: ${{ steps.pull.outputs.image }}
-        load: true
-        push: ${{ inputs.publish == 'true' }}
+        target: tests
+        # Every job pulls the image, and zstd unpacks faster than gzip.
+        outputs: |
+          type=docker,name=${{ steps.pull.outputs.image }}
+          ${{ inputs.publish == 'true' && format('type=registry,name={0},compression=zstd,force-compression=true,oci-mediatypes=true', steps.pull.outputs.image) || '' }}
         provenance: false
         sbom: false
         cache-from: type=gha

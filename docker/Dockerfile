@@ -3,28 +3,27 @@
 #   docker compose run --rm check          # via compose.yml
 #   docker build -t vlk-canonical docker  # direct build
 #
+# The stage `tests` is what the tests need, which CI pulls for each of its jobs. The last
+# stage adds the older compilers that build the fixtures.
+#
 # Toolchain versions are pinned with ARGs. To change them, override build.args
 # in compose.yml and put the actual versions recorded in
 # the output of the compiler version commands in the commit message.
 ARG UBUNTU_VERSION=24.04
 ARG UV_VERSION=0.14.0
 FROM ghcr.io/astral-sh/uv:${UV_VERSION} AS uv
-FROM ubuntu:${UBUNTU_VERSION}
+FROM ubuntu:${UBUNTU_VERSION} AS tests
 
 COPY --from=uv /uv /usr/local/bin/uv
 
 ARG DEBIAN_FRONTEND=noninteractive
-# Pinned versions (overridable from compose.yml). CLANG_MAJOR is Ubuntu's
-# clang; LLVM_MAJOR is the LLVM whose tools come first on PATH, which the tests
-# use, and which the reference image takes from apt.llvm.org.
-ARG CLANG_MAJOR=18
+# Pinned versions (overridable from compose.yml). LLVM_MAJOR is the LLVM whose tools come
+# first on PATH, which the tests use, and which the reference image takes from apt.llvm.org.
 ARG LLVM_MAJOR=23
 ARG RUST_VERSION=1.101.0
 ARG GO_VERSION=1.23.4
 ARG SIGNATURE_BUILD=0
 
-# Keep clang/lld/llvm on the same major version. llvm-strip and llvm-objcopy
-# ship in llvm-<major>, so its bin directory goes first on PATH.
 # Release repositories retain the compiler package versions in the manifests.
 RUN if [ "$SIGNATURE_BUILD" = 1 ]; then \
       rm /etc/apt/sources.list.d/ubuntu.sources \
@@ -33,30 +32,25 @@ RUN if [ "$SIGNATURE_BUILD" = 1 ]; then \
 
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
-      clang-${CLANG_MAJOR} lld-${CLANG_MAJOR} llvm-${CLANG_MAJOR} \
       build-essential pkg-config ca-certificates curl xz-utils git python3 \
       mingw-w64 gcc-aarch64-linux-gnu libc6-dev-arm64-cross \
       gcc-arm-linux-gnueabihf libc6-dev-armhf-cross libc6-dev-i386 \
       unzip \
  && rm -rf /var/lib/apt/lists/*
 
-# The reference image adds clang 21 and 23 from apt.llvm.org: 23 is the LLVM
-# the tests use, with its sanitizer runtimes, and tests/scripts/make_fixtures.sh
-# says which fixtures each clang builds.
-ARG EXTRA_LLVM="21 23"
-RUN if [ "$SIGNATURE_BUILD" != 1 ]; then \
-      apt-get update \
-      && apt-get install -y --no-install-recommends gnupg \
+# Keep clang/lld/llvm on the same major version. llvm-strip and llvm-objcopy
+# ship in llvm-<major>, so its bin directory goes first on PATH.
+RUN apt-get update \
+ && if [ "$SIGNATURE_BUILD" != 1 ]; then \
+      apt-get install -y --no-install-recommends gnupg \
       && curl --retry 5 -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key | gpg --dearmor -o /usr/share/keyrings/llvm.gpg \
-      && for major in ${EXTRA_LLVM}; do \
-           echo "deb [signed-by=/usr/share/keyrings/llvm.gpg] http://apt.llvm.org/noble/ llvm-toolchain-noble-$major main"; \
-         done > /etc/apt/sources.list.d/llvm.list \
+      && echo "deb [signed-by=/usr/share/keyrings/llvm.gpg] http://apt.llvm.org/noble/ llvm-toolchain-noble-${LLVM_MAJOR} main" \
+           > /etc/apt/sources.list.d/llvm.list \
       && apt-get update \
-      && apt-get install -y --no-install-recommends \
-           $(for major in ${EXTRA_LLVM}; do echo "clang-$major lld-$major llvm-$major"; done) \
-           libclang-rt-${LLVM_MAJOR}-dev lib32gcc-13-dev \
-      && rm -rf /var/lib/apt/lists/*; \
-    fi
+      && apt-get install -y --no-install-recommends libclang-rt-${LLVM_MAJOR}-dev lib32gcc-13-dev; \
+    fi \
+ && apt-get install -y --no-install-recommends clang-${LLVM_MAJOR} lld-${LLVM_MAJOR} llvm-${LLVM_MAJOR} \
+ && rm -rf /var/lib/apt/lists/*
 
 ENV PATH=/usr/lib/llvm-${LLVM_MAJOR}/bin:/usr/local/bin:/usr/local/go/bin:/root/.cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 
@@ -99,18 +93,11 @@ RUN apt-get update \
       && rm /tmp/uv.tar.gz; \
     fi
 
-# A newer Go builds one Go fixture, and UPX packs the fixtures in tests/data/upx.
-ARG NEWER_GO=1.27.4
-ARG NEWER_GO_SHA256=7226736c2339719cda28fbf3a54d71aa63bcefe376e98cef00034268dab24840
+# UPX packs the fixtures in tests/data/upx, and the tests pack some themselves.
 ARG UPX_VERSION=4.2.4
 ARG UPX_SHA256=75cab4e57ab72fb4585ee45ff36388d280c7afd72aa03e8d4b9c3cbddb474193
 RUN if [ "$SIGNATURE_BUILD" != 1 ]; then \
-      curl --retry 5 -fsSLo /tmp/go.tar.gz "https://go.dev/dl/go${NEWER_GO}.linux-amd64.tar.gz" \
-      && printf '%s  /tmp/go.tar.gz\n' "${NEWER_GO_SHA256}" | sha256sum -c - \
-      && mkdir -p /opt/go-newer \
-      && tar -C /opt/go-newer --strip-components=1 -xzf /tmp/go.tar.gz \
-      && rm /tmp/go.tar.gz \
-      && curl --retry 5 -fsSLo /tmp/upx.tar.xz "https://github.com/upx/upx/releases/download/v${UPX_VERSION}/upx-${UPX_VERSION}-amd64_linux.tar.xz" \
+      curl --retry 5 -fsSLo /tmp/upx.tar.xz "https://github.com/upx/upx/releases/download/v${UPX_VERSION}/upx-${UPX_VERSION}-amd64_linux.tar.xz" \
       && printf '%s  /tmp/upx.tar.xz\n' "${UPX_SHA256}" | sha256sum -c - \
       && tar -C /usr/local/bin --strip-components=1 -xJf /tmp/upx.tar.xz "upx-${UPX_VERSION}-amd64_linux/upx" \
       && rm /tmp/upx.tar.xz; \
@@ -145,13 +132,31 @@ RUN curl --retry 5 -fsSLo /tmp/nextest.tar.gz "https://github.com/nextest-rs/nex
  && apt-get install -y --no-install-recommends qemu-user \
  && rm -rf /var/lib/apt/lists/*
 
-# The Rust fixtures in tests/fixtures/ are built with an older Rust, whose
-# standard library the tests name addresses and functions in.
-ARG FIXTURE_RUST_VERSION=1.98.1
-RUN if [ "$SIGNATURE_BUILD" != 1 ]; then \
-      rustup toolchain install "${FIXTURE_RUST_VERSION}" --profile minimal; \
-    fi
-
 WORKDIR /work
 
 CMD ["cargo", "test"]
+
+FROM tests AS fixtures
+
+# tests/scripts/make_fixtures.sh says which fixtures each clang builds: Ubuntu's 18, or 21 or
+# 23 from apt.llvm.org.
+RUN echo "deb [signed-by=/usr/share/keyrings/llvm.gpg] http://apt.llvm.org/noble/ llvm-toolchain-noble-21 main" \
+      >> /etc/apt/sources.list.d/llvm.list \
+ && apt-get update \
+ && apt-get install -y --no-install-recommends \
+      clang-18 lld-18 llvm-18 clang-21 lld-21 llvm-21 \
+ && rm -rf /var/lib/apt/lists/*
+
+# A newer Go builds one Go fixture.
+ARG NEWER_GO=1.27.4
+ARG NEWER_GO_SHA256=7226736c2339719cda28fbf3a54d71aa63bcefe376e98cef00034268dab24840
+RUN curl --retry 5 -fsSLo /tmp/go.tar.gz "https://go.dev/dl/go${NEWER_GO}.linux-amd64.tar.gz" \
+ && printf '%s  /tmp/go.tar.gz\n' "${NEWER_GO_SHA256}" | sha256sum -c - \
+ && mkdir -p /opt/go-newer \
+ && tar -C /opt/go-newer --strip-components=1 -xzf /tmp/go.tar.gz \
+ && rm /tmp/go.tar.gz
+
+# The Rust fixtures in tests/fixtures/ are built with an older Rust, whose
+# standard library the tests name addresses and functions in.
+ARG FIXTURE_RUST_VERSION=1.98.1
+RUN rustup toolchain install "${FIXTURE_RUST_VERSION}" --profile minimal

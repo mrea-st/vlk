@@ -11,6 +11,21 @@ fn protected_debug_crackme_functions_compile() {
     crackme_fixture_functions_compile("debug-protected", &["-fstack-protector-all"]);
 }
 
+fn syntax_command() -> Command {
+    let mut command = Command::new(compiler());
+    command.args([
+        "-fwrapv",
+        "-fno-strict-aliasing",
+        "-std=gnu11",
+        "-fno-builtin",
+        "-fsyntax-only",
+        "-ferror-limit=0",
+        "-Werror=implicit-function-declaration",
+        "-Werror=incompatible-pointer-types",
+    ]);
+    command
+}
+
 /// Every function of the crackme fixtures built with `flags` compiles on
 /// its own, and the functions of each fixture rendered as one program
 /// compile and behave as the source does.
@@ -34,6 +49,7 @@ fn crackme_fixture_functions_compile(name: &str, flags: &[&str]) {
         let functions: Vec<_> = binary.image().functions.values().cloned().collect();
         let mut providers = BTreeSet::new();
         let mut globals = Vec::new();
+        let mut paths = Vec::new();
         for function in &functions {
             let rendered = binary
                 .decompile_with_dependencies(function.addr, None)
@@ -45,32 +61,18 @@ fn crackme_fixture_functions_compile(name: &str, flags: &[&str]) {
                     .map(|dependency| dependency.provider.clone()),
             );
             globals.extend(rendered.globals);
-            let code = rendered.code;
             let path = scratch.join(format!("function-{total}.c"));
-            std::fs::write(&path, &code).expect("saved C");
-            let output = Command::new(compiler())
-                .args(["-fwrapv", "-fno-strict-aliasing"])
-                .args([
-                    "-std=gnu11",
-                    "-fno-builtin",
-                    "-fsyntax-only",
-                    "-ferror-limit=0",
-                    "-Werror=implicit-function-declaration",
-                    "-Werror=incompatible-pointer-types",
-                ])
-                .arg(&path)
-                .output()
-                .expect("compiler starts");
-            if !output.status.success() {
-                failed += 1;
-                eprintln!(
-                    "{} {}: {}",
-                    fixture.display(),
-                    function.name.as_deref().unwrap_or("unknown"),
-                    String::from_utf8_lossy(&output.stderr)
-                );
-            }
+            std::fs::write(&path, &rendered.code).expect("saved C");
+            paths.push(path);
             total += 1;
+        }
+        let checked = common::compiler::errors_of_each(&syntax_command(), &paths);
+        for (function, errors) in functions.iter().zip(checked) {
+            if let Some(errors) = errors {
+                failed += 1;
+                let name = function.name.as_deref().unwrap_or("unknown");
+                eprintln!("{} {name}: {errors}", fixture.display());
+            }
         }
         let defined: Vec<u64> = functions
             .iter()
@@ -86,19 +88,7 @@ fn crackme_fixture_functions_compile(name: &str, flags: &[&str]) {
         let code = vlk::render::join(&units);
         let path = scratch.join(format!("binary-{binaries}.c"));
         std::fs::write(&path, &code).expect("saved combined C");
-        let output = Command::new(compiler())
-            .args(["-fwrapv", "-fno-strict-aliasing"])
-            .args([
-                "-std=gnu11",
-                "-fno-builtin",
-                "-fsyntax-only",
-                "-ferror-limit=0",
-                "-Werror=implicit-function-declaration",
-                "-Werror=incompatible-pointer-types",
-            ])
-            .arg(&path)
-            .output()
-            .expect("compiler starts");
+        let output = (syntax_command().arg(&path).output()).expect("compiler starts");
         if !output.status.success() {
             combined_failed += 1;
             eprintln!(

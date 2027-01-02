@@ -10,7 +10,6 @@ x-reference: &reference
   build:
     context: ./docker
     args:
-      CLANG_MAJOR: "18"
       LLVM_MAJOR: "23"
       RUST_VERSION: "1.101.0"
       GO_VERSION: "1.23.4"
@@ -24,10 +23,10 @@ services:
     <<: *reference
     build:
       context: ./docker
+      target: tests
       args:
         UBUNTU_VERSION: "resolute-20260421@sha256:f3d28607ddd78734bb7f71f117f3c6706c666b8b76cbff7c9ff6e5718d46ff64"
         UV_VERSION: "0.13.5"
-        CLANG_MAJOR: "21"
         LLVM_MAJOR: "21"
         RUST_VERSION: "1.99.1"
         GO_VERSION: "1.23.4"
