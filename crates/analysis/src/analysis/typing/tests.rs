@@ -988,6 +988,27 @@ fn returns_r15(whole: bool) -> FunctionIr {
     ir
 }
 
+/// The mask of the copy takes bits out of the byte, so it is no plain copy.
+#[test]
+fn a_masked_copy_of_a_byte_keeps_its_mask() {
+    let mask = |mask| {
+        let set = vlk_ir::ir::RegRef::new(15, 64);
+        let kept = Expr::bin(BinOp::And, Expr::reg(15, 64), Expr::number(!0xff));
+        let value = Expr::bin(BinOp::And, Expr::reg(15, 64), Expr::number(mask));
+        let mut ir = FunctionIr::single_block(
+            Isa::X86_64,
+            vec![
+                Stmt::assign(set, Expr::bin(BinOp::Or, kept, Expr::reg(7, 8))),
+                Stmt::ret(value),
+            ],
+        );
+        apply_partial_return_with(&mut ir, &|_, _| false);
+        ir.declaration.ret_type
+    };
+    assert_eq!(mask(0xffff_ffff), CType::int(1, false));
+    assert_ne!(mask(0xffff_ff01), CType::int(1, false));
+}
+
 #[test]
 fn a_return_copied_from_a_byte_of_another_register_is_a_byte() {
     let ir = returns_r15(false);

@@ -59,6 +59,6 @@ i686-w64-mingw32-gcc.i686	-Os	29
 x86_64-linux-gnu-gcc.x86_64	-O1	137
 x86_64-linux-gnu-gcc.x86_64	-O2	255
 x86_64-linux-gnu-gcc.x86_64	-Os	37
-x86_64-w64-mingw32-gcc.x86_64-windows	-O1	158
-x86_64-w64-mingw32-gcc.x86_64-windows	-O2	274
+x86_64-w64-mingw32-gcc.x86_64-windows	-O1	156
+x86_64-w64-mingw32-gcc.x86_64-windows	-O2	272
 x86_64-w64-mingw32-gcc.x86_64-windows	-Os	94

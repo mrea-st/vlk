@@ -124,10 +124,9 @@ int32_t pmod8s(int32_t a0) {
 /* vlk pseudo-C: pmod16l @ 0x1001042c */
 uint64_t pmod16l(uint64_t a0) {
     uint32_t v4 = a0;
-    uint32_t v5 = a0 >> 32;
-    uint32_t v1 = (((int32_t)v5 >> 31) & 0xffffffff) >> 28;
+    uint32_t v1 = (((int32_t)(a0 >> 32) >> 31) & 0xffffffff) >> 28;
     uint32_t v3 = v4 + v1 & 0xfffffff0;
-    return v4 - v3 | (uint64_t)((v5 + (v4 > (v1 ^ 0xffffffff)) ^ 0xffffffff) + v5 + (v4 >= v3)) << 32;
+    return v4 - v3 | (uint64_t)((uint32_t)~(v4 > (v1 ^ 0xffffffff)) + (v4 >= v3)) << 32;
 }
 
 == 0x1001044c pdiv16l

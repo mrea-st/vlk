@@ -25,6 +25,11 @@ const CASES: &[(&str, &str)] = &[
     ("mba_add16", "(uint16_t)((uint16_t)x + (uint16_t)y)"),
     ("mba_add8", "(uint8_t)((uint8_t)x + (uint8_t)y)"),
     ("mba_product", "x * y"),
+    ("mba_four", "x + w"),
+    ("mba_nested", "x + z"),
+    ("mba_scaled_xor", "0xdead * (x ^ y) + 0xc0de"),
+    ("mba_steps", "x + y"),
+    ("mba_steps32", "(uint32_t)((uint32_t)x + (uint32_t)y)"),
 ];
 
 #[test]
@@ -72,6 +77,10 @@ fn printed_functions_match_native_source_and_formulas() {
                         "mba_constant",
                         "mba_scaled",
                         "mba_product",
+                        "mba_four",
+                        "mba_nested",
+                        "mba_scaled_xor",
+                        "mba_steps",
                     ]
                     .contains(&name)
                 {
@@ -79,7 +88,7 @@ fn printed_functions_match_native_source_and_formulas() {
                     assert!(!printed.contains(" & "), "{printed}");
                     assert_eq!(
                         printed.matches(" ^ ").count(),
-                        usize::from(name == "mba_xor"),
+                        usize::from(name.ends_with("xor")),
                         "{printed}"
                     );
                 }
@@ -92,20 +101,25 @@ fn printed_functions_match_native_source_and_formulas() {
                     .declaration
                     .params
                     .len();
+                let all = match name {
+                    "mba_four" => "x, y, z, w",
+                    "mba_nested" => "x, y, z",
+                    _ => "x, y",
+                };
                 let args = match params {
+                    count if count == all.split(',').count() => all,
                     0 => "",
                     1 if name == "mba_scaled" => "y",
                     1 => "x",
-                    2 => "x, y",
                     _ => panic!("unexpected parameter count: {printed}"),
                 };
                 let result_type = match name {
-                    "mba_add32" => "uint32_t",
+                    "mba_add32" | "mba_steps32" => "uint32_t",
                     "mba_add16" => "uint16_t",
                     "mba_add8" => "uint8_t",
                     _ => "uint64_t",
                 };
-                checks.push_str(&format!("if ((uint64_t)({result_type}){name}({args}) != (uint64_t)({expected}) || reference_{name}(x,y) != (uint64_t)({expected})) return {index};\n", index = checks.lines().count() + 1));
+                checks.push_str(&format!("if ((uint64_t)({result_type}){name}({args}) != (uint64_t)({expected}) || reference_{name}({all}) != (uint64_t)({expected})) return {index};\n", index = checks.lines().count() + 1));
             }
             source.push_str(&format!(r#"
 int main(void) {{
@@ -116,6 +130,7 @@ int main(void) {{
         uint64_t x = i < 169 ? edges[i / 13] : seed;
         seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17;
         uint64_t y = i < 169 ? edges[i % 13] : seed;
+        uint64_t z = y * 3 + 1, w = ~x ^ y >> 7;
         {checks}
     }}
     return 0;

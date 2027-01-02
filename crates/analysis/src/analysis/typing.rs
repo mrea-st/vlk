@@ -446,7 +446,9 @@ fn copied_partial_write(value: &Expr) -> Option<(&Expr, &Expr, u8)> {
             lhs,
             rhs,
             ..
-        } if matches!(rhs.as_ref(), Expr::Const(mask, _) if *mask >= 0xffff) => partial_write(lhs),
+        } if matches!(rhs.as_ref(), Expr::Const(mask, _) if !mask & 0xffff == 0) => {
+            partial_write(lhs)
+        }
         value => partial_write(value),
     }
 }
@@ -662,7 +664,7 @@ fn apply_partial_return_with(ir: &mut FunctionIr, read_alone: &dyn Fn(u64, bool)
                     lhs,
                     rhs,
                     ..
-                } if matches!(rhs.as_ref(), Expr::Const(mask, _) if *mask >= 0xffff) => {
+                } if matches!(rhs.as_ref(), Expr::Const(mask, _) if !mask & 0xffff == 0) => {
                     pending.push(lhs)
                 }
                 Expr::Bin {
@@ -700,7 +702,9 @@ fn apply_partial_return_with(ir: &mut FunctionIr, read_alone: &dyn Fn(u64, bool)
         };
         let mut values = Vec::new();
         match returned(value) {
-            Some((register, mask)) if crate::ssa::Ssa::is_value(register) && mask >= 0xffff => {
+            Some((register, mask))
+                if crate::ssa::Ssa::is_value(register) && !mask & 0xffff == 0 =>
+            {
                 let mut pending = vec![register];
                 let mut seen = rustc_hash::FxHashSet::default();
                 while let Some(value) = pending.pop() {
@@ -714,7 +718,7 @@ fn apply_partial_return_with(ir: &mut FunctionIr, read_alone: &dyn Fn(u64, bool)
                         // makes, returns what that one holds.
                         match returned(definition) {
                             Some((copied, mask))
-                                if crate::ssa::Ssa::is_value(copied) && mask >= 0xffff =>
+                                if crate::ssa::Ssa::is_value(copied) && !mask & 0xffff == 0 =>
                             {
                                 pending.push(copied)
                             }

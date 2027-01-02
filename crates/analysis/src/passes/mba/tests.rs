@@ -1,4 +1,35 @@
 use super::*;
+
+/// What the analysis finds an expression of 64 bits to be, in terms of `values` from the
+/// first on.
+fn normalize(expr: &Expr, values: &[Expr]) -> Option<Polynomial> {
+    let mut analysis = Analysis::new(u64::MAX, None);
+    for value in values {
+        analysis.value(value);
+    }
+    Some(analysis.form(expr, 0)?.sum())
+}
+
+fn expression(sum: &Polynomial, values: &[Expr]) -> Expr {
+    let limit = usize::MAX;
+    let search = Search {
+        mask: u64::MAX,
+        values,
+        limit,
+        shifts: 0,
+    };
+    search.shortest(sum)
+}
+
+fn replaced(expr: &Expr) -> Option<Expr> {
+    replacement(expr, 64, None)
+}
+
+fn rewritten(expr: &Expr) -> Expr {
+    let mut expr = expr.clone();
+    rewrite(&mut expr, u64::MAX, &Held::default());
+    expr
+}
 use vlk_smt::smt::Proofs;
 
 fn replace_sum(expr: &mut Expr, sum: &Expr, plain: &Expr) -> usize {
@@ -100,7 +131,7 @@ fn smt_linear_and_polynomial_mba() {
     let mut proofs = Proofs::default();
     for bits in [8, 16, 32, 64] {
         for (index, (before, expected)) in identity_examples(bits).into_iter().enumerate() {
-            let after = replacement(&before).expect("the identity simplifies");
+            let after = replaced(&before).expect("the identity simplifies");
             let registers = [Expr::reg(0, bits), Expr::reg(1, bits)];
             assert_eq!(
                 normalize(&after, &registers),
@@ -214,20 +245,20 @@ fn rejects_effects_limits_and_incorrect_coefficients() {
                 Expr::unfolded(BinOp::Or, unsafe_value.clone(), y.clone()),
                 Expr::unfolded(BinOp::And, unsafe_value, y.clone()),
             );
-            assert!(replacement(&before).is_none());
+            assert!(replaced(&before).is_none());
         }
         let masked = Expr::unfolded(
             BinOp::And,
             identity_examples(bits).remove(0).0,
             Expr::number(0xff),
         );
-        assert!(replacement(&masked).is_none());
+        assert!(replaced(&masked).is_none());
     }
     let mut large = identity_examples(64).remove(0).0;
-    for _ in 0..40 {
+    for _ in 0..DEPTH {
         large = Expr::unfolded(BinOp::Add, large, Expr::number(1));
     }
-    assert!(replacement(&large).is_none());
+    assert!(replaced(&large).is_none());
 }
 
 #[test]
@@ -245,7 +276,7 @@ fn smt_coefficients_shifts_complements_and_width_contexts() {
                 Expr::unfolded(BinOp::Shl, sum.clone(), Expr::number(shift)),
                 Expr::unfolded(BinOp::Shl, registers[0].clone(), Expr::number(shift)),
             );
-            let after = replacement(&before).unwrap();
+            let after = replaced(&before).unwrap();
             proofs.expression(format!("mba/shift/{bits}/{shift}"), &before, &after, 64);
         }
         for coefficient in [0, 1, 2, 3, 7, 0x8000000000000000, u64::MAX] {
@@ -254,7 +285,7 @@ fn smt_coefficients_shifts_complements_and_width_contexts() {
                 Expr::unfolded(BinOp::Mul, Expr::number(coefficient), sum.clone()),
                 Expr::unfolded(BinOp::Mul, Expr::number(coefficient), registers[0].clone()),
             );
-            let after = replacement(&before).unwrap();
+            let after = replaced(&before).unwrap();
             proofs.expression(
                 format!("mba/coefficient/{bits}/{coefficient}"),
                 &before,
@@ -267,7 +298,7 @@ fn smt_coefficients_shifts_complements_and_width_contexts() {
             Expr::unfolded(BinOp::Xor, registers[0].clone(), Expr::number(u64::MAX)),
             Expr::unfolded(BinOp::Add, sum.clone(), Expr::number(1)),
         );
-        let after = replacement(&before).unwrap();
+        let after = replaced(&before).unwrap();
         proofs.expression(format!("mba/complement/{bits}"), &before, &after, 64);
         let before = Expr::unfolded(
             BinOp::Add,
@@ -278,7 +309,7 @@ fn smt_coefficients_shifts_complements_and_width_contexts() {
             ),
             Expr::number(1),
         );
-        let after = replacement(&before).unwrap();
+        let after = replaced(&before).unwrap();
         assert_eq!(after, Expr::number(0));
         proofs.expression(
             format!("mba/complement-constant/{bits}"),
@@ -288,8 +319,7 @@ fn smt_coefficients_shifts_complements_and_width_contexts() {
         );
         for op in [BinOp::Sar, BinOp::DivS, BinOp::ModS] {
             let before = Expr::unfolded(op, identity_examples(bits).remove(5).0, Expr::number(3));
-            let mut after = before.clone();
-            rewrite(&mut after);
+            let after = rewritten(&before);
             proofs.expression(format!("mba/context/{bits}/{op:?}"), &before, &after, 64);
         }
         let before = Expr::unfolded(
@@ -297,7 +327,7 @@ fn smt_coefficients_shifts_complements_and_width_contexts() {
             Expr::unfolded(BinOp::Add, sum, registers[2].clone()),
             Expr::unfolded(BinOp::Add, registers[0].clone(), registers[2].clone()),
         );
-        let after = replacement(&before).unwrap();
+        let after = replaced(&before).unwrap();
         assert_eq!(after, registers[1]);
         proofs.expression(format!("mba/three/{bits}"), &before, &after, 64);
     }
@@ -345,8 +375,7 @@ fn smt_rewrites_of_near_identities_keep_their_value() {
                     Expr::number(coefficient),
                 ),
             );
-            let mut after = before.clone();
-            rewrite(&mut after);
+            let after = rewritten(&before);
             proofs.expression(
                 format!("mba/near/{bits}/{coefficient}"),
                 &before,
@@ -361,8 +390,7 @@ fn smt_rewrites_of_near_identities_keep_their_value() {
                 Expr::number((1u64 << (bits - 1)) - 42),
             );
             let before = Expr::unfolded(BinOp::Sar, constant, Expr::number(1));
-            let mut after = before.clone();
-            rewrite(&mut after);
+            let after = rewritten(&before);
             proofs.expression(format!("mba/width/{bits}"), &before, &after, 64);
         }
     }
@@ -382,9 +410,7 @@ fn scaled_complements_keep_array_index_structure() {
             ),
             Expr::number(8),
         );
-        let mut after = address.clone();
-        assert_eq!(rewrite(&mut after), 0);
-        assert_eq!(after, address);
+        assert_eq!(rewritten(&address), address);
     }
     let x = Expr::reg(0, 64);
     let constant = Expr::unfolded(
@@ -396,5 +422,157 @@ fn scaled_complements_keep_array_index_structure() {
         ),
         Expr::number(1),
     );
-    assert_eq!(replacement(&constant), Some(Expr::number(0)));
+    assert_eq!(replaced(&constant), Some(Expr::number(0)));
+}
+
+fn random(state: &mut u64) -> u64 {
+    *state ^= *state << 13;
+    *state ^= *state >> 7;
+    *state ^= *state << 17;
+    *state
+}
+
+fn register_values() -> Vec<Expr> {
+    (0..6).map(|index| Expr::reg(index, 64)).collect()
+}
+
+#[test]
+fn every_function_has_an_expression() {
+    let values = register_values();
+    let (mut state, mut tables) = (1, vec![0, ONES]);
+    tables.extend((1..255).map(|table: u64| table * 0x0101_0101_0101_0101));
+    for shape in 0..200 {
+        // Functions of four values, of all six, and of few joined ones.
+        let bits = random(&mut state);
+        tables.push(match shape % 3 {
+            0 => (bits & 0xffff) * 0x0001_0001_0001_0001,
+            1 => bits,
+            _ => (INPUTS[0] & INPUTS[4] | INPUTS[2]) ^ (bits & INPUTS[5]),
+        });
+    }
+    for table in tables {
+        let expr = bitwise::expression(table, &values);
+        let found = normalize(&expr, &values).expect("a function of the values");
+        assert_eq!(found, Polynomial::of(table), "{table:#x}: {expr:?}");
+    }
+}
+
+#[test]
+fn what_is_found_is_the_sum() {
+    let values = register_values();
+    let mut state = 7;
+    for count in 0..400 {
+        let mut sum = Polynomial::constant([0, 1, u64::MAX, 42][count % 4]);
+        for _ in 0..1 + random(&mut state) % 4 {
+            let table = random(&mut state) & 0xff;
+            let coefficient = [1, u64::MAX, 2, 3, 0xdead_beef][random(&mut state) as usize % 5];
+            let function = Polynomial::of(table * 0x0101_0101_0101_0101);
+            sum.add_scaled(&function, coefficient);
+            if count % 5 == 0
+                && let Some(product) = sum.times(&function)
+            {
+                sum = product;
+            }
+        }
+        let expr = expression(&sum, &values);
+        assert_eq!(normalize(&expr, &values), Some(sum), "{expr:?}");
+    }
+}
+
+/// A block that computes `value` from what `set` leaves in registers, after the pass.
+fn simplified(set: Vec<(u32, Expr)>, value: Expr) -> Expr {
+    let mut stmts: Vec<Stmt> = set
+        .into_iter()
+        .map(|(register, value)| Stmt::assign(RegRef::new(register, 64), value))
+        .collect();
+    stmts.push(Stmt::ret(value));
+    let mut ir = FunctionIr::single_block(vlk_base::target::Isa::X86_64, stmts);
+    simplify_unchecked(&mut ir);
+    match &ir.code.blocks[0].stmts.last().expect("the return").kind {
+        StmtKind::Ret { value, .. } => value.clone(),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn parts_in_registers_are_followed() {
+    let [x, y, a, b] = [0, 1, 10, 11].map(|index| Expr::reg(index, 64));
+    let bin = |op, lhs: &Expr, rhs: &Expr| Expr::unfolded(op, lhs.clone(), rhs.clone());
+    let sum = |a: &Expr, b: &Expr| {
+        let twice = Expr::unfolded(BinOp::Mul, b.clone(), Expr::number(2));
+        Expr::unfolded(BinOp::Add, a.clone(), twice)
+    };
+    let parts = || vec![(10, bin(BinOp::Xor, &x, &y)), (11, bin(BinOp::And, &x, &y))];
+    let plain = [bin(BinOp::Add, &x, &y), bin(BinOp::Add, &y, &x)];
+    assert!(plain.contains(&simplified(parts(), sum(&a, &b))));
+    // `a` is written again, but what was computed from it is still known.
+    let mut again = parts();
+    again.push((12, sum(&a, &b)));
+    again.push((10, Expr::number(7)));
+    let rest = Expr::unfolded(BinOp::Sub, Expr::reg(12, 64), x.clone());
+    let rest = Expr::unfolded(BinOp::Add, rest, bin(BinOp::And, &y, &y));
+    let twice = simplified(again.clone(), rest);
+    assert_eq!(expr_size(&twice), 3, "{twice:?}");
+    // `x` is gone, so that what needs it must stay.
+    let mut lost = parts();
+    lost.push((0, Expr::number(7)));
+    assert_eq!(simplified(lost, sum(&a, &b)), sum(&a, &b));
+}
+
+/// A result of one byte stays a write of the lowest part of the register.
+#[test]
+fn a_partial_write_joined_with_another_value_keeps_its_form() {
+    let bin = |op, lhs, rhs| Expr::unfolded(op, lhs, rhs);
+    let equals = |number| {
+        let [one, zero] = [1, 0].map(Expr::number);
+        Expr::select(
+            vlk_ir::ir::Cond::Eq,
+            32,
+            Expr::reg(1, 32),
+            Expr::number(number),
+            one,
+            zero,
+        )
+    };
+    let above = bin(BinOp::And, Expr::reg(0, 64), Expr::number(!0xff));
+    let joined = bin(BinOp::Or, bin(BinOp::Or, above, equals(9)), equals(32));
+    assert_eq!(simplified(Vec::new(), joined.clone()), joined);
+}
+
+#[test]
+fn what_lies_above_the_width_does_not_count() {
+    let [x, y] = [0, 1].map(|index| Expr::reg(index, 32));
+    let word = |value| Expr::unfolded(BinOp::And, value, Expr::number(0xffff_ffff));
+    let not = |value: &Expr| Expr::unfolded(BinOp::Xor, value.clone(), Expr::number(0xffff_ffff));
+    // x - ~y - 1 is the sum of 32 bits only.
+    let difference = Expr::unfolded(BinOp::Sub, x.clone(), not(&y));
+    let sum = Expr::unfolded(BinOp::Sub, difference, Expr::number(1));
+    assert_eq!(
+        rewritten(&word(sum.clone())),
+        word(Expr::unfolded(BinOp::Add, x, y))
+    );
+    assert_eq!(rewritten(&sum), sum);
+}
+
+#[test]
+fn sums_inside_bitwise_functions_are_values() {
+    let [x, y, z] = [0, 1, 2].map(|index| Expr::reg(index, 64));
+    let bin = Expr::unfolded;
+    let sum = bin(BinOp::Add, x.clone(), y.clone());
+    // (s | z) + (s & z) for the sum s, with the sum taken off again.
+    let both = bin(
+        BinOp::Add,
+        bin(BinOp::Or, sum.clone(), z.clone()),
+        bin(BinOp::And, sum.clone(), z.clone()),
+    );
+    let left = bin(BinOp::Sub, bin(BinOp::Sub, both, y), x);
+    assert_eq!(replaced(&left), Some(z.clone()));
+    // s + z - 2 (s & z) is s ^ z.
+    let twice = bin(
+        BinOp::Mul,
+        bin(BinOp::And, sum.clone(), z.clone()),
+        Expr::number(2),
+    );
+    let mixed = bin(BinOp::Sub, bin(BinOp::Add, sum, z), twice);
+    assert_eq!(expr_size(&replaced(&mixed).expect("a shorter one")), 5);
 }

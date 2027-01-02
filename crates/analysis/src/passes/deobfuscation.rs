@@ -56,11 +56,10 @@ pub(crate) fn simplify(ir: &mut FunctionIr) -> (Simplification, bool) {
             )
         )
     });
-    if !branches {
-        return (Simplification::new(0, 0, mba), mba != 0);
-    }
-    let facts = crate::ssa::propagate_facts(ir);
-    let states = dispatcher::remove(ir);
+    let (facts, states) = match branches {
+        true => (crate::ssa::propagate_facts(ir), dispatcher::remove(ir)),
+        false => Default::default(),
+    };
     let changes = Simplification::new(facts.branches, states, mba);
     let changed = facts.changed || changes.simplified;
     if changed {

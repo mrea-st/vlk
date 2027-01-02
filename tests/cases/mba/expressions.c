@@ -15,4 +15,14 @@ NOINLINE word unchanged_shift(word x, word y) { return (x ^ y) + ((x & y) >> 1);
 NOINLINE unsigned int mba_add32(unsigned int x, unsigned int y) { return (x ^ y) + 2u * (x & y); }
 NOINLINE unsigned short mba_add16(unsigned short x, unsigned short y) { return (x ^ y) + 2u * (x & y); }
 NOINLINE unsigned char mba_add8(unsigned char x, unsigned char y) { return (x ^ y) + 2u * (x & y); }
+NOINLINE word mba_four(word x, word y, word z, word w) {
+    return ((x ^ w) & ~(y & z)) + ((x ^ w) & (y & z)) + 2 * (x & w);
+}
+NOINLINE word mba_nested(word x, word y, word z) { return ((x + y) | z) + ((x + y) & z) - y; }
+NOINLINE word mba_scaled_xor(word x, word y) { return 0xdead * (x & ~y) + 0xdead * (~x & y) + 0xc0de; }
+NOINLINE word mba_steps(word x, word y) {
+    word join = x | y, both = x & y;
+    return join * 3 + both * 3 - 2 * x - 2 * y;
+}
+NOINLINE unsigned int mba_steps32(unsigned int x, unsigned int y) { return (x | y) - ~(x & y) - 1; }
 NOINLINE word mba_product(word x, word y) { return ((x ^ y) + 2 * (x & y)) * x - x * x; }

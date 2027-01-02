@@ -54,9 +54,6 @@ int64_t opaque_parity64(uint64_t a0) {
 -- decompile
 /* vlk pseudo-C: opaque_bits @ 0xf0 */
 int32_t opaque_bits(uint32_t a0) {
-    if ((a0 & ~a0) != 0) {
-        return a0 - 19;
-    }
     return a0 + 7;
 }
 

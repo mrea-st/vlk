@@ -161,10 +161,9 @@ unsigned long long umod10b(unsigned long long x) {
 /* vlk pseudo-C: lmod16 @ 0x10010540 */
 long long lmod16(long long x) {
     uint32_t v4 = x;
-    uint32_t v5 = (uint64_t)x >> 32;
-    uint32_t v1 = (((int32_t)v5 >> 31) & 0xffffffff) >> 28;
+    uint32_t v1 = (((int32_t)((uint64_t)x >> 32) >> 31) & 0xffffffff) >> 28;
     uint32_t v3 = v4 + v1 & 0xfffffff0;
-    return v4 - v3 | (uint64_t)((v5 + (v4 > (v1 ^ 0xffffffff)) ^ 0xffffffff) + v5 + (v4 >= v3)) << 32;
+    return v4 - v3 | (uint64_t)((uint32_t)~(v4 > (v1 ^ 0xffffffff)) + (v4 >= v3)) << 32;
 }
 
 == 0x10010560 smod4

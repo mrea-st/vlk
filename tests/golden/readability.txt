@@ -340,7 +340,7 @@ compilers/memory.gcc15.elf: 47 lines, 7 prelude lines, 2 variables, 5 casts, 0 r
 compilers/memory.gcc16.elf: 47 lines, 7 prelude lines, 2 variables, 5 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 3 nesting
 compilers/rust_probe.rust1.100: 48455 lines, 3562 prelude lines, 8982 variables, 10255 casts, 3 registers, 0 unsigned, 20 traps, 759 gotos, 109 indirect calls, 13 unknowns, 1328 nesting
 compilers/rust_probe.rust1.66: 43023 lines, 3374 prelude lines, 7533 variables, 8136 casts, 3 registers, 0 unsigned, 23 traps, 612 gotos, 118 indirect calls, 17 unknowns, 1053 nesting
-compilers/rust_probe.rust1.75: 49749 lines, 3806 prelude lines, 8441 variables, 9107 casts, 3 registers, 0 unsigned, 18 traps, 812 gotos, 89 indirect calls, 26 unknowns, 1260 nesting
+compilers/rust_probe.rust1.75: 49749 lines, 3806 prelude lines, 8441 variables, 9105 casts, 3 registers, 0 unsigned, 18 traps, 812 gotos, 89 indirect calls, 26 unknowns, 1260 nesting
 compilers/rust_probe.rust1.83: 50696 lines, 3983 prelude lines, 9211 variables, 10094 casts, 3 registers, 0 unsigned, 44 traps, 826 gotos, 114 indirect calls, 67 unknowns, 1335 nesting
 compilers/rust_probe.rust1.92: 51856 lines, 3927 prelude lines, 9604 variables, 11044 casts, 3 registers, 0 unsigned, 38 traps, 816 gotos, 123 indirect calls, 10 unknowns, 1360 nesting
 compilers/structs.clang15.elf: 77 lines, 10 prelude lines, 12 variables, 32 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 3 nesting
@@ -1531,12 +1531,12 @@ powerpc/calls.O2.o: 108 lines, 10 prelude lines, 16 variables, 6 casts, 0 regist
 powerpc/control.O0.elf: 101 lines, 3 prelude lines, 13 variables, 12 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 12 nesting
 powerpc/control.O2.elf: 164 lines, 5 prelude lines, 40 variables, 13 casts, 0 registers, 0 unsigned, 0 traps, 1 gotos, 0 indirect calls, 0 unknowns, 14 nesting
 powerpc/control.O2.nodebug.elf: 164 lines, 5 prelude lines, 40 variables, 11 casts, 0 registers, 0 unsigned, 0 traps, 1 gotos, 0 indirect calls, 0 unknowns, 14 nesting
-powerpc/divmod_a64.O0.elf: 133 lines, 7 prelude lines, 22 variables, 16 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 1 nesting
-powerpc/divmod_a64.O2.elf: 129 lines, 7 prelude lines, 21 variables, 18 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 0 nesting
-powerpc/divmod_a64.O2.nodebug.elf: 134 lines, 7 prelude lines, 18 variables, 10 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 0 nesting
-powerpc/divmod_x64.O0.elf: 109 lines, 7 prelude lines, 29 variables, 21 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 0 nesting
-powerpc/divmod_x64.O2.elf: 109 lines, 7 prelude lines, 29 variables, 21 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 0 nesting
-powerpc/divmod_x64.O2.nodebug.elf: 110 lines, 7 prelude lines, 26 variables, 13 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 0 nesting
+powerpc/divmod_a64.O0.elf: 132 lines, 7 prelude lines, 21 variables, 17 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 1 nesting
+powerpc/divmod_a64.O2.elf: 128 lines, 7 prelude lines, 20 variables, 19 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 0 nesting
+powerpc/divmod_a64.O2.nodebug.elf: 133 lines, 7 prelude lines, 17 variables, 11 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 0 nesting
+powerpc/divmod_x64.O0.elf: 108 lines, 7 prelude lines, 28 variables, 22 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 0 nesting
+powerpc/divmod_x64.O2.elf: 108 lines, 7 prelude lines, 28 variables, 22 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 0 nesting
+powerpc/divmod_x64.O2.nodebug.elf: 109 lines, 7 prelude lines, 25 variables, 14 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 0 nesting
 powerpc/float.O0.elf: 34 lines, 14 prelude lines, 4 variables, 0 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 2 nesting
 powerpc/float.O2.elf: 40 lines, 14 prelude lines, 6 variables, 3 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 2 nesting
 powerpc/float.O2.nodebug.elf: 40 lines, 14 prelude lines, 6 variables, 5 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 2 nesting
@@ -1685,7 +1685,7 @@ powerpc64/tail_indirect.O2.elf: 11 lines, 3 prelude lines, 1 variables, 2 casts,
 powerpc64/tail_indirect.O2.nodebug.elf: 8 lines, 3 prelude lines, 0 variables, 4 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 1 indirect calls, 0 unknowns, 0 nesting
 predicates_aarch64_O0.o: 43 lines, 3 prelude lines, 2 variables, 0 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 3 nesting
 predicates_aarch64_O2.o: 32 lines, 3 prelude lines, 0 variables, 0 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 0 nesting
-predicates_x86_64_O0.o: 46 lines, 3 prelude lines, 2 variables, 0 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 4 nesting
+predicates_x86_64_O0.o: 43 lines, 3 prelude lines, 2 variables, 0 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 3 nesting
 predicates_x86_64_O2.o: 32 lines, 3 prelude lines, 0 variables, 0 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 0 nesting
 riscv32/aggregate_abi.O0.elf: 188 lines, 16 prelude lines, 104 variables, 114 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 0 nesting
 riscv32/aggregate_abi.O2.elf: 200 lines, 16 prelude lines, 115 variables, 111 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 0 nesting

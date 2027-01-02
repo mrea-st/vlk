@@ -528,6 +528,7 @@ fn of(mut ir: FunctionIr, Flow { cfg, live }: Flow) -> Ssa {
 }
 
 /// What [`propagate_facts`] changed.
+#[derive(Default)]
 pub struct Facts {
     pub changed: bool,
     /// The conditional branches that are none any more.

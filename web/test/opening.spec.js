@@ -15,11 +15,16 @@ function watchWorkers() {
     constructor(...from) {
       super(...from);
       running.add(this);
-      this.addEventListener("message", () => window.answers++);
+      this.open = 0;
+      this.addEventListener("message", () => {
+        window.answers++;
+        this.open--;
+      });
       if (window.unstarted-- > 0) queueMicrotask(() => this.dispatchEvent(new Event("error")));
     }
     postMessage(message) {
       asked.push(message.name);
+      this.open++;
       if (message.name && message.name === window.breaking?.name && window.breaking.times-- > 0) {
         this.dispatchEvent(new ErrorEvent("error", { message: "out of memory" }));
       } else if (message.name && message.name === window.holding) held.push(() => super.postMessage(message));
@@ -41,6 +46,9 @@ const breaking = (page, name, times) =>
   page.evaluate((breaking) => (window.breaking = breaking), { name, times });
 const unstarted = (page, times) => page.evaluate((times) => (window.unstarted = times), times);
 const running = (page) => page.evaluate(() => window.running.size);
+/** Waits for all answers, since a question that takes long is overtaken by one in another worker. */
+const settled = (page) =>
+  expect.poll(() => page.evaluate(() => [...window.running].every(({ open }) => open <= 0))).toBe(true);
 
 test.beforeEach(async ({ page }) => {
   await page.addInitScript(watchWorkers);
@@ -133,6 +141,7 @@ test("C that is written anew waits until a click has ended", async ({ page }) =>
   await openProgram(page);
   await openFunction(page, "main");
   await line(page, "report(").locator(".call").click();
+  await settled(page);
   await hold(page, "body");
   await page.keyboard.press("n");
   await page.locator("#code .edit").fill("tell");
@@ -167,6 +176,7 @@ test("a function is tried again in a new worker", async ({ page }) => {
 test("what needs no C does not wait for that of another function", async ({ page }) => {
   await openProgram(page);
   await openFunction(page, "report");
+  await settled(page);
   await hold(page, "body");
   await find(page, "main");
   await expect(page.locator("#waiting")).toContainText("Writing this function as C");
@@ -180,6 +190,7 @@ test("what needs no C does not wait for that of another function", async ({ page
 test("a function that nobody waits for any more is given up", async ({ page }) => {
   await openProgram(page);
   await openFunction(page, "report");
+  await settled(page);
   await hold(page, "body");
   await find(page, "main");
   await expect.poll(() => page.evaluate(() => held.length)).toBe(1);
@@ -192,6 +203,7 @@ test("a function that nobody waits for any more is given up", async ({ page }) =
 test("a function that nobody waits for any more may still end first", async ({ page }) => {
   await openProgram(page);
   await openFunction(page, "report");
+  await settled(page);
   await hold(page, "body");
   await find(page, "main");
   await expect.poll(() => page.evaluate(() => held.length)).toBe(1);
@@ -206,6 +218,7 @@ test("a function that nobody waits for any more may still end first", async ({ p
 test("another name is chosen while the uses of one are found", async ({ page }) => {
   await openProgram(page);
   await openFunction(page, "report");
+  await settled(page);
   await hold(page, "places");
   await find(page, "gettimeofday");
   await expect(page.locator("#uses .row.heading")).toHaveCount(2);
