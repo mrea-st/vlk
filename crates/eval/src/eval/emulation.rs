@@ -1,4 +1,5 @@
 mod memory;
+mod places;
 pub(crate) mod runner;
 pub(crate) mod tls;
 pub(crate) use memory::Layout;
@@ -322,7 +323,7 @@ pub struct Report {
     #[serde(skip)]
     pub(crate) written_regions: Vec<(u64, u64)>,
     #[serde(skip)]
-    pub(crate) executed_addresses: Vec<u64>,
+    pub(crate) executed: places::Places,
     #[serde(skip)]
     pub windows_exports: BTreeMap<u64, String>,
     /// Where the program the run stopped in was mapped, when it is one a

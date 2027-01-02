@@ -49,14 +49,10 @@ fn context_word(memory: &Written, address: u64, width: u8) -> u64 {
 
 impl Runner<'_> {
     fn restore_context_register(&mut self, index: RegisterIndex, width: u8, value: u64) {
-        let fact = match self.facts.get(index) {
-            Some(fact) => {
-                let known = fact.zeros | fact.ones;
-                Fact::bits(!value & known, value & known)
-                    .expect("clear and set context bits are disjoint")
-            }
-            None => Fact::constant(value),
-        };
+        let before = self.register_fact(index, 64).unwrap_or(Fact::TOP);
+        let known = before.zeros | before.ones;
+        let fact = Fact::bits(!value & known, value & known)
+            .expect("clear and set context bits are disjoint");
         self.assign_fact(RegRef { index, width }, fact);
     }
 
@@ -100,26 +96,22 @@ impl Runner<'_> {
             return Err(Stop::Error("SEH context allocation failed".to_owned()));
         }
         self.store_bytes(context, &bytes)?;
+        let (general, halves) = if width == 8 { (16, 32) } else { (8, 16) };
+        let general = (0..general).map(|index| (index, register_offset(index, width), width));
+        let halves = (0..halves).map(|half| {
+            let index = vlk_arch::arch::x86::XMM0 + half;
+            (index, vectors + half as usize * 8, 8)
+        });
+        let unknown: Vec<_> = (general.chain(halves))
+            .filter(|(index, ..)| {
+                let fact = self.register_fact(*index, 64);
+                fact.is_ok_and(|fact| fact.singleton().is_none())
+            })
+            .collect();
         let memory = &mut self.machine.space;
         memory.restrict_write(context + flags_offset as u64, 4);
-        for (index, fact) in self.facts.iter() {
-            if fact.singleton().is_some() {
-                continue;
-            }
-            if index < if width == 8 { 16 } else { 8 } {
-                memory.restrict_read(
-                    context + register_offset(index, width) as u64,
-                    u64::from(width),
-                );
-            } else if (vlk_arch::arch::x86::XMM0
-                ..vlk_arch::arch::x86::XMM0 + if width == 8 { 32 } else { 16 })
-                .contains(&index)
-            {
-                memory.restrict_read(
-                    context + vectors as u64 + u64::from(index - vlk_arch::arch::x86::XMM0) * 8,
-                    8,
-                );
-            }
+        for (_, offset, width) in unknown {
+            memory.restrict_read(context + offset as u64, u64::from(width));
         }
         let mut start = 0;
         while start < supported.len() {

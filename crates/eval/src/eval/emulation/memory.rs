@@ -1,16 +1,16 @@
 use rustc_hash::FxHashMap;
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 use vlk_base::target::Format;
 use vlk_loader::loader::{Image, Section};
 
 use super::MemoryChange;
+use super::places::Places;
 use crate::eval::written::Written;
 
 const DEFAULT_HEAP_BASE: u64 = 0x1000_0000;
-const PAGE_SIZE: u64 = 4096;
-const PAGE_WORDS: usize = PAGE_SIZE as usize / u64::BITS as usize;
+pub(super) const PAGE_SIZE: u64 = 4096;
 pub const HEAP_SIZE: u64 = 1 << 24;
 const TLS_SIZE: u64 = 0x1000;
 const STACK_SIZE: u64 = 1 << 20;
@@ -56,7 +56,7 @@ pub struct Memory<'a> {
     stack_end: u64,
     allow_protected_writes: bool,
     write_limit: Option<usize>,
-    writes: RefCell<BTreeMap<u64, Box<[u64; PAGE_WORDS]>>>,
+    writes: RefCell<Places>,
     written_count: Cell<usize>,
     fault: RefCell<Option<Fault>>,
     regions: Vec<Region>,
@@ -236,7 +236,7 @@ impl<'a> Memory<'a> {
             stack_end,
             allow_protected_writes: false,
             write_limit: None,
-            writes: RefCell::new(BTreeMap::new()),
+            writes: RefCell::default(),
             written_count: Cell::new(0),
             fault: RefCell::new(None),
             regions: Vec::new(),
@@ -653,12 +653,19 @@ impl<'a> Memory<'a> {
         });
     }
 
+    /// Whether an access failed since `take_fault`.
+    #[inline]
+    pub(crate) fn failed(&self) -> bool {
+        self.fault.borrow().is_some()
+    }
+
     #[inline]
     pub(crate) fn take_fault(&self) -> Option<Fault> {
-        if self.fault.borrow().is_none() {
-            return None;
+        if self.failed() {
+            self.fault.take()
+        } else {
+            None
         }
-        self.fault.take()
     }
 
     pub(crate) fn record_write(&self, address: u64, size: u64) -> bool {
@@ -669,39 +676,23 @@ impl<'a> Memory<'a> {
             self.fail(format!("memory range overflows at 0x{address:x}"));
             return false;
         };
-        let writes = self.writes.borrow();
-        let mut new_bytes = 0usize;
-        for at in address..end {
-            let page = at & !(PAGE_SIZE - 1);
-            let bit = (at - page) as usize;
-            if !writes
-                .get(&page)
-                .is_some_and(|words| words[bit / u64::BITS as usize] & (1 << (bit % 64)) != 0)
-            {
-                new_bytes += 1;
-            }
+        let mut writes = self.writes.borrow_mut();
+        let new_bytes = writes.missing(address, end - address);
+        if new_bytes == 0 {
+            return true;
         }
         let written_count = self.written_count.get();
         if new_bytes > limit.saturating_sub(written_count) {
             self.fail(format!("unpacking memory limit of {limit} bytes exceeded"));
             return false;
         }
-        drop(writes);
-        let mut writes = self.writes.borrow_mut();
-        for at in address..end {
-            let page = at & !(PAGE_SIZE - 1);
-            let bit = (at - page) as usize;
-            let words = writes
-                .entry(page)
-                .or_insert_with(|| Box::new([0; PAGE_WORDS]));
-            words[bit / u64::BITS as usize] |= 1 << (bit % 64);
-        }
+        writes.insert(address, end - address);
         self.written_count.set(written_count + new_bytes);
         true
     }
 
     pub(crate) fn clear_writes(&self) {
-        self.writes.borrow_mut().clear();
+        self.writes.take();
         self.written_count.set(0);
     }
 
@@ -710,41 +701,16 @@ impl<'a> Memory<'a> {
     }
 
     pub(crate) fn was_written(&self, address: u64) -> bool {
-        let page = address & !(PAGE_SIZE - 1);
-        let bit = (address - page) as usize;
-        self.writes
-            .borrow()
-            .get(&page)
-            .is_some_and(|words| words[bit / u64::BITS as usize] & (1 << (bit % 64)) != 0)
+        self.writes.borrow().contains(address)
+    }
+
+    pub(crate) fn any_written(&self, addresses: &std::ops::RangeInclusive<u64>) -> bool {
+        let size = addresses.end() - addresses.start() + 1;
+        self.writes.borrow_mut().missing(*addresses.start(), size) != size as usize
     }
 
     pub(crate) fn written_regions(&self) -> Vec<(u64, u64)> {
-        let writes = self.writes.borrow();
-        let mut regions: Vec<(u64, u64)> = Vec::with_capacity(writes.len());
-        for (&page, words) in writes.iter() {
-            let mut first = PAGE_SIZE as usize;
-            let mut last = 0usize;
-            for (word_index, word) in words.iter().enumerate() {
-                if *word != 0 {
-                    let start = word_index * u64::BITS as usize;
-                    first = first.min(start + word.trailing_zeros() as usize);
-                    last = last.max(start + (u64::BITS - 1 - word.leading_zeros()) as usize);
-                }
-            }
-            if first == PAGE_SIZE as usize {
-                continue;
-            }
-            let start = page + first as u64;
-            let end = page + last as u64 + 1;
-            if let Some((previous_start, previous_size)) = regions.last_mut()
-                && previous_start.saturating_add(*previous_size) >= start
-            {
-                *previous_size = (*previous_start + *previous_size).max(end) - *previous_start;
-            } else {
-                regions.push((start, end - start));
-            }
-        }
-        regions
+        self.writes.borrow().regions()
     }
 
     pub(crate) fn byte(&self, address: u64) -> u8 {

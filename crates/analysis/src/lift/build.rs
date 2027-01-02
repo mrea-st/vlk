@@ -516,8 +516,9 @@ fn build<M: Machine>(
         machine.out().flags.written = false;
         let origin = machine.origin(&d.instruction, d.pc);
         machine.out().control = carried.controls.get(&origin).copied().unwrap_or_default();
-        if mode != Mode::Analysis {
-            machine.out().stmts.push(execution::marker(d.pc));
+        // What a condition guards is a step of its own after the guard, which has the mark.
+        if mode != Mode::Analysis && origin == d.pc {
+            machine.out().stmts.push(execution::marker(origin));
         }
         let first = machine.out().stmts.len();
         let mut ended = machine.step(&d.instruction, d.pc);
@@ -574,9 +575,6 @@ fn build<M: Machine>(
                 &mut exits,
             ));
             for (mut extra, exit) in machine.take_extra_blocks() {
-                if mode != Mode::Analysis {
-                    extra.stmts.insert(0, execution::marker(d.pc));
-                }
                 calls.enter(extra.start, carried.constants.get(&extra.start));
                 calls.settle(program, summaries, &mut extra.stmts, 0);
                 if let Some(facts) = &facts {

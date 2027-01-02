@@ -13,6 +13,7 @@ mod atomics;
 mod cxx;
 mod domain;
 pub mod emulation;
+mod flat;
 mod lanes;
 mod library;
 mod machine;

@@ -79,3 +79,21 @@ fn interrupts_are_masked_and_exclusive_stores_succeed() {
         assert_eq!(report.return_value, "0x0", "{name}: {report:?}");
     }
 }
+
+#[test]
+fn a_conditional_instruction_is_traced_once_at_its_address() {
+    let source = "__attribute__((naked)) int guarded(int value) {
+    __asm__(\"cmp r0, #3\\n ittt ge\\n addge r1, r0, r0\\n strge.w r1, [sp, #256]\\n\"
+            \"movge r0, #7\\n bx lr\");
+}";
+    let binary = compiled(
+        "guarded",
+        source,
+        &["--target=armv7-linux-gnueabihf", "-mthumb"],
+    );
+    let start = binary.find("guarded").expect("the function").addr;
+    let report = execute(&binary, "guarded", json!({"arguments": [5], "trace": true}));
+    assert_eq!(report.return_value, "0x7", "{report:?}");
+    let expected = [0, 2, 4, 6, 10, 12].map(|offset| vlk::addr::format(start + offset));
+    assert_eq!(report.trace, expected);
+}

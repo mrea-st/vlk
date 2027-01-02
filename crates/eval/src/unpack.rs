@@ -187,9 +187,7 @@ pub fn run_image(program: &Program, options: &Options) -> Result<Output> {
     let mut executed = regions
         .iter()
         .filter(|section| {
-            run.executed_addresses
-                .iter()
-                .any(|address| contains(section.vaddr, section.size, *address))
+            run.executed.any_in(section.vaddr, section.size)
                 || stop_address.is_some_and(|address| {
                     unpacked && contains(section.vaddr, section.size, address)
                 })
@@ -197,10 +195,7 @@ pub fn run_image(program: &Program, options: &Options) -> Result<Output> {
         .map(|section| (section.vaddr, section.size))
         .collect::<Vec<_>>();
     executed.extend(extra_segments.iter().filter_map(|section| {
-        let reached = run
-            .executed_addresses
-            .iter()
-            .any(|address| contains(section.vaddr, section.size, *address))
+        let reached = run.executed.any_in(section.vaddr, section.size)
             || stop_address
                 .is_some_and(|address| unpacked && contains(section.vaddr, section.size, address));
         reached.then_some((section.vaddr, section.size))

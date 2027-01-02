@@ -2370,8 +2370,9 @@ fn defined_binary(op: vlk_ir::ir::BinOp, a: &Term, b: &Term) -> u64 {
 }
 
 fn record_branches(observations: &Rc<RefCell<BranchObservations>>, blocks: &[Block]) {
+    // A block without the address of an instruction goes on with the last one.
+    let mut address = 0;
     for block in blocks {
-        let mut address = block.start;
         for statement in &block.stmts {
             match &statement.kind {
                 StmtKind::Assign {

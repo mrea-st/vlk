@@ -1,5 +1,6 @@
 use std::time::Instant;
 
+use vlk_analysis::ssa::ranges::Fact;
 use vlk_base::error::Result;
 use vlk_program::program::Program;
 
@@ -56,6 +57,7 @@ impl<'a> Repeated<'a> {
         runner.machine.registers.clone_from(&self.registers);
         runner.machine.memory.clone_from(before);
         runner.machine.undefined.clear();
+        runner.facts = RegisterFile::default();
         runner.steps = 0;
         runner.step_limit = limit;
         let arguments = initialize_arguments(
@@ -70,11 +72,11 @@ impl<'a> Repeated<'a> {
             return (None, 0);
         }
         let stopped = runner.execute(self.start, 0);
-        let value = runner.machine.register(vlk_arch::arch::RETURN);
-        (
-            matches!(stopped, Stop::Return).then_some(value),
-            runner.steps,
-        )
+        let value = match stopped {
+            Stop::Return => runner.register_fact(vlk_arch::arch::RETURN, 64).ok(),
+            _ => None,
+        };
+        (value.and_then(Fact::singleton), runner.steps)
     }
 
     /// The function of a library of the Windows process that is at `address`.

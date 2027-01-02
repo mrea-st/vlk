@@ -30,6 +30,7 @@ impl<T> Default for RegisterFile<T> {
 }
 
 impl<T: Copy> RegisterFile<T> {
+    #[inline]
     pub(super) fn get(&self, index: RegisterIndex) -> Option<T> {
         if index < TEMP_BASE {
             *self.machine.get(index as usize)?
@@ -48,8 +49,17 @@ impl<T: Copy> RegisterFile<T> {
         self.held == 0
     }
 
+    #[inline]
     pub(super) fn insert(&mut self, index: RegisterIndex, value: T) {
-        self.set(index, Some(value));
+        let registers = if index < TEMP_BASE {
+            self.machine.get_mut(index as usize)
+        } else {
+            self.temporaries.get_mut((index - TEMP_BASE) as usize)
+        };
+        match registers {
+            Some(Some(held)) => *held = value,
+            _ => self.set(index, Some(value)),
+        }
     }
 
     pub(super) fn remove(&mut self, index: RegisterIndex) {

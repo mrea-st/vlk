@@ -18,6 +18,7 @@ impl Runner<'_> {
         }
         match self.machine.registers.get(register) {
             Some(value) => Ok(Fact::constant(value).truncate(bits)),
+            None if self.recovery.is_none() => Ok(Fact::TOP.truncate(bits)),
             None => Err(Stop::Error("read of an undefined register".to_owned())),
         }
     }
@@ -35,10 +36,17 @@ impl Runner<'_> {
         self.machine.assign(dest, value);
     }
 
+    /// A register of which nothing is known has no value, and a fact of its own only while
+    /// strings are recovered.
     pub(super) fn assign_fact(&mut self, dest: RegRef, fact: Fact) {
-        let fact = fact.truncate(u32::from(dest.width));
+        let width = u32::from(dest.width);
+        let fact = fact.truncate(width);
         self.assign_register(dest, fact.ones);
-        if fact.singleton().is_some() {
+        let known = (fact.zeros | fact.ones) & vlk_ir::ir::semantics::mask(width);
+        if known == 0 && self.recovery.is_none() {
+            self.machine.registers.remove(dest.index);
+            self.facts.remove(dest.index);
+        } else if fact.singleton().is_some() {
             self.facts.remove(dest.index);
         } else {
             self.facts.insert(dest.index, fact);
@@ -63,7 +71,7 @@ impl Runner<'_> {
                     width: *width,
                     signed: *signed,
                 };
-                Ok(Fact::constant(self.evaluate_concrete(&load)?))
+                self.machine_value(&load).map(Fact::constant)
             }
             Expr::SignExtend { value, width } => {
                 Ok(self.value_fact(value)?.sign_extend(u32::from(*width) * 8))
@@ -91,10 +99,11 @@ impl Runner<'_> {
                 for arg in args {
                     values.push(Expr::number(self.eval(arg)?));
                 }
-                Ok(Fact::constant(self.evaluate_concrete(&Expr::Apply {
+                let applied = Expr::Apply {
                     op: *op,
                     args: values.into(),
-                })?))
+                };
+                self.machine_value(&applied).map(Fact::constant)
             }
             Expr::Bin {
                 op,

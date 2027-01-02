@@ -14,12 +14,14 @@ pub use windows::{ENTRY, library_of};
 
 use crate::eval::arguments::{self, Argument};
 use rustc_hash::{FxHashMap, FxHashSet};
-use std::collections::{BTreeMap, BTreeSet};
+use std::cell::OnceCell;
+use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use vlk_arch::arch::RegisterIndex;
 
+use crate::emulation::places::Places;
 use crate::emulation::{HEAP_SIZE, Memory, Options, Report, invalid};
 use vlk_analysis::ssa::ranges::Fact;
 use vlk_base::error::Result;
@@ -30,6 +32,7 @@ use vlk_program::program::{Code, FLAGS, Program};
 use vlk_prototypes::prototypes::syscalls;
 use vlk_types::types::{CallKind, Convention};
 
+use crate::eval::flat::{self, Around, End, Flat, Target};
 use crate::eval::machine::Machine;
 use crate::eval::registers::RegisterFile;
 use crate::eval::written::Written;
@@ -67,9 +70,22 @@ struct Network {
 #[derive(Default)]
 struct Lifted {
     /// By address and whether the caller reads the flags it leaves.
-    code: FxHashMap<(u64, bool), Arc<Code>>,
+    code: FxHashMap<(u64, bool), Rc<Runnable>>,
     /// Code the program wrote, with the bytes it was lifted from.
-    written: FxHashMap<(u64, bool), (Vec<u8>, Arc<Code>)>,
+    written: FxHashMap<(u64, bool), (Vec<u8>, Rc<Runnable>)>,
+}
+
+struct Runnable {
+    code: Arc<Code>,
+    /// The blocks as they run while every value is known, each made when it first does.
+    flat: Vec<OnceCell<Flat>>,
+}
+
+impl Runnable {
+    fn new(code: Arc<Code>) -> Rc<Self> {
+        let flat = code.blocks.iter().map(|_| OnceCell::new()).collect();
+        Rc::new(Self { code, flat })
+    }
 }
 
 struct Runner<'a> {
@@ -113,7 +129,9 @@ struct Runner<'a> {
     /// How many calls of such functions have not returned.
     in_called: usize,
     step_limit: usize,
-    executed_addresses: BTreeSet<u64>,
+    /// Where the operations of a statement put their results.
+    places: Vec<u64>,
+    executed: Places,
 }
 
 /// What ends a run that recovers a packed program.
@@ -365,7 +383,8 @@ fn ready<'a>(
         called: None,
         in_called: 0,
         step_limit: options.step_limit,
-        executed_addresses: BTreeSet::new(),
+        places: Vec::new(),
+        executed: Places::default(),
     };
     if let Err(error) = runner.initialize_windows() {
         return Err(invalid(error));
@@ -598,7 +617,7 @@ impl Runner<'_> {
             }
             _ => {}
         }
-        self.executed_addresses.insert(address);
+        self.executed.insert(address, 1);
         None
     }
 
@@ -620,7 +639,7 @@ impl Runner<'_> {
 
     /// Whether code that ran at `address` was changed since: no code the program restored.
     fn patched(&self, address: u64) -> bool {
-        self.executed_addresses.contains(&address)
+        self.executed.contains(address)
     }
 
     /// The bytes from `address` as they are now, where the program wrote them or its file
@@ -647,12 +666,12 @@ impl Runner<'_> {
         &mut self,
         address: u64,
         returns_flags: bool,
-    ) -> std::result::Result<Arc<Code>, Stop> {
+    ) -> std::result::Result<Rc<Runnable>, Stop> {
         let bytes = self.current_bytes(address, MAX_CODE_SIZE);
         if let Some((known, code)) = self.lifted.written.get(&(address, returns_flags))
             && *known == bytes
         {
-            return Ok(Arc::clone(code));
+            return Ok(Rc::clone(code));
         }
         let blocks = match vlk_analysis::lift::lift_written_for_execution(
             self.program,
@@ -663,10 +682,10 @@ impl Runner<'_> {
             Ok(blocks) => blocks,
             Err(error) => return Err(Stop::Error(error.to_string())),
         };
-        let code = Arc::new(Code::new(blocks));
+        let code = Runnable::new(Arc::new(Code::new(blocks)));
         self.lifted
             .written
-            .insert((address, returns_flags), (bytes, Arc::clone(&code)));
+            .insert((address, returns_flags), (bytes, Rc::clone(&code)));
         Ok(code)
     }
 
@@ -750,7 +769,6 @@ impl Runner<'_> {
         }
         let memory = self.machine.space.changes(before, &self.machine.memory);
         let written_regions = self.machine.space.written_regions();
-        let executed_addresses = self.executed_addresses.iter().copied().collect();
         let reads = match self.read_results() {
             Ok(reads) => reads,
             Err(message) => {
@@ -795,7 +813,7 @@ impl Runner<'_> {
             anti_analysis: self.anti_analysis,
             api_calls: self.api_calls,
             written_regions,
-            executed_addresses,
+            executed: self.executed,
             windows_exports,
             mapped_program,
         }
@@ -835,12 +853,25 @@ impl Runner<'_> {
     }
 
     fn eval(&self, expression: &Expr) -> std::result::Result<u64, Stop> {
-        if self.facts.is_empty() && self.recovery.is_none() {
-            return self.evaluate_concrete(expression);
+        if let Some(value) = self.known_value(expression)? {
+            return Ok(value);
         }
         self.value_fact(expression)?
             .singleton()
             .ok_or_else(|| Stop::Error("read of an undefined register".to_owned()))
+    }
+
+    /// The value of an expression, where it reads no register without one.
+    fn known_value(&self, expression: &Expr) -> std::result::Result<Option<u64>, Stop> {
+        if !self.facts.is_empty() || self.recovery.is_some() {
+            return Ok(None);
+        }
+        let registers = &self.machine.registers;
+        let unknown = vlk_ir::ir::visit::reads_any(expression, |index| !registers.contains(index));
+        if unknown {
+            return Ok(None);
+        }
+        self.machine_value(expression).map(Some)
     }
 
     /// Every PowerPC comparison copies the summary overflow bit, which a call
@@ -851,7 +882,7 @@ impl Runner<'_> {
             && (CR0..SLOTS).contains(&register)
     }
 
-    fn evaluate_concrete(&self, expression: &Expr) -> std::result::Result<u64, Stop> {
+    fn machine_value(&self, expression: &Expr) -> std::result::Result<u64, Stop> {
         let result = self.machine.eval(expression);
         self.memory_error()?;
         match result {
@@ -861,12 +892,16 @@ impl Runner<'_> {
         }
     }
 
-    fn lift(&mut self, address: u64, returns_flags: bool) -> std::result::Result<Arc<Code>, Stop> {
+    fn lift(
+        &mut self,
+        address: u64,
+        returns_flags: bool,
+    ) -> std::result::Result<Rc<Runnable>, Stop> {
         if self.unpacking.is_some() && self.written(address) {
             return self.lift_written(address, returns_flags);
         }
         if let Some(code) = self.lifted.code.get(&(address, returns_flags)) {
-            return Ok(Arc::clone(code));
+            return Ok(Rc::clone(code));
         }
         let size = match code_range(self.program.image(), address, &self.ends) {
             Ok(size) => size,
@@ -883,9 +918,10 @@ impl Runner<'_> {
         )
         .map_err(|error| Stop::Error(error.to_string()))?;
         self.check_deadline()?;
+        let code = Runnable::new(code);
         self.lifted
             .code
-            .insert((address, returns_flags), Arc::clone(&code));
+            .insert((address, returns_flags), Rc::clone(&code));
         Ok(code)
     }
 
@@ -950,59 +986,92 @@ impl Runner<'_> {
             return Err(Stop::Steps);
         }
         self.recovery_entry(depth)?;
-        let code = self.lift(self.program.image().code_address(address), returns_flags)?;
+        let lifted = self.lift(self.program.image().code_address(address), returns_flags)?;
+        let code = &*lifted.code;
         let of_file = self.unpacking.is_some() && !self.written(address);
+        // A list of operations looks at nothing between its instructions.
+        let takes_flat = self.recovery.is_none() && !self.options.trace && self.ends.is_empty();
         let mut index = 0;
         while let Some(block) = code.blocks.get(index) {
-            if let Some(stop) = self.unpack_stop(block.start) {
-                return Err(stop);
-            }
             if self.ends.contains(&block.start) {
                 self.address = block.start;
                 return Err(Stop::End);
             }
             let mut next = index + 1;
-            for statement in &block.stmts {
-                if let StmtKind::Assign {
-                    dest,
-                    value: Expr::Const(address, _),
-                    ..
-                } = &statement.kind
-                    && dest.index == vlk_analysis::lift::execution::ADDRESS
+            let flat = takes_flat.then(|| {
+                lifted.flat[index].get_or_init(|| {
+                    let image = self.program.image();
+                    Flat::of(block, image.isa, |target| match code.block_at(target) {
+                        // On ARM, and to an imported function, a jump may lead elsewhere.
+                        Some(block)
+                            if image.isa != Isa::Arm32 && !image.imports.contains_key(&target) =>
+                        {
+                            Target::Block(block)
+                        }
+                        _ => Target::Address(target),
+                    })
+                })
+            });
+            let runs_flat = flat.filter(|flat| self.runs_flat(flat, of_file));
+            let mut place = 0;
+            while let Some(statement) = block.stmts.get(place) {
+                let mut jump = None;
+                if let Some(flat) = runs_flat
+                    && let Some(end) = self.run_flat(flat, place, of_file)?
+                {
+                    match end.jump {
+                        Some(Target::Block(block)) => {
+                            next = block;
+                            break;
+                        }
+                        Some(Target::Address(target)) => jump = Some(target),
+                        None if end.statement != place => {
+                            place = end.statement;
+                            continue;
+                        }
+                        None => {}
+                    }
+                }
+                place += 1;
+                if jump.is_none()
+                    && let Some(address) = flat::instruction(statement)
                 {
                     self.instructions = self.instructions.saturating_add(1);
-                    self.address = *address;
+                    self.address = address;
                     self.next = None;
-                    if let Some(stop) = self.unpack_stop(*address) {
+                    if let Some(stop) = self.unpack_stop(address) {
                         return Err(stop);
                     }
                     // The program changed its code since.
-                    if of_file && self.written(*address) {
-                        return Err(Stop::Jump(*address));
+                    if of_file && self.written(address) {
+                        return Err(Stop::Jump(address));
                     }
                     if let Some(windows) = &mut self.windows {
                         windows.overwritten.clear();
                     }
-                    if self.ends.contains(address) {
+                    if self.ends.contains(&address) {
                         return Err(Stop::End);
                     }
                     if self.steps >= self.step_limit {
                         return Err(Stop::Steps);
                     }
                     if self.options.trace {
-                        self.trace.push(vlk_base::addr::format(*address));
+                        self.trace.push(vlk_base::addr::format(address));
                     }
                     continue;
                 }
-                self.tick()?;
-                if matches!(statement.kind, StmtKind::Call(_)) {
-                    self.reads_returned_flags = code.reads_returned_flags;
-                    for index in FLAGS.into_iter().filter(|_| code.reads_returned_flags) {
-                        self.machine.registers.remove(index);
-                        self.facts.remove(index);
+                if jump.is_none() {
+                    self.tick()?;
+                    if matches!(statement.kind, StmtKind::Call(_)) {
+                        self.reads_returned_flags = code.reads_returned_flags;
+                        for index in FLAGS.into_iter().filter(|_| code.reads_returned_flags) {
+                            self.machine.registers.remove(index);
+                            self.facts.remove(index);
+                        }
                     }
+                    jump = self.statement(statement, depth)?;
                 }
-                if let Some(target) = self.statement(statement, depth)? {
+                if let Some(target) = jump {
                     let target = self.program.image().code_address(target);
                     if self.ends.contains(&target) {
                         self.address = target;
@@ -1040,9 +1109,66 @@ impl Runner<'_> {
                 }
                 self.memory_error()?;
             }
+            if place == block.stmts.len()
+                && let Some(flat) = flat
+            {
+                flat.ran.set(true);
+            }
             index = next;
         }
         Err(Stop::Error("execution ran past the lifted code".to_owned()))
+    }
+
+    /// Whether the values and the code of a block let it run as a list of operations now.
+    fn runs_flat(&self, flat: &Flat, of_file: bool) -> bool {
+        self.machine.undefined.is_empty()
+            && self.unpacking.is_none_or(|end| {
+                let stops = match end {
+                    UnpackEnd::WrittenCode => false,
+                    UnpackEnd::Address(end) | UnpackEnd::WrittenCodeAt(end) => {
+                        flat.addresses.contains(&end)
+                    }
+                };
+                // Code that ran once is none that the program restored.
+                flat.ran.get()
+                    && !stops
+                    && !(of_file && self.machine.space.any_written(&flat.addresses))
+            })
+    }
+
+    /// Runs the statements from `statement` as operations as far as that goes.
+    fn run_flat(
+        &mut self,
+        flat: &Flat,
+        statement: usize,
+        of_file: bool,
+    ) -> std::result::Result<Option<End>, Stop> {
+        let Some(end) = flat.end(statement) else {
+            return Ok(None);
+        };
+        if self.steps + flat.count(statement..end).0 >= self.step_limit {
+            return Ok(None);
+        }
+        let around = Around {
+            unknown: &mut self.facts,
+            places: &mut self.places,
+            overwritten: (self.windows.as_mut()).map(|windows| &mut windows.overwritten),
+            watched: (self.unpacking.is_some() && of_file).then_some(&flat.addresses),
+        };
+        let end = self.machine.run(flat, statement, around);
+        self.machine.space.take_fault();
+        let (statements, instructions) = flat.count(statement..end.statement);
+        if instructions != 0 {
+            self.instructions += instructions as u64;
+            self.address = flat.address(end.statement - 1);
+            self.next = None;
+        }
+        let steps = self.steps + statements;
+        if steps / 1024 != self.steps / 1024 {
+            self.check_deadline()?;
+        }
+        self.steps = steps;
+        Ok(Some(end))
     }
 
     fn x86_instruction(&self) -> std::result::Result<iced_x86::Instruction, Stop> {
@@ -1080,8 +1206,7 @@ impl Runner<'_> {
                         return Ok(None);
                     }
                 }
-                if self.facts.is_empty() && self.recovery.is_none() {
-                    let value = self.evaluate_concrete(value)?;
+                if let Some(value) = self.known_value(value)? {
                     self.assign_register(*dest, value);
                     return Ok(None);
                 }
@@ -1110,8 +1235,7 @@ impl Runner<'_> {
                     Err(Stop::Error(_)) if self.is_searched() => return Ok(None),
                     address => address?,
                 };
-                if self.facts.is_empty() && self.recovery.is_none() {
-                    let value = self.evaluate_concrete(value)?;
+                if let Some(value) = self.known_value(value)? {
                     self.machine.store(address, value, *width);
                     return Ok(None);
                 }
@@ -1593,8 +1717,7 @@ impl Runner<'_> {
             recovery.registers.remove(vlk_arch::arch::RETURN);
         }
         for index in convention.clobbered() {
-            self.assign_register(RegRef { index, width: 64 }, 0);
-            self.facts.insert(index, Fact::TOP);
+            self.assign_fact(RegRef { index, width: 64 }, Fact::TOP);
         }
         if let Some(value) = value {
             self.assign_fact(
