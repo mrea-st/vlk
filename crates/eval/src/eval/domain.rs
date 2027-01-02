@@ -5,8 +5,10 @@ use super::library::process::Process;
 use super::stdio::Files;
 use crate::emulation::AntiAnalysisOptions;
 use std::collections::BTreeMap;
+use vlk_arch::arch::RegisterIndex;
 use vlk_ir::ir::{BinOp, Cond};
 use vlk_loader::loader::Image;
+use vlk_types::types::Convention;
 
 /// Text of standard input that `scanf` reads as a decimal integer of 32
 /// bits.
@@ -78,8 +80,18 @@ pub(super) trait Domain: Values {
 
     /// The low `bits` bits of a parameter of the called function.
     fn parameter(&mut self, index: usize, bits: u32) -> Result<Self::Value, Self::Error>;
+    fn register(&mut self, register: RegisterIndex) -> Result<Self::Value, Self::Error>;
     /// The address that the caller passes for a result returned in memory.
-    fn indirect_result(&mut self) -> Result<u64, Self::Error>;
+    fn indirect_result(&mut self) -> Result<u64, Self::Error> {
+        let image = self.image();
+        match Convention::of(image.isa, image.format, false).indirect_result() {
+            Some(register) => {
+                let value = self.register(register)?;
+                self.resolve(&value)
+            }
+            None => self.argument(0),
+        }
+    }
 
     fn read(&mut self, address: u64, length: usize) -> Result<Vec<Self::Value>, Self::Error>;
     fn write(&mut self, address: u64, bytes: &[Self::Value]) -> Result<(), Self::Error>;

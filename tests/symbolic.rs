@@ -405,9 +405,9 @@ fn address_enumeration_reports_incomplete_search() {
         return;
     }
     let binary = binary("x86_64", 0);
-    let mut options = options(&binary, "indirect");
+    let mut options = options(&binary, "spread");
     options.address_limit = 1;
-    let report = symbolic::explore(&binary, "indirect", &options, None).unwrap();
+    let report = symbolic::explore(&binary, "spread", &options, None).unwrap();
     assert!(
         !report.found,
         "first array element does not satisfy the check"
@@ -418,7 +418,7 @@ fn address_enumeration_reports_incomplete_search() {
     );
     options.address_limit = 4;
     assert!(
-        symbolic::explore(&binary, "indirect", &options, None)
+        symbolic::explore(&binary, "spread", &options, None)
             .unwrap()
             .found
     );

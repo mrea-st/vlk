@@ -316,6 +316,8 @@ fn a_search_stopped_inside_an_instruction_reports_the_time_and_not_a_result() {
     // It answers when it starts and for the state, and not for the cases of the switch.
     let solver = Solver::command("sh -c 'echo sat; echo sat; while read -r line; do :; done'");
     *state.solver.borrow_mut() = solver.expect("a solver");
+    let index = state.symbolic().expect("an input");
+    state.registers.insert(register, index);
     state.limit(Some(Instant::now() + std::time::Duration::from_millis(200)));
     let result = state.explore(&binary, &options);
     assert!(matches!(result, Err(Error::TimedOut)), "{result:?}");

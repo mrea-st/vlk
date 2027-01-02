@@ -10,6 +10,7 @@ use crate::eval::stdio::Files;
 use crate::symbolic::invalid;
 use std::collections::BTreeMap;
 use std::rc::Rc;
+use vlk_arch::arch::RegisterIndex;
 use vlk_ir::ir::{BinOp, Cond, Expr, MachineInstruction, RegRef, semantics};
 use vlk_loader::loader::Image;
 use vlk_smt::smt;
@@ -271,15 +272,8 @@ impl Domain for Adapter<'_, '_> {
         self.state.require_defined(&value, bits)?;
         Ok(self.state.low(&value, bits)?)
     }
-    fn indirect_result(&mut self) -> Evaluation<u64> {
-        let image = self.binary.image();
-        match Convention::of(image.isa, image.format, false).indirect_result() {
-            Some(register) => {
-                let value = self.state.read_register(register)?;
-                self.state.resolve(value)
-            }
-            None => self.argument(0),
-        }
+    fn register(&mut self, register: RegisterIndex) -> Evaluation<Term> {
+        Ok(self.state.read_register(register)?)
     }
 
     fn read(&mut self, address: u64, length: usize) -> Evaluation<Vec<Term>> {
@@ -423,6 +417,7 @@ impl Domain for Adapter<'_, '_> {
             } else {
                 format!("(bvule {raw} (_ bv{limit} 32))")
             };
+            self.state.assignment = None;
             Rc::make_mut(&mut self.state.constraints).push(constraint);
         }
         let value = self.state.bind(if token.signed {

@@ -9,6 +9,7 @@ use crate::eval::stdio::Files;
 use std::collections::BTreeMap;
 use std::rc::Rc;
 use vlk_analysis::ssa::ranges::Fact;
+use vlk_arch::arch::RegisterIndex;
 use vlk_ir::ir::{BinOp, Cond, Expr, MachineInstruction, RegRef, semantics};
 use vlk_loader::loader::Image;
 use vlk_types::types::{CallKind, Convention};
@@ -172,12 +173,8 @@ impl Domain for Adapter<'_, '_> {
         let value = self.runner.argument(index, self.convention, self.kind)?;
         self.low(&value, bits)
     }
-    fn indirect_result(&mut self) -> Result<u64, Stop> {
-        let image = self.runner.program.image();
-        match Convention::of(image.isa, image.format, false).indirect_result() {
-            Some(register) => self.runner.eval(&Expr::reg(register, 64)),
-            None => self.argument(0),
-        }
+    fn register(&mut self, register: RegisterIndex) -> Result<u64, Stop> {
+        self.runner.eval(&Expr::reg(register, 64))
     }
 
     fn read(&mut self, address: u64, length: usize) -> Result<Vec<u64>, Stop> {

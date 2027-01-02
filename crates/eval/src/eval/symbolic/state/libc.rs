@@ -60,17 +60,14 @@ impl State {
     /// Whether `condition` holds on this path. Where both answers are
     /// possible, the path that takes `first` is searched first.
     pub(super) fn decide(&self, condition: &str, first: bool) -> Evaluation<bool> {
-        let term = self.bind(boolean_value(condition))?;
-        let mut possible = Vec::new();
-        for answer in [first, !first] {
-            let value = u64::from(answer);
-            if self.possible(&format!("(= {} {})", term.text, smt::constant(value)))? {
-                possible.push(value);
-            }
-        }
+        let sides = self.sides(condition)?;
+        let possible = |answer: &bool| sides[usize::from(!answer)].is_some();
+        let possible: Vec<bool> = [first, !first].into_iter().filter(possible).collect();
         if let [value] = possible[..] {
-            return Ok(value != 0);
+            return Ok(value);
         }
+        let term = self.bind(boolean_value(condition))?;
+        let possible = possible.into_iter().map(u64::from).collect();
         Err(Failure::Address(term, possible, false))
     }
 

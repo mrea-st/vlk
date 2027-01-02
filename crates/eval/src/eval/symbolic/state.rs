@@ -12,6 +12,7 @@ use std::rc::Rc;
 use std::time::Instant;
 use vlk_arch::arch::RegisterIndex;
 
+use super::solver::Assignment;
 use crate::emulation::Memory;
 use crate::eval::code::Code;
 use crate::eval::machine::{Machine, Seeded};
@@ -108,6 +109,8 @@ pub struct State {
         reason = "a path adds to its own; only a fork shares them"
     )]
     constraints: Rc<Vec<String>>,
+    /// One that meets the constraints, where the search knows it.
+    assignment: Option<Rc<Assignment>>,
     lifted: Lifted,
     cursor: Cursor,
     address: u64,
@@ -239,6 +242,7 @@ impl State {
             registers: BTreeMap::new(),
             memory: Rc::default(),
             constraints: Rc::default(),
+            assignment: None,
             lifted,
             cursor: Cursor::new(code),
             address,
@@ -522,6 +526,23 @@ impl State {
         })
     }
 
+    /// The value of `expression`, whose operands have the terms given.
+    fn translate(&self, expression: &Expr, operands: &[(&Expr, &str)]) -> Result<smt::Value> {
+        let (mut value, encodings) = smt::resolved_value(expression, operands);
+        let mut names: Vec<(String, String)> = Vec::new();
+        let named = |text: String, names: &[(String, String)]| {
+            (names.iter()).fold(text, |text, (from, to)| text.replace(from, to))
+        };
+        for encoding in encodings {
+            let number = named(encoding.number, &names);
+            let name = self.solver.borrow_mut().encode(&number, encoding.format)?;
+            names.push((encoding.name, name));
+        }
+        value.term = named(value.term, &names);
+        value.defined = named(value.defined, &names);
+        Ok(value)
+    }
+
     fn predicate(&self, condition: &str) -> Result<Term> {
         let mut term = self.bind(format!(
             "(ite {condition} {} {})",
@@ -683,6 +704,7 @@ impl State {
         if !(1..=64).contains(&bits) {
             return Err(invalid("constraint width must be 1..64"));
         }
+        self.assignment = None;
         Rc::make_mut(&mut self.constraints).push(smt::condition(cond, &lhs.text, &rhs.text, bits));
         Ok(())
     }
@@ -695,18 +717,50 @@ impl State {
 
     /// Checks the complete path constraints without changing them.
     pub fn satisfiable(&self) -> Result<bool> {
-        let model = self
-            .solver
-            .borrow_mut()
-            .query(&self.constraints, None, None)?;
-        Ok(model.is_some())
+        self.possible("true")
     }
 
     /// Whether the path constraints admit `condition`.
     pub(super) fn possible(&self, condition: &str) -> Result<bool> {
+        let constraints = self.restricting(condition);
+        let asserted = constraints.iter().map(|constraint| constraint.as_str());
         let mut solver = self.solver.borrow_mut();
-        let model = solver.query(&self.constraints, Some(condition), None)?;
+        let model = solver.query(asserted.chain([condition]), None)?;
         Ok(model.is_some())
+    }
+
+    /// The path constraints that restrict the values of `text`.
+    fn restricting(&self, text: &str) -> Vec<&String> {
+        match self.assignment {
+            Some(_) => self.solver.borrow().relevant(&self.constraints, text),
+            None => self.constraints.iter().collect(),
+        }
+    }
+
+    /// An assignment for each side of a branch that the path constraints admit, the one
+    /// where `test` holds first.
+    fn sides(&self, test: &str) -> Result<[Option<Rc<Assignment>>; 2]> {
+        let find = |condition: &str, held: Option<&Assignment>| {
+            let mut solver = self.solver.borrow_mut();
+            let found = solver.assignment(&self.constraints, condition, held)?;
+            Ok::<_, Error>(found.map(Rc::new))
+        };
+        let held = match &self.assignment {
+            Some(held) => Rc::clone(held),
+            None => match find("true", None)? {
+                Some(held) => held,
+                None => return Ok([None, None]),
+            },
+        };
+        let otherwise = format!("(not {test})");
+        let holds = self.solver.borrow_mut().holds(test, &held)?;
+        Ok(if holds {
+            let other = find(&otherwise, Some(&held))?;
+            [Some(held), other]
+        } else {
+            let other = find(test, Some(&held))?;
+            [other, Some(held)]
+        })
     }
 
     /// Enumerates up to `count` unsigned values, in increasing order.
@@ -715,21 +769,99 @@ impl State {
         if count > 256 {
             return Err(invalid("value count exceeds 256"));
         }
-        self.enumerate(term, count)
+        self.enumerate(term, count, "true")
     }
 
-    fn enumerate(&self, term: &Term, count: usize) -> Result<Vec<u64>> {
-        self.require_defined(term, 64)?;
-        let mut constraints = self.constraints.to_vec();
+    /// Values of `term` in increasing order, and whether there are more than `count`.
+    fn values(&self, term: &Term, count: usize) -> Result<(Vec<u64>, bool)> {
+        let mut constraints: Vec<String> =
+            self.restricting(&term.text).into_iter().cloned().collect();
         let mut values = Vec::new();
-        for _ in 0..count {
-            let Some(value) = self.extreme(term, &constraints, /* maximum */ false)? else {
+        loop {
+            let mut solver = self.solver.borrow_mut();
+            let asserted = constraints.iter().map(String::as_str);
+            let Some(value) = solver.query(asserted, Some(&term.text))? else {
+                values.sort_unstable();
+                return Ok((values, false));
+            };
+            if values.len() == count {
+                values.sort_unstable();
+                return Ok((values, true));
+            }
+            values.push(value);
+            constraints.push(format!("(not (= {} {}))", term.text, smt::constant(value)));
+        }
+    }
+
+    /// The lowest values of `term`, at most `count`, that `condition` admits too.
+    fn enumerate(&self, term: &Term, count: usize, condition: &str) -> Result<Vec<u64>> {
+        self.require_defined(term, 64)?;
+        let about = format!("(and {condition} (= {name} {name}))", name = term.text);
+        let mut constraints: Vec<String> = self.restricting(&about).into_iter().cloned().collect();
+        constraints.push(condition.to_owned());
+        let mut values = Vec::new();
+        let mut from = 0;
+        while values.len() < count {
+            let found = self.next_value(term, &constraints, from, values.is_empty())?;
+            let Some(value) = found else {
                 break;
             };
             values.push(value);
-            constraints.push(format!("(bvugt {} {})", term.text, smt::constant(value)));
+            let Some(next) = value.checked_add(1) else {
+                break;
+            };
+            from = next;
         }
         Ok(values)
+    }
+
+    /// The lowest value of `term` from `low` on. Unless it may be `far`, those near `low`
+    /// are asked for first, as the values of an address lie close together.
+    fn next_value(
+        &self,
+        term: &Term,
+        constraints: &[String],
+        mut low: u64,
+        mut far: bool,
+    ) -> Result<Option<u64>> {
+        let mut solver = self.solver.borrow_mut();
+        let mut lowest = None;
+        let mut high = u64::MAX;
+        let mut span = 1;
+        loop {
+            let bound = match lowest {
+                Some(_) => high.min(low.saturating_add(span - 1)),
+                None => high,
+            };
+            let within = format!(
+                "(and (bvuge {name} {}) (bvule {name} {}))",
+                smt::constant(low),
+                smt::constant(bound),
+                name = term.text,
+            );
+            let asserted = constraints.iter().map(String::as_str);
+            let found = solver.query(asserted.chain([within.as_str()]), Some(&term.text))?;
+            match found {
+                Some(value) if value == low => return Ok(Some(value)),
+                Some(value) => {
+                    far |= lowest.is_some();
+                    if far {
+                        span = (value - low).div_ceil(2);
+                    }
+                    lowest = Some(value);
+                    high = value - 1;
+                }
+                None if bound == high => return Ok(lowest),
+                None => {
+                    low = bound + 1;
+                    span = if far {
+                        (high - low) / 2 + 1
+                    } else {
+                        span.saturating_mul(2)
+                    };
+                }
+            }
+        }
     }
 
     /// Returns the unsigned minimum and maximum, or None for an infeasible state.
@@ -750,22 +882,41 @@ impl State {
 
     fn extreme(&self, term: &Term, constraints: &[String], maximum: bool) -> Result<Option<u64>> {
         self.require_defined(term, 64)?;
-        let Some(model) = self
-            .solver
-            .borrow_mut()
-            .query(constraints, None, Some(&term.text))?
-        else {
+        let constraints: Vec<&String> = match self.assignment {
+            Some(_) => self.solver.borrow().relevant(constraints, &term.text),
+            None => constraints.iter().collect(),
+        };
+        let asserted = constraints.iter().map(|constraint| constraint.as_str());
+        let mut solver = self.solver.borrow_mut();
+        let Some(model) = solver.query(asserted, Some(&term.text))? else {
             return Ok(None);
         };
         if let Some(value) = term.concrete {
             return Ok(Some(value));
         }
-        let mut low = if maximum { model } else { 0 };
-        let mut high = if maximum {
-            semantics::mask(term.bits)
+        let (low, high) = if maximum {
+            (model, semantics::mask(term.bits))
         } else {
-            model
+            (0, model)
         };
+        drop(solver);
+        Ok(Some(self.nearest(
+            term,
+            &constraints,
+            (low, high),
+            maximum,
+        )?))
+    }
+
+    /// The lowest or the highest value of `term`, which lies from `low` to `high`.
+    fn nearest(
+        &self,
+        term: &Term,
+        constraints: &[&String],
+        (mut low, mut high): (u64, u64),
+        maximum: bool,
+    ) -> Result<u64> {
+        let mut solver = self.solver.borrow_mut();
         while low < high {
             let middle = low + (high - low) / 2;
             let trial = format!(
@@ -774,15 +925,36 @@ impl State {
                 term.text,
                 smt::constant(middle)
             );
-            let mut solver = self.solver.borrow_mut();
-            let sat = solver.query(constraints, Some(&trial), None)?.is_some();
+            let asserted = constraints.iter().map(|constraint| constraint.as_str());
+            let sat = solver.query(asserted.chain([trial.as_str()]), None)?;
+            let sat = sat.is_some();
             if sat == maximum {
                 low = middle + 1;
             } else {
                 high = middle;
             }
         }
-        Ok(Some(low))
+        Ok(low)
+    }
+
+    /// The lowest and the highest value of `term` where they lie less than `span` apart.
+    /// It has the two values given.
+    fn range(&self, term: &Term, (low, high): (u64, u64), span: u64) -> Result<Option<(u64, u64)>> {
+        let least = high.saturating_sub(span - 1);
+        let most = low.saturating_add(span - 1);
+        let beyond = format!(
+            "(or (bvult {name} {}) (bvugt {name} {}))",
+            smt::constant(least),
+            smt::constant(most),
+            name = term.text,
+        );
+        if high - low >= span || self.possible(&beyond)? {
+            return Ok(None);
+        }
+        let constraints = self.restricting(&term.text);
+        let lowest = self.nearest(term, &constraints, (least, low), /* maximum */ false)?;
+        let highest = self.nearest(term, &constraints, (high, most), /* maximum */ true)?;
+        Ok((highest - lowest < span).then_some((lowest, highest)))
     }
 
     fn low(&self, value: &Term, bits: u32) -> Result<Term> {
@@ -808,33 +980,65 @@ impl State {
     }
 
     fn resolve(&self, term: Term) -> Evaluation<u64> {
+        match self.resolve_any(term) {
+            Err(Failure::Address(term, _, true)) => {
+                let values = self.enumerate(&term, self.options.address_limit, "true")?;
+                Err(Failure::Address(term, values, true))
+            }
+            resolved => resolved,
+        }
+    }
+
+    /// As `resolve` for an access to memory: of too many addresses those that are mapped
+    /// come first.
+    fn resolve_mapped(&self, image: &Image, term: Term, write: bool) -> Evaluation<u64> {
+        match self.resolve_any(term) {
+            Err(Failure::Address(term, found, true)) => {
+                let places = self.mapped_memory(image).places(write);
+                let within = places.into_iter().map(|(start, end)| {
+                    let (start, last) = (smt::constant(start), smt::constant(end - 1));
+                    format!(
+                        "(and (bvuge {name} {start}) (bvule {name} {last}))",
+                        name = term.text
+                    )
+                });
+                let mapped = format!("(or false {})", within.collect::<Vec<_>>().join(" "));
+                let values = self.enumerate(&term, self.options.address_limit, &mapped)?;
+                let values = if values.is_empty() { found } else { values };
+                Err(Failure::Address(term, values, true))
+            }
+            resolved => resolved,
+        }
+    }
+
+    /// The only value of a term, otherwise some of them, all where the last answer is false.
+    fn resolve_any(&self, term: Term) -> Evaluation<u64> {
         self.require_defined(&term, 64)?;
         if let Some(value) = term.concrete {
             return Ok(value);
         }
-        let value = self
-            .solver
-            .borrow_mut()
-            .query(&self.constraints, None, Some(&term.text))?;
-        if let Some(value) = value {
-            let other = format!("(not (= {} {}))", term.text, smt::constant(value));
-            if !self.possible(&other)? {
-                return Ok(value);
+        match self.values(&term, self.options.address_limit)? {
+            (values, false) if values.len() == 1 => Ok(values[0]),
+            (values, limited) => Err(Failure::Address(term, values, limited)),
+        }
+    }
+
+    /// Where a jump or a call goes. Of several targets one that the search looks for is
+    /// the first, also where there are too many to follow all.
+    fn target(&self, term: Term, until: &[u64]) -> Evaluation<u64> {
+        let (term, mut values, limited) = match self.resolve(term) {
+            Err(Failure::Address(term, values, limited)) => (term, values, limited),
+            resolved => return resolved,
+        };
+        for &wanted in until.iter().rev() {
+            let found = values.iter().position(|value| *value == wanted);
+            let here = format!("(= {} {})", term.text, smt::constant(wanted));
+            if found.is_some() || limited && self.possible(&here)? {
+                found.map(|at| values.remove(at));
+                values.insert(0, wanted);
             }
         }
-        let values = self.enumerate(&term, self.options.address_limit + 1)?;
-        if values.len() == 1 {
-            return Ok(values[0]);
-        }
-        let limited = values.len() > self.options.address_limit;
-        Err(Failure::Address(
-            term,
-            values
-                .into_iter()
-                .take(self.options.address_limit)
-                .collect(),
-            limited,
-        ))
+        Err(Failure::Address(term, values, limited))
     }
 
     fn store(&mut self, image: &Image, address: u64, term: &Term, width: u8) -> Result<()> {
@@ -846,21 +1050,64 @@ impl State {
             return Err(memory_failure(&memory));
         }
         for byte in 0..width {
-            let mut value = match term.concrete {
-                Some(value) => Term::constant((value >> (u32::from(byte) * 8)) & 255),
-                None => self.bind(smt::low(
-                    &format!(
-                        "(bvlshr {} {})",
-                        term.text,
-                        smt::constant(u64::from(byte) * 8)
-                    ),
-                    8,
-                ))?,
-            };
-            value.defined = term.defined >> (u32::from(byte) * 8) | !255;
+            let value = self.byte_of(term, byte)?;
             Rc::make_mut(&mut self.memory).insert(address + u64::from(byte), value);
         }
         Ok(())
+    }
+
+    fn byte_of(&self, term: &Term, byte: u8) -> Result<Term> {
+        let mut value = match term.concrete {
+            Some(value) => Term::constant((value >> (u32::from(byte) * 8)) & 255),
+            None => self.bind(smt::low(
+                &format!(
+                    "(bvlshr {} {})",
+                    term.text,
+                    smt::constant(u64::from(byte) * 8)
+                ),
+                8,
+            ))?,
+        };
+        value.defined = term.defined >> (u32::from(byte) * 8) | !255;
+        value.bits = 8;
+        Ok(value)
+    }
+
+    fn load_at(
+        &self,
+        binary: &dyn crate::emulation::Executable,
+        address: u64,
+        (width, signed): (u8, bool),
+    ) -> Result<Term> {
+        let bytes = self.stored_bytes(binary, address, usize::from(width))?;
+        let bits = u32::from(width) * 8;
+        let mut text = smt::constant(0);
+        let mut concrete = Some(0u64);
+        let mut defined = 0;
+        for (index, byte) in bytes.iter().enumerate() {
+            text = format!(
+                "(bvor {text} (bvshl {} {}))",
+                byte.text,
+                smt::constant(index as u64 * 8)
+            );
+            concrete = concrete
+                .zip(byte.concrete)
+                .map(|(sum, byte)| sum | (byte << (index * 8)));
+            defined |= (byte.defined & 255) << (index * 8);
+        }
+        if signed {
+            text = smt::signed(&text, bits);
+            concrete = concrete.map(|value| semantics::sign_extend(value, bits) as u64);
+            defined = semantics::sign_extend(defined, bits) as u64;
+        } else {
+            defined |= !semantics::mask(bits);
+        }
+        let mut value = match concrete {
+            Some(value) => Term::constant(value),
+            None => self.bind(text)?,
+        };
+        value.defined = defined;
+        Ok(value)
     }
 
     fn eval(
@@ -887,47 +1134,20 @@ impl State {
                     return Err(invalid("invalid load width").into());
                 }
                 let address_term = self.eval(binary, addr)?;
-                let address = match self.resolve(address_term) {
+                let address = match self.resolve_any(address_term) {
                     Ok(address) => address,
                     Err(Failure::Address(term, values, limited)) => {
-                        let table_result =
-                            self.table_load(binary, &term, &values, *width, *signed)?;
-                        if let Some(value) = table_result {
+                        let kind = (*width, *signed);
+                        if let Some(value) =
+                            self.load_any(binary, &term, (&values, limited), kind)?
+                        {
                             return Ok(value);
                         }
-                        return Err(Failure::Address(term, values, limited));
+                        self.resolve_mapped(binary.image(), term, /* write */ false)?
                     }
                     Err(error) => return Err(error),
                 };
-                let bytes = self.stored_bytes(binary, address, usize::from(*width))?;
-                let bits = u32::from(*width) * 8;
-                let mut text = smt::constant(0);
-                let mut concrete = Some(0u64);
-                let mut defined = 0;
-                for (index, byte) in bytes.iter().enumerate() {
-                    text = format!(
-                        "(bvor {text} (bvshl {} {}))",
-                        byte.text,
-                        smt::constant(index as u64 * 8)
-                    );
-                    concrete = concrete
-                        .zip(byte.concrete)
-                        .map(|(sum, byte)| sum | (byte << (index * 8)));
-                    defined |= (byte.defined & 255) << (index * 8);
-                }
-                if *signed {
-                    text = smt::signed(&text, bits);
-                    concrete = concrete.map(|value| semantics::sign_extend(value, bits) as u64);
-                    defined = semantics::sign_extend(defined, bits) as u64;
-                } else {
-                    defined |= !semantics::mask(bits);
-                }
-                let mut value = match concrete {
-                    Some(value) => Term::constant(value),
-                    None => self.bind(text)?,
-                };
-                value.defined = defined;
-                return Ok(value);
+                return Ok(self.load_at(binary, address, (*width, *signed))?);
             }
             Expr::Select(select) => {
                 let Select {
@@ -997,30 +1217,7 @@ impl State {
             };
         }
         if let Expr::Apply { op, args } = expression
-            && (op.arity() != Some(args.len())
-                || !matches!(
-                    op,
-                    vlk_ir::ir::Operation::Narrow(16 | 32 | 64)
-                        | vlk_ir::ir::Operation::Pack {
-                            from: 16 | 32 | 64,
-                            ..
-                        }
-                        | vlk_ir::ir::Operation::CountLeadingZeros(8 | 16 | 32 | 64)
-                        | vlk_ir::ir::Operation::InterleaveLow(8 | 16 | 32)
-                        | vlk_ir::ir::Operation::InterleaveHigh(8 | 16 | 32)
-                        | vlk_ir::ir::Operation::Widen {
-                            bits: 8 | 16 | 32,
-                            ..
-                        }
-                        | vlk_ir::ir::Operation::SumLanes(8 | 16 | 32 | 64)
-                        | vlk_ir::ir::Operation::SumLanesLong {
-                            bits: 8 | 16 | 32,
-                            ..
-                        }
-                        | vlk_ir::ir::Operation::SignBits(8 | 16 | 32)
-                        | vlk_ir::ir::Operation::LaneMask(8 | 16 | 32 | 64)
-                        | vlk_ir::ir::Operation::Lanes(_, 8 | 16 | 32 | 64)
-                ))
+            && (op.arity() != Some(args.len()) || !smt::supports(*op))
         {
             return Err(invalid(format!("unsupported symbolic operation: {op:?}")).into());
         }
@@ -1028,7 +1225,7 @@ impl State {
             .iter()
             .map(|(expr, value)| (*expr, value.text.as_str()))
             .collect();
-        let translated = smt::resolved_value(expression, &terms);
+        let translated = self.translate(expression, &terms)?;
         // Undefined arithmetic is an execution error, rather than a silently removed path.
         let is_division = matches!(
             expression,
@@ -1211,6 +1408,7 @@ impl State {
                     let mut successors = Vec::new();
                     for value in values {
                         let mut state = before.clone();
+                        state.assignment = None;
                         Rc::make_mut(&mut state.constraints).push(format!(
                             "(= {} {})",
                             term.text,
@@ -1251,9 +1449,13 @@ impl State {
                 addr, value, width, ..
             } => {
                 let address_term = self.eval(binary, addr)?;
-                let address = self.resolve(address_term)?;
                 let value = self.eval(binary, value)?;
-                self.store(binary.image(), address, &value, *width)?;
+                match self.resolve_mapped(binary.image(), address_term, /* write */ true) {
+                    Ok(address) => self.store(binary.image(), address, &value, *width)?,
+                    Err(Failure::Address(term, values, false))
+                        if self.store_any(binary, &term, &values, (&value, *width))? => {}
+                    Err(failure) => return Err(failure),
+                }
             }
             StmtKind::Brif {
                 cond,
@@ -1269,29 +1471,36 @@ impl State {
                 self.require_defined(&a, bits)?;
                 self.require_defined(&b, bits)?;
                 let test = smt::condition(*cond, &a.text, &b.text, bits);
-                let otherwise = format!("(not {test})");
+                let mut sides = [None, None];
                 let feasible = match (a.concrete, b.concrete) {
                     (Some(a), Some(b)) => {
                         let holds = semantics::holds(*cond, a, b, bits);
                         [holds, !holds]
                     }
-                    _ => [self.possible(&test)?, self.possible(&otherwise)?],
+                    _ => {
+                        sides = self.sides(&test)?;
+                        [sides[0].is_some(), sides[1].is_some()]
+                    }
                 };
                 if let Some(observations) = &self.branch_observations {
                     let mut observations = observations.borrow_mut();
-                    let sides = observations.sides.entry(self.address).or_default();
-                    sides[0] |= feasible[0];
-                    sides[1] |= feasible[1];
+                    let seen = observations.sides.entry(self.address).or_default();
+                    seen[0] |= feasible[0];
+                    seen[1] |= feasible[1];
                 }
                 match feasible {
                     [true, false] => self.enter(binary, *target),
                     [false, true] => {}
                     [false, false] => return Ok(Some(Step::Branch(Vec::new()))),
                     [true, true] => {
+                        let [holds, fails] = sides;
+                        let otherwise = format!("(not {test})");
                         let mut taken = self.clone();
+                        taken.assignment = holds;
                         Rc::make_mut(&mut taken.constraints).push(test);
                         taken.enter(binary, *target);
                         let mut fallthrough = self.clone();
+                        fallthrough.assignment = fails;
                         Rc::make_mut(&mut fallthrough.constraints).push(otherwise);
                         return Ok(Some(Step::Branch(vec![taken, fallthrough])));
                     }
@@ -1334,6 +1543,7 @@ impl State {
                 let mut states = Vec::new();
                 for (test, target) in possible {
                     let mut state = self.clone();
+                    state.assignment = None;
                     Rc::make_mut(&mut state.constraints).push(test);
                     state.follow(binary, target);
                     states.push(state);
@@ -1343,7 +1553,7 @@ impl State {
             StmtKind::Br { target, .. } => self.jump(binary, *target)?,
             StmtKind::BrIndirect { target, .. } => {
                 let evaluated = self.eval(binary, target)?;
-                let target = self.resolve(evaluated)?;
+                let target = self.target(evaluated, until)?;
                 self.jump(binary, target)?;
             }
             StmtKind::Call(call) => {
@@ -1384,7 +1594,7 @@ impl State {
                         }
                         Some(expression) => {
                             let evaluated = self.eval(binary, expression)?;
-                            self.resolve(evaluated)?
+                            self.target(evaluated, until)?
                         }
                         None => return Err(invalid("unsupported call target").into()),
                     },
@@ -1447,11 +1657,9 @@ impl State {
         let mut result = Inputs::default();
         let mut scanned_values = Vec::new();
         for scanned in &self.scanned_integers {
-            let Some(value) = state.solver.borrow_mut().query(
-                &state.constraints,
-                None,
-                Some(&scanned.value.text),
-            )?
+            let constraints = state.constraints.iter().map(String::as_str);
+            let Some(value) =
+                (state.solver.borrow_mut()).query(constraints, Some(&scanned.value.text))?
             else {
                 return Err(invalid("reached state is unsatisfiable"));
             };
@@ -1635,9 +1843,14 @@ impl State {
                 break;
             }
             report.paths += 1;
-            let is_satisfiable = state.satisfiable()?;
-            if !is_satisfiable {
-                continue;
+            if state.assignment.is_none() {
+                let mut solver = state.solver.borrow_mut();
+                let found = solver.assignment(&state.constraints, "true", None)?;
+                drop(solver);
+                let Some(found) = found else {
+                    continue;
+                };
+                state.assignment = Some(Rc::new(found));
             }
             let step = state.step(binary, &until)?;
             for diagnostic in &state.model_diagnostics {

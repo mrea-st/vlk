@@ -1,76 +1,94 @@
-//! Finite loads from constant tables without splitting execution paths.
+//! Loads and stores at one of several addresses, without splitting execution paths.
+
+use std::rc::Rc;
 
 use super::{State, Term};
 use vlk_base::error::Result;
-use vlk_ir::ir::semantics;
 use vlk_smt::smt;
 
+/// The addresses from the lowest to the highest that one load may choose among.
+const LARGEST_SPAN: u64 = 1024;
+
 impl State {
-    pub(super) fn table_load(
+    /// What a load gives at `address`, one of `candidates` or, where these are only some,
+    /// any from the lowest to the highest it may be. None where one of them gives no value.
+    pub(super) fn load_any(
         &self,
         binary: &dyn crate::emulation::Executable,
         address: &Term,
-        candidates: &[u64],
-        width: u8,
-        signed: bool,
+        (candidates, limited): (&[u64], bool),
+        (width, signed): (u8, bool),
     ) -> Result<Option<Term>> {
-        let image = binary.image();
-        let Some(&minimum) = candidates.first() else {
-            return Ok(None);
+        let places: Vec<u64> = if limited {
+            let (Some(&low), Some(&high)) = (candidates.first(), candidates.last()) else {
+                return Ok(None);
+            };
+            match self.range(address, (low, high), LARGEST_SPAN)? {
+                Some((lowest, highest)) => (lowest..=highest).collect(),
+                None => return Ok(None),
+            }
+        } else {
+            candidates.to_vec()
         };
-        let Some(section) = image.section_at(minimum) else {
-            return Ok(None);
-        };
-        if !section.read_only {
-            return Ok(None);
-        }
-        let Some(maximum) = self.extreme(address, &self.constraints, /* maximum */ true)? else {
-            return Ok(None);
-        };
-        let Some(span) = maximum.checked_sub(minimum).filter(|span| *span < 256) else {
-            return Ok(None);
-        };
-        let Some(end) = maximum.checked_add(u64::from(width)) else {
-            return Ok(None);
-        };
-        let Some(section_end) = section.vaddr.checked_add(section.size) else {
-            return Ok(None);
-        };
-        if end > section_end {
-            return Ok(None);
-        }
-        // The unsigned extrema prove that every feasible address is in this range.
-        // Read-only memory cannot have been replaced by symbolic stores or inputs.
         let mut entries = Vec::new();
-        for offset in 0..=span {
-            let at = minimum + offset;
-            let bytes = self.read_memory(binary, at, usize::from(width))?;
-            let mut value = 0u64;
-            for (index, byte) in bytes.iter().enumerate() {
-                let Some(byte) = byte.concrete else {
-                    return Ok(None);
-                };
-                value |= byte << (index * 8);
-            }
-            if signed {
-                value = semantics::sign_extend(value, u32::from(width) * 8) as u64;
-            }
-            entries.push((at, value));
+        let mut defined = u64::MAX;
+        for at in places {
+            let Ok(value) = self.load_at(binary, at, (width, signed)) else {
+                return Ok(None);
+            };
+            defined &= value.defined;
+            entries.push((at, value.text));
         }
-        self.bind(table_value(&address.text, &entries)).map(Some)
+        let mut value = self.bind(chosen(&address.text, &entries))?;
+        value.defined = defined;
+        if !signed {
+            value.bits = u32::from(width) * 8;
+        }
+        Ok(Some(value))
+    }
+
+    /// Stores `value` at `address`, which is one of `candidates`. False where one of them
+    /// cannot be written, and nothing is stored.
+    pub(super) fn store_any(
+        &mut self,
+        binary: &dyn crate::emulation::Executable,
+        address: &Term,
+        candidates: &[u64],
+        (value, width): (&Term, u8),
+    ) -> Result<bool> {
+        let memory = self.mapped_memory(binary.image());
+        let writable = |at: &u64| memory.check(*at, u64::from(width), /* write */ true);
+        if !candidates.iter().all(writable) {
+            return Ok(false);
+        }
+        let bytes = (0..width).map(|byte| self.byte_of(value, byte));
+        let bytes = bytes.collect::<Result<Vec<_>>>()?;
+        for &at in candidates {
+            let here = format!("(= {} {})", address.text, smt::constant(at));
+            let held = self.stored_bytes(binary, at, usize::from(width))?;
+            for (offset, (byte, held)) in bytes.iter().zip(held).enumerate() {
+                let mut chosen = self.bind(format!("(ite {here} {} {})", byte.text, held.text))?;
+                chosen.defined = byte.defined & held.defined;
+                chosen.bits = 8;
+                Rc::make_mut(&mut self.memory).insert(at + offset as u64, chosen);
+            }
+        }
+        Ok(true)
     }
 }
 
-fn table_value(address: &str, entries: &[(u64, u64)]) -> String {
-    let mut text = smt::constant(0);
-    for &(at, value) in entries.iter().rev() {
-        text = format!(
-            "(ite (= {address} {}) {} {text})",
-            smt::constant(at),
-            smt::constant(value)
-        );
-    }
-    text
+/// The value beside the address that `address` is.
+fn chosen(address: &str, entries: &[(u64, String)]) -> String {
+    let mut entries = entries.iter().rev();
+    let last = entries
+        .next()
+        .map_or_else(|| smt::constant(0), |(_, value)| value.clone());
+    entries.fold(last, |others, (at, value)| {
+        format!(
+            "(ite (= {address} {}) {value} {others})",
+            smt::constant(*at)
+        )
+    })
 }
 
 #[cfg(test)]
@@ -86,30 +104,29 @@ mod tests {
         for base in [0, 0x400000, u64::MAX - 255] {
             for count in [1, 8, 16, 32] {
                 let mut entries = Vec::new();
+                let held = |index: u64| {
+                    smt::constant(index.wrapping_mul(0x123456789abcdef).wrapping_sub(128))
+                };
                 let mut reference = format!(
                     "((as const (Array (_ BitVec 64) (_ BitVec 64))) {})",
-                    smt::constant(0)
+                    held(count - 1)
                 );
                 for index in 0..count {
                     let at = base + index;
-                    let value = index.wrapping_mul(0x123456789abcdef).wrapping_sub(128);
-                    entries.push((at, value));
-                    reference = format!(
-                        "(store {reference} {} {})",
-                        smt::constant(at),
-                        smt::constant(value)
-                    );
+                    entries.push((at, held(index)));
+                    reference =
+                        format!("(store {reference} {} {})", smt::constant(at), held(index));
                 }
                 proofs.predicate(
                     format!("table {base:x} {count}"),
-                    &table_value("r0", &entries),
+                    &chosen("r0", &entries),
                     &format!("(select {reference} r0)"),
                 );
             }
         }
         proofs.counterexample(
             "nonzero table byte is retained",
-            &table_value("r0", &[(42, 255)]),
+            &chosen("r0", &[(42, smt::constant(255))]),
             &smt::constant(0),
         );
         proofs.check();

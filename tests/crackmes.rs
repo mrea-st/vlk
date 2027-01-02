@@ -140,11 +140,9 @@ fn table_loads_preserve_width_sign_and_memory_bounds() {
                 }
             }
         }
-        let section = binary.image().section_at(base).expect("table section");
         for (base, stride, width) in [
-            (0x10000000, 1, 1),                       // Writable memory keeps address forks.
             (base, 256, 1), // A large address span keeps the enumeration bound.
-            (section.vaddr + section.size - 1, 1, 8), // A load must fit the section.
+            (0, 1, 1),      // No memory is there.
         ] {
             let expression = Expr::load(
                 Expr::bin(

@@ -35,6 +35,11 @@ __attribute__((noinline)) int indirect(const unsigned char *p) {
     if (values[p[0] & 3] == 13) return success();
     return failure();
 }
+__attribute__((noinline)) int spread(const unsigned char *p) {
+    static const int values[1024] = { [768] = 13 };
+    if (values[(p[0] & 3) * 256] == 13) return success();
+    return failure();
+}
 __attribute__((noinline)) int recurse(unsigned n) {
     if (n == 0) return success();
     if (n > 4) return failure();

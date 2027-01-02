@@ -90,6 +90,15 @@ impl Node {
 struct Graph {
     nodes: Vec<Rc<Node>>,
     known: FxHashMap<Rc<Node>, Term>,
+    /// Where the bits of a number are to have a name, those names and the numbers.
+    encodings: Option<Vec<(Term, Term)>>,
+}
+
+/// A name for the bits of a number.
+pub struct Encoding {
+    pub name: String,
+    pub number: String,
+    pub format: Format,
 }
 
 #[derive(Default)]
@@ -335,11 +344,46 @@ impl Terms {
         let Sort::Float(format) = self.sort(number) else {
             panic!("only a number has an encoding");
         };
-        self.make(
-            Op::Plain("fp.to_ieee_bv"),
-            &[number],
-            Sort::Bits(format.exponent + format.significand),
-        )
+        let bits = Sort::Bits(format.exponent + format.significand);
+        let Some(named) = self.0.borrow_mut().encodings.take() else {
+            return self.make(Op::Plain("fp.to_ieee_bv"), &[number], bits);
+        };
+        let mut named = named;
+        let known = named.iter().find(|(_, other)| *other == number);
+        let name = match known {
+            Some((name, _)) => *name,
+            None => {
+                let name = self.symbol(&format!("encoding{}_", named.len()), bits);
+                named.push((name, number));
+                name
+            }
+        };
+        self.0.borrow_mut().encodings = Some(named);
+        name
+    }
+
+    /// Terms that name the bits of numbers instead of computing them: no operation of the
+    /// standard does.
+    pub fn with_named_encodings() -> Self {
+        let terms = Self::default();
+        terms.0.borrow_mut().encodings = Some(Vec::new());
+        terms
+    }
+
+    /// The names given to the bits of numbers, in order: a number reads only earlier ones.
+    pub fn encodings(&self) -> Vec<Encoding> {
+        let named = self.0.borrow().encodings.clone().unwrap_or_default();
+        let encoding = |(name, number): (Term, Term)| {
+            let Sort::Float(format) = self.sort(number) else {
+                panic!("only a number has an encoding");
+            };
+            Encoding {
+                name: self.text(name),
+                number: self.text(number),
+                format,
+            }
+        };
+        named.into_iter().map(encoding).collect()
     }
 
     /// The integer of `width` bits nearest to a number by `mode`.

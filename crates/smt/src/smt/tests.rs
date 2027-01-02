@@ -524,6 +524,7 @@ fn an_operation_names_a_long_argument_and_means_what_it_does_inline() {
     let mut proofs = Proofs::default();
     let terms = Terms::default();
     let word = |text: &str| terms.symbol(text, Sort::Bits(64));
+    let plain = |op, args: &[Term]| operation(&terms, op, args).expect("a known operation");
     let long =
         word("(bvadd (bvmul r0 #x9e3779b97f4a7c15) (bvxor r1 (bvlshr r2 #x0000000000000007)))");
     for op in [
@@ -537,18 +538,18 @@ fn an_operation_names_a_long_argument_and_means_what_it_does_inline() {
             proofs.predicate(name, &terms.text(named), &terms.text(inline));
         };
         let named = applied(&terms, op, &[long]);
-        let inline = operation(&terms, op, &[long]);
+        let inline = plain(op, &[long]);
         same(format!("{op:?} of a named argument"), named, inline);
         // A name inside the argument of another is the inner one's own.
         let outer = applied(&terms, op, &[named]);
-        let outer_inline = operation(&terms, op, &[inline]);
+        let outer_inline = plain(op, &[inline]);
         same(format!("{op:?} of itself"), outer, outer_inline);
     }
     let short = word("r0");
     let reversed = Operation::ReverseBits(8);
     assert_eq!(
         applied(&terms, reversed, &[short]),
-        operation(&terms, reversed, &[short])
+        plain(reversed, &[short])
     );
     proofs.check();
 }

@@ -2,9 +2,11 @@
 
 Symbolic execution treats selected inputs as bit vectors and asks an SMT solver for values
 that reach an address, produce a return value, or take a branch. It supports little-endian
-i386, x86-64 and AArch64. Install `z3` or `bitwuzla` on PATH, or set `VLK_SOLVER` to a
-command line such as `z3 -in` (arguments may be quoted; no shell is invoked). Other
-operations never start a solver.
+i386, x86-64 and AArch64. Install `bitwuzla` or `z3` on PATH, or better both:
+`bitwuzla` is usually faster with memory and floating point, `z3` with multiplications and
+hashes, and a question that one does not answer in a second goes to the other too.
+`VLK_SOLVER` names the only command line to run instead, such as `z3 -in` (arguments may be
+quoted; no shell is invoked). Other operations never start a solver.
 
 ## Reaching an address
 
@@ -81,19 +83,24 @@ diagnostics.
 `stepLimit` defaults to 100000 IR statements per path, `pathLimit` to 256 visited states,
 and `addressLimit` to eight values per symbolic address. Models, loops and recursion all
 charge the step budget. There is no wall-time budget, so an unresponsive solver can block.
-Branches are searched depth first, taken side first. Address values are enumerated in
-increasing unsigned order, each with its own successor, and a diagnostic reports when more
-exist. Concrete inputs are successive unsigned minima under the full path constraints, so
-they are consistent with each other.
+Branches are searched depth first, taken side first.
+
+A load whose possible addresses lie within 1024 bytes of each other, or number at most
+`addressLimit`, keeps one path, and so does a store with at most `addressLimit` addresses.
+Any other access, and every unknown jump or call target, has a successor for each address,
+lowest first. Where there are more than `addressLimit`, mapped addresses are preferred for
+an access and find addresses for a jump, and a diagnostic reports that some were left out.
+Concrete inputs are successive unsigned minima under the full path constraints, so they are
+consistent with each other.
 
 ## Supported code
 
 Scalar arithmetic, memory, conditional branches, internal calls and tail calls to function
 entries, and bounded jump-table indexes are supported; switches fork on each case and the
-default. A constant-table load keeps one path when its address range spans at most 256 bytes
-in one read-only section; other loads use bounded address enumeration. SIMD covers
-interleaving, widening, lane sums, lane addition, logical lane right shifts, narrowing,
-saturating packing and leading-zero counts; other SIMD operations stop with a diagnostic.
+default. Floating-point arithmetic, comparisons and conversions follow IEEE 754 in the
+solver. SIMD covers interleaving, widening, lane sums, lane addition, logical lane right
+shifts, narrowing, saturating packing and leading-zero counts; other SIMD operations stop
+with a diagnostic.
 
 Linux ELF `read`, `write`, `exit` and `exit_group` system calls use symbolic stdin and
 captured stdout; unknown numbers stop with a diagnostic.
@@ -113,12 +120,6 @@ name the import symbol, or the address, name and signature set behind each stati
   they can have.
 - Not modeled here: `sleep` and the clock functions, resource limits, `setlocale`, `getenv`,
   sockets, `qsort`, `bsearch` and `mprotect`.
-- A heap that is exhausted stops the path.
-- C++ streams, as in [emulation](EMULATION.md#input-and-output): word and line input keep
-  symbolic bytes, decimal input uses bounded accumulation, and output goes to `inputs.stdout`.
-- `rand`, `srand`, `time`, `signal` and `alarm` behave as in
-  [emulation](EMULATION.md#time-randomness-and-anti-analysis), except that a seed that is not
-  fixed gives symbolic random state, and no clock advances or signal arrives.
 - `antiAnalysis` answers imported `getppid`, `IsDebuggerPresent`, `ptrace(PTRACE_TRACEME)`
   and `prctl(PR_SET_DUMPABLE)`, also through `syscall()`. The first traced request succeeds by
   default; later ones fail.

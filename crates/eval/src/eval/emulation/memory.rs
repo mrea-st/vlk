@@ -381,6 +381,22 @@ impl<'a> Memory<'a> {
         }
     }
 
+    /// Where memory lies that can be read, or written.
+    pub(crate) fn places(&self, write: bool) -> Vec<(u64, u64)> {
+        let sections = Self::mappings(self.image).iter();
+        let sections = sections.filter(|section| {
+            section.loaded && section.size != 0 && !(write && self.protects(section))
+        });
+        sections
+            .map(|section| (section.vaddr, section.vaddr.saturating_add(section.size)))
+            .chain([
+                (self.heap_base, self.heap_end),
+                (self.tls_base, self.tls_end),
+                (self.stack_start, self.stack_end),
+            ])
+            .collect()
+    }
+
     fn mapping_at(&self, address: u64) -> Option<&'a Section> {
         Self::mappings(self.image).iter().rev().find(|section| {
             section.loaded && address >= section.vaddr && address - section.vaddr < section.size

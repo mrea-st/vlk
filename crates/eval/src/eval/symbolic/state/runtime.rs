@@ -35,7 +35,7 @@ impl State {
         let concrete = self
             .solver
             .borrow_mut()
-            .query(&self.constraints, None, Some(&seed))?;
+            .query(self.constraints.iter().map(String::as_str), Some(&seed))?;
         if let Some(value) = concrete {
             let other = format!("(not (= {seed} {}))", smt::constant(value));
             let unique = !self.possible(&other)?;

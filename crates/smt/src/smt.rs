@@ -6,7 +6,7 @@ use vlk_arch::arch::RegisterIndex;
 
 use vlk_ir::ir::{BinOp, Cond, Expr, LaneOp, Operation, Select, Stmt, StmtKind};
 
-use term::{Sort, Term, Terms};
+use term::{Encoding, Sort, Term, Terms};
 
 #[cfg(test)]
 mod agreement_tests;
@@ -128,8 +128,11 @@ pub struct Meaning {
 /// names first: an operation's term repeats its argument, for every bit in
 /// some, so one nested in another would grow by that factor each time.
 fn applied(t: &Terms, op: Operation, args: &[Term]) -> Term {
+    let operation = |args: &[Term]| {
+        operation(t, op, args).unwrap_or_else(|| panic!("unsupported SMT operation: {op:?}"))
+    };
     if args.iter().all(|&arg| t.is_short(arg, 64)) {
-        return operation(t, op, args);
+        return operation(args);
     }
     let bindings: Vec<(Term, Term)> = args
         .iter()
@@ -137,7 +140,7 @@ fn applied(t: &Terms, op: Operation, args: &[Term]) -> Term {
         .map(|(index, &arg)| (t.symbol(&format!("operand{index}"), t.sort(arg)), arg))
         .collect();
     let names: Vec<Term> = bindings.iter().map(|&(name, _)| name).collect();
-    t.bound(&bindings, operation(t, op, &names))
+    t.bound(&bindings, operation(&names))
 }
 
 /// The sum of `values`, added to zero one by one.
@@ -267,14 +270,23 @@ fn saturated(t: &Terms, op: &'static str, signed: bool, bits: u32, operands: [Te
     t.extract(held, 63, 0)
 }
 
-fn operation(t: &Terms, op: Operation, args: &[Term]) -> Term {
+/// Whether `op` on as many operands as it takes has a term.
+pub fn supports(op: Operation) -> bool {
+    let t = Terms::default();
+    let operand = |index| t.symbol(&format!("operand{index}"), Sort::Bits(64));
+    op.arity().is_some_and(|count| {
+        let args: Vec<Term> = (0..count).map(operand).collect();
+        count > 0 && operation(&t, op, &args).is_some()
+    })
+}
+
+fn operation(t: &Terms, op: Operation, args: &[Term]) -> Option<Term> {
     let a = args[0];
-    if let Some(result) =
-        floating::operation(t, op, args).or_else(|| integer::operation(t, op, args))
-    {
-        return result;
+    let known = floating::operation(t, op, args).or_else(|| integer::operation(t, op, args));
+    if known.is_some() {
+        return known;
     }
-    match op {
+    Some(match op {
         Operation::PopCount(bits) => set_bits(t, a, u32::from(bits)),
         Operation::Lanes(lane, bits) => {
             let bits = u32::from(bits);
@@ -305,8 +317,8 @@ fn operation(t: &Terms, op: Operation, args: &[Term]) -> Term {
             });
             t.low(sum(t, lanes), 2 * bits)
         }
-        _ => panic!("unsupported SMT operation: {op:?}"),
-    }
+        _ => return None,
+    })
 }
 
 pub fn value(expr: &Expr, registers: &BTreeMap<RegisterIndex, String>) -> Value {
@@ -321,15 +333,19 @@ pub fn memory_value(
     memory_value_resolved(expr, registers, memory, (64, false), &|_| None, &[])
 }
 
-pub fn resolved_value(expr: &Expr, operands: &[(&Expr, &str)]) -> Value {
-    memory_value_resolved(
-        expr,
-        &BTreeMap::new(),
-        "memory",
-        (64, false),
-        &|_| None,
-        operands,
-    )
+pub fn resolved_value(expr: &Expr, operands: &[(&Expr, &str)]) -> (Value, Vec<Encoding>) {
+    let t = Terms::with_named_encodings();
+    let resolved: Vec<(&Expr, Term)> = operands
+        .iter()
+        .map(|&(part, term)| (part, t.symbol(term, Sort::Bits(64))))
+        .collect();
+    let mut load = |_: &Expr, _, _| panic!("a load is an operand");
+    let meaning = read_meaning(&t, expr, &BTreeMap::new(), &mut load, &resolved);
+    let value = Value {
+        term: t.text(meaning.term),
+        defined: t.text(meaning.defined),
+    };
+    (value, t.encodings())
 }
 
 /// The value of `expr` on a target with pointers of `pointer_bits` bits, with memory
