@@ -255,9 +255,9 @@ int32_t abi_indirect_make(struct S_abi_indirect_make_s1 *a0, uint32_t a1, uint32
     v1->f_4 = v4;
     v1->f_c = v11 ^ v13;
     v1->f_8 = v6 ^ v14;
-    uint32_t v15 = v9 - v6;
-    v1->f_10 = v15;
-    v1->f_14 = v10 - v11 - (v15 + v6 < v6);
+    uint32_t v7 = v9 - v6;
+    v1->f_10 = v7;
+    v1->f_14 = v10 - v11 - (v7 + v6 < v6);
     return (uintptr_t)v1;
 }
 

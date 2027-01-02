@@ -50,11 +50,10 @@ int (*pick_op(int which))(int) {
 /* vlk pseudo-C: apply_table @ 0x111fc */
 int apply_table(unsigned int index, int x) {
     int32_t v1 = index % 3;
-    int32_t v2 = x;
     if (v1 != 1) {
-        return twice(v2);
+        return twice(x);
     }
-    return square(v2);
+    return square(x);
 }
 
 == 0x11222 apply_pointer

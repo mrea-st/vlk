@@ -28,10 +28,10 @@ void __wasm_call_ctors(void) {
 == 0x1000001d3 average
 -- decompile
 /* vlk pseudo-C: average @ 0x1000001d3 */
-double average(uint32_t a0, int32_t a1) {
+double average(double *a0, int32_t a1) {
     double v2 = 0.0;
     for (int32_t i = 0; i < a1; i++) {
-        v2 = *(double *)((a0 + ((uint64_t)i << 3)) & 0xffffffff) + v2;
+        v2 = a0[i] + v2;
     }
     if (a1 <= 0) {
         return 0.0;

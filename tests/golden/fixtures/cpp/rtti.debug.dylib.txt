@@ -205,9 +205,9 @@ void *Single___Single_724(void *a0) {
 == 0x728 Single::~Single()
 -- decompile
 /* vlk pseudo-C: Single::~Single() @ 0x728 */
-int64_t Single___Single_728(int64_t a0) {
-    Single___Single_724((void *)a0);
-    operator_delete_6d0(a0, 16);
+void *Single___Single_728(void *a0) {
+    Single___Single_724(a0);
+    operator_delete_6d0((uintptr_t)a0, 16);
     return a0;
 }
 
@@ -293,8 +293,8 @@ int32_t Multiple__other(uint32_t *a0) {
 == 0x7c4 non-virtual thunk to Multiple::other() const
 -- decompile
 /* vlk pseudo-C: non-virtual thunk to Multiple::other() const @ 0x7c4 */
-int32_t non_virtual_thunk_to_Multiple__other(uint64_t a0) {
-    return Multiple__other((uint32_t *)(a0 - 16));
+int32_t non_virtual_thunk_to_Multiple__other(void *a0) {
+    return Multiple__other(a0 - 0x10);
 }
 
 == 0x7cc Multiple::~Multiple()
@@ -498,22 +498,22 @@ int64_t catch_many(int64_t a0) {
     return imported_value(a0);
 /* landing pad: an exception thrown by a call at 0x9cc-0x9d0 arrives here */
 L_9dc:;
-    void *v7 = vlk_exception_value();
+    void *v2 = vlk_exception_value();
     int32_t v3 = vlk_exception_selector();
     if (v3 == 3) {
-        v4 = __cxa_begin_catch(v7);
+        v4 = __cxa_begin_catch(v2);
         v5 = 1;
     } else {
-        v4 = __cxa_begin_catch(v7);
+        v4 = __cxa_begin_catch(v2);
         if (v3 != 2) {
             __cxa_end_catch();
             return 0xffffffff;
         }
         v5 = 2;
     }
-    uint32_t v9 = *v4 + v5;
+    uint32_t v8 = *v4 + v5;
     __cxa_end_catch();
-    return v9;
+    return v8;
 }
 
 == 0xa20 _catch_nested
@@ -528,37 +528,37 @@ L_9dc:;
    Exception dispatch is described by unwind metadata. */
 /* vlk pseudo-C: _catch_nested @ 0xa20 */
 int64_t catch_nested(int64_t a0) {
-    int64_t v10;
+    int64_t v9;
 
     return imported_value(a0);
 /* landing pad: an exception thrown by a call at 0xa2c-0xa30 arrives here */
 L_a3c:;
     int32_t v2 = vlk_exception_selector();
-    void *v9 = vlk_exception_value();
+    void *v3 = vlk_exception_value();
     if (v2 == 2) {
-        uint32_t *v4 = __cxa_begin_catch(v9);
-        v10 = imported_value(*v4);
+        uint32_t *v4 = __cxa_begin_catch(v3);
+        v9 = imported_value(*v4);
     } else {
         if (v2 != 1) {
-            _Unwind_Resume(v9);
+            _Unwind_Resume(v3);
         }
-        uint32_t *v8 = __cxa_begin_catch(v9);
-        v10 = *v8 + 3;
+        uint32_t *v8 = __cxa_begin_catch(v3);
+        v9 = *v8 + 3;
     }
     __cxa_end_catch();
-    return v10;
+    return v9;
 /* landing pad: an exception thrown by a call at 0xa58-0xa5c arrives here */
 L_a64:;
-    int32_t v11 = vlk_exception_selector();
-    void *v12 = vlk_exception_value();
+    int32_t v10 = vlk_exception_selector();
+    void *v11 = vlk_exception_value();
     __cxa_end_catch();
-    if (v11 != 1) {
-        _Unwind_Resume(v12);
+    if (v10 != 1) {
+        _Unwind_Resume(v11);
     }
-    uint32_t *v13 = __cxa_begin_catch(v12);
-    uint32_t v14 = *v13 + 3;
+    uint32_t *v12 = __cxa_begin_catch(v11);
+    uint32_t v13 = *v12 + 3;
     __cxa_end_catch();
-    return v14;
+    return v13;
 }
 
 == 0xa98 _catch_cleanup
@@ -571,9 +571,9 @@ int32_t catch_cleanup(int64_t a0) {
     _Alignas(16) uint8_t local_0[0x10]; /* [sp-30] */
 
     Single__Single_6f4((struct S_Root__Root_6a0_a0 *)(local_0), a0);
-    int32_t v4 = imported_value((int64_t)(uint32_t)Single__value((uint32_t *)(local_0)));
+    int32_t v2 = imported_value((int64_t)(uint32_t)Single__value((uint32_t *)(local_0)));
     Single___Single_724(local_0);
-    return v4;
+    return v2;
 /* landing pad: an exception thrown by a call at 0xabc-0xac0 arrives here */
 L_ae0:
     Single___Single_724(local_0);

@@ -34,11 +34,11 @@ int32_t reversed(uint32_t *a0, uint32_t a1) {
         --v7;
         v3[v8] = v9;
     }
-    uint32_t v15 = 0;
+    uint32_t v10 = 0;
     int32_t v11 = 0;
-    while (a1 != v15) {
-        uint64_t v12 = v15;
-        ++v15;
+    while (a1 != v10) {
+        uint64_t v12 = v10;
+        ++v10;
         v11 = (uint32_t)v11 * 3 + v3[v12];
     }
     return v11;
@@ -50,17 +50,16 @@ int32_t reversed(uint32_t *a0, uint32_t a1) {
 -- decompile
 /* vlk pseudo-C: either @ 0xf0 */
 /* ref: 0x2000 .extern */
-/* struct: a0 +0x0:uint8_t */
-int32_t either(int64_t a0, uint64_t a1) {
+int32_t either(uint8_t *a0, uint64_t a1) {
     void *v4 = &__stack_chk_guard;
-    uint8_t *v3 = (uint8_t *)a0;
+    uint8_t *v3 = a0;
     if (a1 <= 255) {
         v4 = 0;
         v3 = __builtin_alloca(a1 + 0x10 & 0xfff0);
     }
     *v3 = 1;
-    uint32_t v8 = /* unknown call arguments */ fill(v3, a1, v4, 0);
-    return *v3 + v8;
+    uint32_t v10 = /* unknown call arguments */ fill(v3, a1, v4, 0);
+    return *v3 + v10;
 }
 -- references
 0x2000 .extern
@@ -85,9 +84,9 @@ int32_t scoped(uint64_t a0, int64_t a1) {
     int64_t v2 = v7 & 0xffffffffffff0000;
     int64_t v12 = v7 & 0xfffffffffffffff0 & 0xffff;
     int64_t v3 = (uintptr_t)__builtin_alloca((int64_t)((uint64_t)v2 + v12));
-    uint32_t v17 = /* unknown call arguments */ fill(v3, a0, v12, &__stack_chk_guard, v2);
+    uint32_t v15 = /* unknown call arguments */ fill(v3, a0, v12, &__stack_chk_guard, v2);
     int64_t v6 = (uintptr_t)__builtin_alloca((int64_t)((uint64_t)a1 + 0x10) & 0xfffffffffffffff0);
-    return (uint32_t)/* unknown call arguments */ fill(v6, a1) + v17;
+    return (uint32_t)/* unknown call arguments */ fill(v6, a1) + v15;
 }
 -- references
 0x2000 .extern
@@ -103,8 +102,8 @@ int32_t aligned(int64_t a0) {
     int64_t v2 = v6 & 0xffffffffffff0000;
     int64_t v10 = v6 & 0xfffffffffffffff0 & 0xffff;
     uint64_t v3 = (uintptr_t)__builtin_alloca((int64_t)((uint64_t)v2 + v10));
-    uint32_t v5 = fill((uintptr_t)(local_0) & 0xffffffffffffffc0, 64, v10, v2, 0);
-    return v5 + (uint32_t)/* unknown call arguments */ fill(v3 + 15 & 0xffffffffffffffc0, a0);
+    uint32_t v12 = fill((uintptr_t)(local_0) & 0xffffffffffffffc0, 64, v10, v2, 0);
+    return v12 + (uint32_t)/* unknown call arguments */ fill(v3 + 15 & 0xffffffffffffffc0, a0);
 }
 -- references
 0x2000 .extern

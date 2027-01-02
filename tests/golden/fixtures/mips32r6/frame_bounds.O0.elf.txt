@@ -10,8 +10,8 @@ struct S_frame_bounds_s1 { uint32_t f_0; uint32_t f_4; };
 -- decompile
 /* vlk pseudo-C: frame_bounds @ 0x20150 */
 unsigned long long frame_bounds(unsigned long long seed) {
-    uintptr_t v18;
-    uintptr_t v20;
+    uintptr_t v7;
+    uintptr_t v13;
     uint32_t local_0; /* [sp-c] */
     uint32_t local_1; /* [sp-10] */
     uint8_t *local_2; /* [sp-214] */
@@ -30,27 +30,27 @@ unsigned long long frame_bounds(unsigned long long seed) {
         v2->f_4 = local_0;
         v2->f_0 = v1;
         uint32_t v3 = local_1;
-        uint32_t v16 = ((uint64_t)v3 * 0x19660d >> 32) + local_0 * 0x19660d;
+        uint32_t v4 = ((uint64_t)v3 * 0x19660d >> 32) + local_0 * 0x19660d;
         uint32_t v5 = v3 * 0x19660d;
-        uint32_t v17 = v5 + 0x3c6ef35f;
-        local_1 = v17;
-        local_0 = v16 + (v17 < v5);
-        v18 = (uintptr_t)local_2;
-        local_4 = (uint8_t *)v18;
-        local_2 = (uint8_t *)(v18 + 8);
-    } while ((uint32_t)(v18 + 8) != (uint32_t)(uintptr_t)(values + 0x40));
+        uint32_t v6 = v5 + 0x3c6ef35f;
+        local_1 = v6;
+        local_0 = v4 + (v6 < v5);
+        v7 = (uintptr_t)local_2;
+        local_4 = (uint8_t *)v7;
+        local_2 = (uint8_t *)(v7 + 8);
+    } while ((uint32_t)(v7 + 8) != (uint32_t)(uintptr_t)(values + 0x40));
     local_5 = 0;
     local_6 = 0;
     local_2 = (uint8_t *)&values;
     do {
         struct S_frame_bounds_s1 *v10 = (struct S_frame_bounds_s1 *)local_2;
-        int32_t v19 = v10->f_4;
+        int32_t v11 = v10->f_4;
         int32_t v12 = v10->f_0;
-        local_5 ^= v19;
+        local_5 ^= v11;
         local_6 ^= v12;
-        v20 = (uintptr_t)local_2;
-        local_7 = (uint8_t *)v20;
-        local_2 = (uint8_t *)(v20 + 8);
-    } while ((uint32_t)(v20 + 8) != (uint32_t)(uintptr_t)(values + 0x40));
+        v13 = (uintptr_t)local_2;
+        local_7 = (uint8_t *)v13;
+        local_2 = (uint8_t *)(v13 + 8);
+    } while ((uint32_t)(v13 + 8) != (uint32_t)(uintptr_t)(values + 0x40));
     return local_6 | (uint64_t)local_5 << 32;
 }

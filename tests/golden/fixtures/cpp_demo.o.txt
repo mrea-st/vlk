@@ -27,6 +27,6 @@ int32_t ns__mul(uint32_t a0, uint32_t a1) {
 -- decompile
 /* vlk pseudo-C: use(int) @ 0x10 */
 int32_t use(int32_t a0) {
-    int32_t v4 = ns__add(a0, (uint32_t)ns__mul(a0, 2));
-    return v4;
+    int32_t v3 = ns__add(a0, (uint32_t)ns__mul(a0, 2));
+    return v3;
 }

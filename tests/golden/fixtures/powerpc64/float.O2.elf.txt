@@ -51,9 +51,9 @@ double average(const double *values, int n) {
     }
     const double *v9 = values + (v4 - 0x1);
     do {
-        double v11 = v9[1];
+        double v10 = v9[1];
         ++v9;
-        v3 = v3 + v11;
+        v3 = v3 + v10;
         --v2;
     } while (v2 != 0);
     return v3 / (uint64_t)(uint32_t)n;

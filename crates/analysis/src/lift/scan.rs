@@ -26,8 +26,8 @@ impl Scan for X86 {
         entries::called(image, entries)
     }
 
-    fn function_starts(&self, _: &Image, bytes: &[u8], base: u64) -> Vec<u64> {
-        x86::function_starts(bytes, base, self.0)
+    fn function_starts(&self, image: &Image, bytes: &[u8], base: u64) -> Vec<u64> {
+        x86::function_starts(bytes, base, self.0, &image.functions)
     }
 
     fn opens(&self, bytes: &[u8]) -> bool {

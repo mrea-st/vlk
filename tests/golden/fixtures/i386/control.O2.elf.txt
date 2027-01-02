@@ -47,9 +47,9 @@ static inline uint64_t vlk_greater_lanes32(uint64_t a, uint64_t b) {
 -- decompile
 /* vlk pseudo-C: matrix_trace @ 0x401200 */
 int matrix_trace(const int *m, int n) {
-    uint32_t v17;
-    uint32_t v18;
+    uint32_t v8;
     uint32_t j_2;
+    uint32_t v17;
 
     int32_t v1 = n;
     if (v1 <= 0) {
@@ -66,11 +66,11 @@ int matrix_trace(const int *m, int n) {
         if ((uint32_t)v1 >= 4) {
             uint32_t j = 0;
             do {
-                v17 = j;
+                v8 = j;
                 if (v5 == j) {
                     v6 += v7[v5];
                 }
-                j = v17 + 1;
+                j = v8 + 1;
                 if (v5 == j) {
                     v6 += v7[v5];
                 }
@@ -87,14 +87,14 @@ int matrix_trace(const int *m, int n) {
             if (v2 == 0) {
                 goto L_401240;
             }
-            v17 += 4;
+            v8 += 4;
         } else {
-            v17 = 0;
+            v8 = 0;
         }
-        v18 = v17 + v16;
+        v17 = v8 + v16;
         j_2 = 0;
         do {
-            if (v18 == j_2) {
+            if (v17 == j_2) {
                 v6 += v7[v5];
             }
             --j_2;

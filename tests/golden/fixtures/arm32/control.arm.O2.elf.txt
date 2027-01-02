@@ -165,10 +165,10 @@ int skip_negatives(const int *p, int n) {
     const int *v10 = p + (int32_t)v1;
     uint32_t v11 = n - v1;
     do {
-        int32_t v13 = *v10;
+        int32_t v12 = *v10;
         ++v10;
         --v11;
-        v2 += v13 & (v13 >> 31 ^ 0xffffffff);
+        v2 += v12 & (v12 >> 31 ^ 0xffffffff);
     } while (v11 != 0);
     return v2;
 }

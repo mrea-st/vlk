@@ -75,7 +75,7 @@ int32_t sub_105e0(int32_t a0) {
 -- decompile
 /* vlk pseudo-C: copy @ 0x10610 */
 int32_t copy(void *dst, const char *s) {
-    uint64_t len = strlen(s);
+    size_t len = strlen(s);
     memcpy(dst, s, len + 1);
     return sub_10510(dst, 1);
 }

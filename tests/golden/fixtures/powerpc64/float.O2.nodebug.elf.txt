@@ -51,9 +51,9 @@ double average(double *a0, int32_t a1) {
     }
     double *v9 = a0 + (v4 - 0x1);
     do {
-        double v11 = v9[1];
+        double v10 = v9[1];
         ++v9;
-        v3 = v3 + v11;
+        v3 = v3 + v10;
         --v2;
     } while (v2 != 0);
     return v3 / (uint64_t)(uint32_t)a1;

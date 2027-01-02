@@ -10,10 +10,10 @@ struct S_frame_bounds_s1 { uint32_t f_0; uint32_t f_4; };
 -- decompile
 /* vlk pseudo-C: frame_bounds @ 0x10010108 */
 unsigned long long frame_bounds(unsigned long long seed) {
+    uintptr_t v7;
     int32_t v9;
-    uintptr_t v14;
-    int32_t v15;
-    uintptr_t v16;
+    int32_t v11;
+    uintptr_t v13;
     uint32_t local_0; /* [sp-c] */
     uint32_t local_1; /* [sp-10] */
     uint8_t *local_2; /* [sp-214] */
@@ -33,9 +33,9 @@ unsigned long long frame_bounds(unsigned long long seed) {
         uint32_t v5 = v3 * 0x19660d;
         local_0 = v5 + 0x3c6ef35f;
         local_1 = ((uint64_t)v3 * 0x19660d >> 32) + local_1 * 0x19660d + (v5 > 0xc3910ca0);
-        v14 = (uintptr_t)local_2;
-        local_2 = (uint8_t *)(v14 + 8);
-    } while ((uint32_t)(v14 + 8) != (uint32_t)(uintptr_t)(values + 0x40));
+        v7 = (uintptr_t)local_2;
+        local_2 = (uint8_t *)(v7 + 8);
+    } while ((uint32_t)(v7 + 8) != (uint32_t)(uintptr_t)(values + 0x40));
     local_4 = 0;
     local_5 = 0;
     local_2 = (uint8_t *)&values;
@@ -43,11 +43,11 @@ unsigned long long frame_bounds(unsigned long long seed) {
         struct S_frame_bounds_s1 *v8 = (struct S_frame_bounds_s1 *)local_2;
         v9 = v8->f_4;
         int32_t v10 = v8->f_0;
-        v15 = local_4;
-        local_4 = v15 ^ v9;
+        v11 = local_4;
+        local_4 = v11 ^ v9;
         local_5 ^= v10;
-        v16 = (uintptr_t)local_2;
-        local_2 = (uint8_t *)(v16 + 8);
-    } while ((uint32_t)(v16 + 8) != (uint32_t)(uintptr_t)(values + 0x40));
-    return (uint32_t)v15 ^ (uint32_t)v9 | (uint64_t)local_5 << 32;
+        v13 = (uintptr_t)local_2;
+        local_2 = (uint8_t *)(v13 + 8);
+    } while ((uint32_t)(v13 + 8) != (uint32_t)(uintptr_t)(values + 0x40));
+    return (uint32_t)v11 ^ (uint32_t)v9 | (uint64_t)local_5 << 32;
 }

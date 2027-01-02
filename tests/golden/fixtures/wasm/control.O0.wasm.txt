@@ -20,12 +20,12 @@ void __wasm_call_ctors(void) {
 == 0x1000001f3 matrix_trace
 -- decompile
 /* vlk pseudo-C: matrix_trace @ 0x1000001f3 */
-int32_t matrix_trace(uint32_t a0, int32_t a1) {
+int32_t matrix_trace(uint32_t *a0, int32_t a1) {
     int32_t result = 0;
     for (int32_t i = 0; i < a1; i++) {
         for (int32_t j = 0; j < a1; j++) {
             if (i == j) {
-                result += *(uint32_t *)(uintptr_t)(a0 + (((uint32_t)i * a1 + j) << 2));
+                result += a0[(int32_t)((uint32_t)i * a1 + j)];
             }
         }
     }

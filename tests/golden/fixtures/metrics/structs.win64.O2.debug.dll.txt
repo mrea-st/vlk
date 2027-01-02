@@ -70,12 +70,12 @@ int32_t record_total(struct record *items, int n) {
         v4 = 0;
     }
     int64_t v8 = (uintptr_t)&items[v3].count;
-    uint8_t v11 = v2 * 12;
+    uint8_t v9 = v2 * 12;
     int64_t i = 0;
     do {
         v4 += *(int16_t *)((uint64_t)v8 + i) * *(uint32_t *)((uint64_t)v8 + i - 0x4);
         i += 12ULL;
-    } while (v11 != i);
+    } while (v9 != i);
     return v4;
 }
 

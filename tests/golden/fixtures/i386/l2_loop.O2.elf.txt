@@ -14,7 +14,7 @@ extern volatile int sink; /* address: 0x4023e0 */
 /* vlk pseudo-C: sum_while @ 0x4011a0 */
 /* ref: 0x4023e0 .bss */
 int sum_while(int n) {
-    uint32_t v19;
+    uint32_t v13;
 
     int32_t v1 = n;
     if (v1 <= 0) {
@@ -30,22 +30,22 @@ int sum_while(int n) {
         do {
             uint32_t v7 = v3 + v4;
             sink = v4 + v3 - 7;
-            uint32_t v15 = v3 + v7 - 7;
+            uint32_t v8 = v3 + v7 - 7;
             sink = v3 + v7 - 13;
-            uint32_t v16 = v3 + v15 - 6;
-            sink = v3 + v15 - 11;
-            uint32_t v17 = v3 + v16 - 5;
-            sink = v3 + v16 - 9;
-            uint32_t v18 = v3 + v17 - 4;
-            sink = v3 + v17 - 7;
-            v4 = v3 + v18 - 3;
-            sink = v3 + v18 - 5;
+            uint32_t v9 = v3 + v8 - 6;
+            sink = v3 + v8 - 11;
+            uint32_t v10 = v3 + v9 - 5;
+            sink = v3 + v9 - 9;
+            uint32_t v11 = v3 + v10 - 4;
+            sink = v3 + v10 - 7;
+            v4 = v3 + v11 - 3;
+            sink = v3 + v11 - 5;
             sink = v3 + v4 - 3;
             v4 = v3 + (v3 + v4 - 2) - 1;
             sink = v4;
-            v19 = v14 + v3 + 8;
+            v13 = v14 + v3 + 8;
             v3 += 8;
-        } while (v19 != 7);
+        } while (v13 != 7);
         if (v2 == 0) {
             return v4;
         }
@@ -74,7 +74,7 @@ int count_down(int n) {
     uint32_t v3 = v2 & 0x7;
     uint32_t v4 = 0;
     if (v1 >= 8) {
-        uint32_t v9 = -(v2 & 0xfffffff8);
+        uint32_t v5 = -(v2 & 0xfffffff8);
         v4 = 4;
         do {
             sink = v4 - 3;
@@ -85,7 +85,7 @@ int count_down(int n) {
             sink = v4 + 2;
             sink = v4 + 3;
             sink = v4 + 4;
-            v7 = v9 + v4 + 8;
+            v7 = v5 + v4 + 8;
             v4 += 8;
         } while (v7 != 4);
         if (v3 == 0) {

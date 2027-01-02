@@ -60,23 +60,22 @@ int sum_while(int n) {
 /* vlk pseudo-C: count_down @ 0x10010330 */
 /* ref: 0x10030560 .bss */
 int count_down(int n) {
-    int32_t v1 = n;
     uint32_t v2 = 0;
-    uint32_t v3 = (v1 > 1 ? v1 : 1);
+    uint32_t v3 = (n > 1 ? n : 1);
     uint32_t v4 = v3 & 0x7;
-    if (v1 >= 8) {
+    if (n >= 8) {
         uint64_t v5 = (((v3 & 0x7ffffff8) - 8) >> 3) + 1;
-        uint32_t v9 = 4;
+        uint32_t v6 = 4;
         while (v5 != 0) {
-            sink = v9 - 3;
-            sink = v9 - 2;
-            sink = v9 - 1;
-            sink = v9;
-            sink = v9 + 1;
-            sink = v9 + 2;
-            sink = v9 + 3;
-            v2 = v9 + 4;
-            v9 += 8;
+            sink = v6 - 3;
+            sink = v6 - 2;
+            sink = v6 - 1;
+            sink = v6;
+            sink = v6 + 1;
+            sink = v6 + 2;
+            sink = v6 + 3;
+            v2 = v6 + 4;
+            v6 += 8;
             sink = v2;
             --v5;
         }
@@ -84,10 +83,10 @@ int count_down(int n) {
             return v3;
         }
     }
-    uint32_t v10 = v2 + 1;
+    uint32_t v7 = v2 + 1;
     for (uint64_t i = (uint64_t)(v4 - 1) + 1; i != 0; i--) {
-        sink = v10;
-        ++v10;
+        sink = v7;
+        ++v7;
     }
     return v3;
 }

@@ -788,16 +788,18 @@ fn settle(
         };
         let (mut found, kinds, seen) =
             compute(program, addr, &lookup, None, /* with_clobbers */ true);
-        let kinds = merge_kinds(kinds_by_name(image, addr), kinds);
+        let mut kinds =
+            FxHashMap::from_iter([(addr, merge_kinds(kinds_by_name(image, addr), kinds))]);
         found = merge(initial, found, crate::lift::convention_of(program, addr));
         if let Some(seen) = seen {
+            hand_on_kinds(program, [(addr, &seen)], &mut kinds);
             found.returned = seen
                 .left(program, addr, &found)
                 .joined(word, |target| outside(target).unwrap_or_default().returned);
             found.writes_only_frame =
                 super::constant_spills::writes_only_frame(program, addr, &seen.blocks);
         }
-        return Ok(FxHashMap::from_iter([(addr, (found, kinds))]));
+        return Ok(FxHashMap::from_iter([(addr, (found, kinds[&addr]))]));
     }
     let mut cycle = Cycle::of(part, recursive, edges);
     // Settle register changes before recovering arguments across calls in
@@ -865,6 +867,11 @@ fn settle(
             current.insert(*addr, merged);
         }
     }
+    hand_on_kinds(
+        program,
+        seen.iter().map(|(addr, seen)| (*addr, seen)),
+        &mut kinds,
+    );
     for (addr, clobbers) in clobbers {
         current.get_mut(&addr).expect("a member").clobbers = clobbers;
     }
@@ -1105,6 +1112,65 @@ fn clobbers_of(program: &Program, addr: u64, blocks: &[Block]) -> Option<Registe
         return super::clobbers::clobbers(blocks, convention, sp).map(|found| found.union(kept));
     }
     super::clobbers::clobbers(&without_stack_growth(image, addr, blocks), convention, sp)
+}
+
+/// Adds to the `kinds` of a part what its functions hand on to others that take a pointer or
+/// text there. In a cycle that goes on until nothing is new.
+fn hand_on_kinds<'s>(
+    program: &Program,
+    members: impl IntoIterator<Item = (u64, &'s CachedSignature)>,
+    kinds: &mut FxHashMap<u64, ParameterKinds>,
+) {
+    let facts = program.facts();
+    let isa = program.image().isa;
+    let mut links = Vec::new();
+    for (addr, seen) in members {
+        if super::runtime::declaration(program, addr).is_some() {
+            continue;
+        }
+        let shown = body_shown::of(program, addr).unwrap_or_default();
+        let positions = |callee: u64| match kinds.contains_key(&callee) {
+            true => u32::MAX,
+            false if !shown.callees.contains(callee) => 0,
+            false => facts
+                .parameter_kinds
+                .get(callee)
+                .map_or(0, |kinds| kinds.pointers),
+        };
+        let registers = crate::lift::convention_of(program, addr).arguments();
+        for handed in
+            signature::handed_on_untyped(&seen.blocks, isa, &seen.signature.params, &positions)
+        {
+            let place = registers
+                .iter()
+                .position(|register| *register == handed.param);
+            links.extend(
+                place
+                    .filter(|place| *place < 32)
+                    .map(|place| (addr, place, handed)),
+            );
+        }
+    }
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for (addr, place, handed) in &links {
+            let Some(taken) = (kinds.get(&handed.callee).copied())
+                .or_else(|| facts.parameter_kinds.get(handed.callee))
+            else {
+                continue;
+            };
+            let bit = |kind: u32| (kind >> handed.position & 1) << place;
+            let known = kinds[addr];
+            let told = ParameterKinds {
+                pointers: known.pointers | bit(taken.pointers),
+                strings: known.strings | bit(taken.strings),
+                ..known
+            };
+            changed |= told != known;
+            kinds.insert(*addr, told);
+        }
+    }
 }
 
 fn merge_kinds(current: ParameterKinds, next: ParameterKinds) -> ParameterKinds {

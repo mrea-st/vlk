@@ -983,7 +983,7 @@ impl Operation {
             Operation::WideDivide { .. } => 3,
             Operation::Extended(op) => match op {
                 ExtendedOp::IntegerSignificand | ExtendedOp::IntegerTop => 1,
-                ExtendedOp::ToInteger { .. } => 2,
+                ExtendedOp::ToInteger { .. } | ExtendedOp::Class => 2,
                 ExtendedOp::Significand(op) | ExtendedOp::Top(op) => 2 * op.values(),
                 _ => 4,
             },

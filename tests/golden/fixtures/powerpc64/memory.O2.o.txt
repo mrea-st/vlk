@@ -102,29 +102,29 @@ int64_t copy_bytes(uint64_t *result, uint64_t *a1, uint64_t a2) {
         }
     }
 L_10108:;
-    uint64_t v37 = a2 & 0x7;
-    uint64_t v1 = v2;
-    if (v37 != 0) {
-        int64_t v38 = v2 - 1;
-        uint8_t *v28 = (uint8_t *)a1 + v38;
-        uint8_t *v29 = (uint8_t *)result + v38;
-        v1 = v2;
-        while (v37 != 0) {
+    uint64_t v24 = a2 & 0x7;
+    uint64_t v25 = v2;
+    if (v24 != 0) {
+        int64_t v26 = v2 - 1;
+        uint8_t *v28 = (uint8_t *)a1 + v26;
+        uint8_t *v29 = (uint8_t *)result + v26;
+        v25 = v2;
+        while (v24 != 0) {
             uint8_t v30 = v28[1];
             ++v28;
-            ++v1;
+            ++v25;
             v29[1] = v30;
             ++v29;
-            --v37;
+            --v24;
         }
     }
     if (v2 - a2 > -8) {
         return (uintptr_t)result;
     }
-    int64_t v39 = v1 - 8;
-    uint8_t *v32 = (uint8_t *)a1 + v39;
-    result = (uint64_t *)((uint8_t *)result + v39);
-    for (uint64_t i_2 = ((a2 - v1 - 0x8) >> 3) + 1; i_2 != 0; i_2--) {
+    int64_t v31 = v25 - 8;
+    uint8_t *v32 = (uint8_t *)a1 + v31;
+    result = (uint64_t *)((uint8_t *)result + v31);
+    for (uint64_t i_2 = ((a2 - v25 - 0x8) >> 3) + 1; i_2 != 0; i_2--) {
         uint8_t v34 = v32[8];
         v32 += 0x8;
         *(uint8_t *)(result + 0x1) = v34;

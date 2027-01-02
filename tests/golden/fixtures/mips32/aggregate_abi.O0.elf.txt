@@ -49,8 +49,8 @@ struct abi_pair abi_pair_adjust(struct abi_pair value, unsigned long long tail) 
     uint32_t v3 = value_bits + (uint32_t)tail;
     __builtin_memcpy(result_address, &(uint32_t){v3}, 4);
     __builtin_memcpy(result_address + 0x4, &(uint32_t){v2 + (v3 < value_bits)}, 4);
-    int32_t v12 = v7 ^ v8;
-    __builtin_memcpy(result_address + 0xc, &(uint32_t){v12}, 4);
+    int32_t v5 = v7 ^ v8;
+    __builtin_memcpy(result_address + 0xc, &(uint32_t){v5}, 4);
     __builtin_memcpy(result_address + 0x8, &(uint32_t){v6 ^ v9}, 4);
     return result;
 }
@@ -213,11 +213,11 @@ struct abi_triple abi_indirect_make(struct abi_pair value, unsigned long long de
     __builtin_memcpy(result_address + 0x4, &(uint32_t){v2 + (v3 < value_bits)}, 4);
     __builtin_memcpy(result_address + 0xc, &(uint32_t){v10 ^ v11}, 4);
     __builtin_memcpy(result_address + 0x8, &(uint32_t){v6 ^ v12}, 4);
-    uint32_t v15 = value_bits;
-    uint32_t v16 = value_bits_2 - v10 - (v15 < v6);
-    int32_t v17 = v15 - v6;
-    __builtin_memcpy(result_address + 0x10, &(uint32_t){v17}, 4);
-    __builtin_memcpy(result_address + 0x14, &(uint32_t){v16}, 4);
+    uint32_t v5 = value_bits;
+    uint32_t v7 = value_bits_2 - v10 - (v5 < v6);
+    int32_t v15 = v5 - v6;
+    __builtin_memcpy(result_address + 0x10, &(uint32_t){v15}, 4);
+    __builtin_memcpy(result_address + 0x14, &(uint32_t){v7}, 4);
     return result;
 }
 

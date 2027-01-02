@@ -287,6 +287,42 @@ fn a_call_through_a_variable_asks_the_function_it_holds_first() {
     }
 }
 
+/// Two functions that call each other and only hand a pointer on know it as one from the
+/// function that reads through it.
+#[test]
+fn a_pointer_handed_on_around_a_cycle_is_one_for_each_function() {
+    // 0: sub x1, x1, #1; b 0x10; 0x10: cbz x1, 0x18; b 0; b 0x20; 0x20: ldrb w0, [x0]; ret
+    let words = [
+        0xd100_0421,
+        0x1400_0003,
+        0,
+        0,
+        0xb400_0041,
+        0x17ff_fffb,
+        0x1400_0002,
+        0,
+        0x3940_0000,
+        0xd65f_03c0,
+    ];
+    let mut image = image(&words);
+    for (addr, size) in [(0, 8), (0x10, 0xc), (0x20, 8)] {
+        let function = Function {
+            addr,
+            size: Some(size),
+            ..image.functions[&0].clone()
+        };
+        image.functions.insert(addr, function);
+    }
+    let program = vlk_program::program::Program::new(image);
+    for addr in [0, 0x10, 0x20] {
+        assert_eq!(
+            super::parameter_kinds(&program, addr).pointers,
+            1,
+            "{addr:#x}"
+        );
+    }
+}
+
 #[test]
 fn landing_pads_of_an_extent_are_those_a_scan_of_all_finds() {
     let mut image = image(&[0xd65f03c0]);

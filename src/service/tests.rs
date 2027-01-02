@@ -1031,7 +1031,7 @@ fn every_kind_of_variable_keeps_its_name() {
     let directory = root.join(format!("target/kept-names-{}", std::process::id()));
     std::fs::create_dir_all(&directory).unwrap();
     for (file, addr, variables) in [
-        ("library_types_gcc", 0x1450, &["v7"][..]),
+        ("library_types_gcc", 0x1450, &["v4"][..]),
         ("arm32/neon_float.arm.O2.elf", 0x2_0218, &["vector"]),
         ("i386/aggregate_abi.O2.elf", 0x40_1260, &["a0", "a1"]),
     ] {

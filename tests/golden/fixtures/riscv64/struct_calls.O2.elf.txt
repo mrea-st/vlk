@@ -75,15 +75,15 @@ int state_step(struct state *s, int flush) {
         return v4;
     }
     state_tally(s, s->window[s->position]);
-    uint64_t v6 = (int64_t)(int32_t)s->position + 1;
+    uint64_t v5 = (int64_t)(int32_t)s->position + 1;
     --s->lookahead;
-    s->position = v6;
+    s->position = v5;
     s->bits = s->level & 0x1 | s->bits << 1;
     if (s->start < 0) {
-        s->start = v6 << 32 >> 32;
+        s->start = v5 << 32 >> 32;
     }
-    int32_t v7 = s->valid;
-    return v7;
+    int32_t v6 = s->valid;
+    return v6;
 }
 
 == 0x1129c stream_run

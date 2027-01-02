@@ -207,9 +207,9 @@ int64_t sum(int64_t a0, void *a1) {
 /* ref: 0x1000032e0 -> 0x1000010ee "next" */
 int64_t second_number(int64_t a0) {
     void *v2 = (void *)objc_msgSend(a0, g_1000032e0 /* @selector(next) */);
-    int64_t v7 = (uintptr_t)objc_retainAutoreleasedReturnValue(v2);
-    int64_t v5 = objc_msgSend(v7, g_1000032d8 /* @selector(number) */);
-    objc_release((void *)v7);
+    void *v3 = objc_retainAutoreleasedReturnValue(v2);
+    int64_t v5 = objc_msgSend(v3, g_1000032d8 /* @selector(number) */);
+    objc_release(v3);
     return v5;
 }
 -- references
@@ -240,9 +240,9 @@ int64_t make(uint64_t a0) {
 /* ref: 0x1000032e0 -> 0x1000010ee "next" */
 void keep(uint64_t *a0, int64_t a1) {
     void *v2 = (void *)objc_msgSend(a1, g_1000032e0 /* @selector(next) */);
-    int64_t v6 = (uintptr_t)objc_retainAutoreleasedReturnValue(v2);
+    void *v3 = objc_retainAutoreleasedReturnValue(v2);
     void *v4 = (void *)*a0;
-    *a0 = v6;
+    *a0 = (uintptr_t)v3;
     objc_release(v4);
 }
 -- references
@@ -362,9 +362,9 @@ float scaled_twice(void *a0, float a1) {
     void *v2 = objc_retain(a0);
     int64_t v5 = ((union { double value; uint64_t bits; }){ .value = ((double (*)(void *, uint64_t, double))objc_msgSend)(v2, v1 /* @selector(scaled:) */, ((union { uint64_t bits; double value; }){ .bits = ((union { float value; uint32_t bits; }){ .value = v7 }).bits }).value) }).bits;
     v6 = ((union { double value; uint64_t bits; }){ .value = ((double (*)(void *, uint64_t, double))objc_msgSend)(v2, v1 /* @selector(scaled:) */, ((union { uint64_t bits; double value; }){ .bits = v5 }).value) }).bits;
-    float v9 = ((union { uint32_t bits; float value; }){ .bits = v6 }).value;
+    float v8 = ((union { uint32_t bits; float value; }){ .bits = v6 }).value;
     objc_release(v2);
-    return v9 + 1.0f;
+    return v8 + 1.0f;
 }
 -- references
 0x100002088 __got

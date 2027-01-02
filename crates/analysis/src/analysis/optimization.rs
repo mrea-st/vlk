@@ -10,7 +10,7 @@ use vlk_base::deadline::passed;
 use vlk_base::error::Error;
 use vlk_base::target::Isa;
 use vlk_ir::ir::temporaries::{X86_HELD, X86_HELD_COUNT, X86_READ};
-use vlk_ir::ir::{Call, FunctionIr, StmtKind};
+use vlk_ir::ir::{Call, Expr, FunctionIr, Stmt, StmtKind};
 
 use super::call_arguments::set_up_arguments;
 use super::call_return::apply_call_return;
@@ -56,6 +56,8 @@ pub(super) fn optimize(
             super::call_arguments::consumed_writes(ir, Some(program))
         });
     prepare_frame(&mut ir, image, declared.as_ref());
+    let declared_parameters =
+        declared.is_some() || super::runtime::declaration(program, ir.addr).is_some();
     let declared_return = declared
         .as_ref()
         .is_some_and(|declared| declared.types.ret.is_some())
@@ -101,6 +103,16 @@ pub(super) fn optimize(
         passes::dce::drop_unread_state(ir);
     });
     passes::dce::drop_unset(&mut ir);
+    if !declared_parameters {
+        crate::observer::checked("analysis::type_parameters", &mut ir, |ir| {
+            let in_data = |place| image.section_at(place).is_some_and(|held| !held.executable);
+            crate::types::pointer_parameters::type_parameters(
+                ir,
+                &|stmt| passed_pointers(stmt, program),
+                &in_data,
+            )
+        });
+    }
     super::callees::record(&mut ir, program);
     crate::observer::checked("import_arguments::mark_undecided", &mut ir, |ir| {
         super::import_arguments::mark_undecided(program, ir);
@@ -611,30 +623,31 @@ fn settle_frame(
     Ok(references)
 }
 
+/// The variables that hold the pointers calls pass where a function takes one.
 fn pointer_arguments(ir: &FunctionIr, program: &Program) -> Vec<RegisterIndex> {
-    let pointer = 8 * vlk_arch::arch::pointer_bytes(ir.isa);
-    let mut pointer_values = Vec::new();
-    for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
-        if let Some(Call {
-            target: Some(target),
-            args: Some(args),
-            ..
-        }) = stmt.call()
-        {
-            let pointers = summary::parameter_kinds(program, *target).pointers;
-            let first_arguments = args.iter().enumerate().take(32);
-            for (position, arg) in first_arguments {
-                if pointers & 1 << position != 0
-                    && let vlk_ir::ir::Expr::Reg { index, width } = arg
-                    && *width >= pointer
-                    && *index >= vlk_ir::ir::VARIABLE_BASE
-                {
-                    pointer_values.push(*index);
-                }
-            }
-        }
-    }
-    pointer_values
+    (ir.code.blocks.iter().flat_map(|block| &block.stmts))
+        .flat_map(|stmt| passed_pointers(stmt, program))
+        .flat_map(crate::types::pointer_parameters::pointer_sources)
+        .filter(|index| *index >= vlk_ir::ir::VARIABLE_BASE)
+        .collect()
+}
+
+/// The arguments that `stmt` passes where a function takes a pointer.
+fn passed_pointers<'a>(stmt: &'a Stmt, program: &Program) -> Vec<&'a Expr> {
+    let Some(Call {
+        target: Some(target),
+        args: Some(args),
+        ..
+    }) = stmt.call()
+    else {
+        return Vec::new();
+    };
+    let pointers = summary::parameter_kinds(program, *target).pointers;
+    let first = args.iter().enumerate().take(32);
+    first
+        .filter(|(position, _)| pointers & 1 << position != 0)
+        .map(|(_, arg)| arg)
+        .collect()
 }
 
 fn apply_prototype_types(

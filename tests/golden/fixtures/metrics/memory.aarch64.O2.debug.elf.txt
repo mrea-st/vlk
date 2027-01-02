@@ -46,18 +46,18 @@ void copy_bytes(unsigned char *dst, const unsigned char *src, unsigned long n) {
         } else {
             v1 = 0;
         }
-        int64_t v18 = v1;
+        int64_t v9 = v1;
         v1 = n & 0xfffffffffffffff8;
-        uint64_t *v19 = (uint64_t *)(src + v18);
-        uint64_t *v20 = (uint64_t *)(dst + v18);
-        v18 -= (uint64_t)v1;
+        uint64_t *v18 = (uint64_t *)(src + v9);
+        uint64_t *v19 = (uint64_t *)(dst + v9);
+        v9 -= (uint64_t)v1;
         do {
-            int64_t v21 = *v19;
+            int64_t v13 = *v18;
+            ++v18;
+            v9 += 8ULL;
+            *v19 = v13;
             ++v19;
-            v18 += 8ULL;
-            *v20 = v21;
-            ++v20;
-        } while (v18 != 0);
+        } while (v9 != 0);
         if (v1 == n) {
             return;
         }

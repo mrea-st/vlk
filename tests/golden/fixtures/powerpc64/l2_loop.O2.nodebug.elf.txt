@@ -65,17 +65,17 @@ int64_t count_down(int64_t a0) {
     uint32_t v4 = v3 & 0x7;
     if ((int32_t)a0 >= 8) {
         uint64_t v5 = ((((v3 & 0x7ffffff8) - 8) & 0xffffffff) >> 3) + 1;
-        uint32_t v9 = 4;
+        uint32_t v6 = 4;
         while (v5 != 0) {
-            sink = v9 - 3;
-            sink = v9 - 2;
-            sink = v9 - 1;
-            sink = v9;
-            sink = v9 + 1;
-            sink = v9 + 2;
-            sink = v9 + 3;
-            v2 = v9 + 4;
-            v9 += 8;
+            sink = v6 - 3;
+            sink = v6 - 2;
+            sink = v6 - 1;
+            sink = v6;
+            sink = v6 + 1;
+            sink = v6 + 2;
+            sink = v6 + 3;
+            v2 = v6 + 4;
+            v6 += 8;
             sink = v2;
             --v5;
         }
@@ -83,10 +83,10 @@ int64_t count_down(int64_t a0) {
             return v3;
         }
     }
-    uint32_t v10 = v2 + 1;
+    uint32_t v7 = v2 + 1;
     for (uint64_t i = (uint64_t)(v4 - 1) + 1; i != 0; i--) {
-        sink = v10;
-        ++v10;
+        sink = v7;
+        ++v7;
     }
     return v3;
 }

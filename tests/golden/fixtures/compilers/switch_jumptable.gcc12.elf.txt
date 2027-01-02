@@ -25,59 +25,59 @@ int d7(int x) {
         g += 2U;
         break;
     case 3:;
+        uint32_t v13 = 0;
+        while (v13 != 4) {
+            uint32_t v14 = g + v13;
+            ++v13;
+            g = v14;
+        }
+        break;
+    case 4:;
+        uint32_t v5 = 0;
+        while (v5 != 5) {
+            uint32_t v6 = g + v5;
+            ++v5;
+            g = v6;
+        }
+        break;
+    case 5:;
+        uint32_t v7 = 0;
+        while (v7 != 6) {
+            uint32_t v8 = g + v7;
+            ++v7;
+            g = v8;
+        }
+        break;
+    case 6:;
+        uint32_t v9 = 0;
+        while (v9 != 7) {
+            uint32_t v10 = g + v9;
+            ++v9;
+            g = v10;
+        }
+        break;
+    case 7:;
+        uint32_t v11 = 0;
+        while (v11 != 8) {
+            uint32_t v12 = g + v11;
+            ++v11;
+            g = v12;
+        }
+        break;
+    case 8:;
         uint32_t v1 = 0;
-        while (v1 != 4) {
+        while (v1 != 9) {
             uint32_t v2 = g + v1;
             ++v1;
             g = v2;
         }
         break;
-    case 4:;
-        uint32_t v15 = 0;
-        while (v15 != 5) {
-            uint32_t v16 = g + v15;
-            ++v15;
-            g = v16;
-        }
-        break;
-    case 5:;
-        uint32_t v17 = 0;
-        while (v17 != 6) {
-            uint32_t v18 = g + v17;
-            ++v17;
-            g = v18;
-        }
-        break;
-    case 6:;
-        uint32_t v19 = 0;
-        while (v19 != 7) {
-            uint32_t v20 = g + v19;
-            ++v19;
-            g = v20;
-        }
-        break;
-    case 7:;
-        uint32_t v21 = 0;
-        while (v21 != 8) {
-            uint32_t v22 = g + v21;
-            ++v21;
-            g = v22;
-        }
-        break;
-    case 8:;
-        uint32_t v23 = 0;
-        while (v23 != 9) {
-            uint32_t v24 = g + v23;
-            ++v23;
-            g = v24;
-        }
-        break;
     case 9:;
-        uint32_t v25 = 0;
-        while (v25 != 10) {
-            uint32_t v26 = g + v25;
-            ++v25;
-            g = v26;
+        uint32_t v3 = 0;
+        while (v3 != 10) {
+            uint32_t v4 = g + v3;
+            ++v3;
+            g = v4;
         }
         break;
     default:

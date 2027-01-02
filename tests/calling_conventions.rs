@@ -665,7 +665,7 @@ fn an_undeclared_function_returns_both_words_its_callers_read() {
         let both = if target.starts_with("riscv32") {
             "wide_out((uint32_t)v1, (uint32_t)(v1 >> 32))"
         } else {
-            "wide_out((int64_t)wide_out(a0, a1))"
+            "wide_out((uint64_t)wide_out(a0, a1))"
         };
         assert!(
             code.replace("/* unknown call arguments */ ", "")

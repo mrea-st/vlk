@@ -3,12 +3,13 @@ use vlk_arch::arch::RegisterIndex;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use vlk_arch::arch::{pointer_bits, pointer_bytes};
-use vlk_ir::ir::{BinOp, Expr, FunctionIr, Stmt, StmtKind};
+use vlk_ir::ir::{Expr, FunctionIr, StmtKind};
 use vlk_types::types::{CType, Origin, Precision, Structure, vacant};
 
 use crate::types::declared_pointers::{
     declared_pointer_slots, declared_slots, declared_variables, parameter_loads,
 };
+use crate::types::variables::only_offset;
 
 mod accesses;
 mod bits;
@@ -351,31 +352,6 @@ fn slot_structures(ir: &mut FunctionIr, accesses: &Accesses, structures: &mut Ve
         };
         ir.types.slot_types.insert(*slot, pointer_to(&name));
     }
-}
-
-fn only_offset(ir: &FunctionIr, register: RegisterIndex) -> bool {
-    fn whole(expr: &Expr, register: RegisterIndex, bits: u8, as_value: bool) -> bool {
-        match expr {
-            Expr::Reg { index, width } => *index != register || (as_value && *width == bits),
-            Expr::Bin {
-                op: BinOp::Add | BinOp::Sub,
-                lhs,
-                rhs,
-                ..
-            } => whole(lhs, register, bits, true) && whole(rhs, register, bits, true),
-            Expr::Load { addr, .. } => whole(addr, register, bits, true),
-            other => vlk_ir::ir::visit::children(other)
-                .into_iter()
-                .all(|child| whole(child, register, bits, false)),
-        }
-    }
-    let bits = pointer_bits(ir.isa);
-    ir.code
-        .blocks
-        .iter()
-        .flat_map(|block| &block.stmts)
-        .flat_map(Stmt::operands)
-        .all(|operand| whole(operand, register, bits, true))
 }
 
 /// The constant each register adds to the rest of its value: one assigned once, to a sum

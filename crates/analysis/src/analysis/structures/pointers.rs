@@ -43,28 +43,26 @@ pub(super) fn movable(
     ir: &FunctionIr,
     phases: &[(RegisterIndex, u64)],
 ) -> Vec<(RegisterIndex, u64)> {
-    if phases.is_empty() {
-        return Vec::new();
+    let bits = vlk_arch::arch::pointer_bits(ir.isa);
+    let mut movable: Vec<(RegisterIndex, u64)> = phases.to_vec();
+    movable.retain(|(register, _)| {
+        *register >= VARIABLE_BASE
+            && !ir.declaration.params.iter().any(|param| param.index == *register)
+            && ir.code.blocks.iter().flat_map(|block| &block.stmts).all(|stmt| {
+                let writes = vlk_ir::ir::visit::statement_writes(stmt);
+                (!writes.contains(register)
+                    || matches!(&stmt.kind, StmtKind::Assign { dest, .. } if dest.index == *register && dest.width == bits))
+                    && stmt.operands().into_iter().all(|value| whole(value, *register, bits))
+            })
+    });
+    if movable.is_empty() {
+        return movable;
     }
     let Some(demanded) = crate::ssa::entry_demands(ir, &[]) else {
         return Vec::new();
     };
-    let bits = vlk_arch::arch::pointer_bits(ir.isa);
-    phases
-        .iter()
-        .copied()
-        .filter(|(register, _)| {
-            *register >= VARIABLE_BASE
-                && demanded.get(register).copied().unwrap_or(0) == 0
-                && !ir.declaration.params.iter().any(|param| param.index == *register)
-                && ir.code.blocks.iter().flat_map(|block| &block.stmts).all(|stmt| {
-                    let writes = vlk_ir::ir::visit::statement_writes(stmt);
-                    (!writes.contains(register)
-                        || matches!(&stmt.kind, StmtKind::Assign { dest, .. } if dest.index == *register && dest.width == bits))
-                        && stmt.operands().into_iter().all(|value| whole(value, *register, bits))
-                })
-        })
-        .collect()
+    movable.retain(|(register, _)| demanded.get(register).copied().unwrap_or(0) == 0);
+    movable
 }
 
 /// Makes each register of `phases`, all of them [`movable`], hold what lies its phase before,

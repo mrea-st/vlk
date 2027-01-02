@@ -189,9 +189,9 @@ int32_t sub_1290(struct S_1290_a0 *a0, int a1, int a2) {
     fputs((const char *)(local_1), stderr);
     do {
         uint32_t v8 = v1->f_4;
-        int64_t v13 = (uintptr_t)((uint8_t *)v1 + 0x8);
+        uint64_t v9 = (uintptr_t)v1;
         ++v1;
-        __fprintf_chk(stderr, 2, "  %s=%d\n", (const char *)v13, v8);
+        __fprintf_chk(stderr, 2, "  %s=%d\n", (const char *)(v9 + 8), v8);
     } while ((uintptr_t)((uint8_t *)v1 + 0x8) != v12);
     abort();
 }

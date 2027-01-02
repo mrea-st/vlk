@@ -1373,11 +1373,17 @@ fn a_reset_of_the_x87_unit_is_kept_and_followed() {
 }
 
 #[test]
-fn the_x87_status_word_holds_the_last_comparison_wherever_it_is_stored() {
+fn the_x87_status_word_holds_what_set_it_last_wherever_it_is_stored() {
     use vlk_arch::arch::x86::X87_STATUS;
-    // fldz; fld1; fcompp; then fnstsw ax or fnstsw [rdi]; ret
-    for store in [&[0xdf, 0xe0][..], &[0xdd, 0x3f]] {
-        let code = [&[0xd9, 0xee, 0xd9, 0xe8, 0xde, 0xd9][..], store, &[0xc3]].concat();
+    // fldz; fld1; fcompp or fxam; then fnstsw ax or fnstsw [rdi]; ret
+    let compared = [0xd9, 0xee, 0xd9, 0xe8, 0xde, 0xd9];
+    let examined = [0xd9, 0xee, 0xd9, 0xe8, 0xd9, 0xe5];
+    for (set, store) in [
+        (compared, &[0xdf, 0xe0][..]),
+        (compared, &[0xdd, 0x3f]),
+        (examined, &[0xdf, 0xe0]),
+    ] {
+        let code = [&set[..], store, &[0xc3]].concat();
         let blocks = blocks(code);
         let stmts: Vec<&Stmt> = blocks.iter().flat_map(|block| &block.stmts).collect();
         let unmodeled = |stmt: &&Stmt| matches!(&stmt.kind, StmtKind::Unsupported { .. });

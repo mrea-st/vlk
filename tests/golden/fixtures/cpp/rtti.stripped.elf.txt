@@ -224,8 +224,8 @@ int32_t sub_201b08(uint32_t *a0) {
 == 0x201b10 -
 -- decompile
 /* vlk pseudo-C: sub_201b10 @ 0x201b10 */
-int32_t sub_201b10(uint64_t a0) {
-    return sub_201b08((uint32_t *)(a0 - 16));
+int32_t sub_201b10(void *a0) {
+    return sub_201b08(a0 - 0x10);
 }
 
 == 0x201b1a -
@@ -444,7 +444,7 @@ L_201cbf:;
    Exception dispatch is described by unwind metadata. */
 /* vlk pseudo-C: sub_201d00 @ 0x201d00 */
 int64_t sub_201d00(int64_t a0) {
-    int64_t v9;
+    uint32_t v9;
 
     return imported_value(a0);
 /* landing pad: an exception thrown by a call at 0x201d04-0x201d09 arrives here */
@@ -454,7 +454,6 @@ L_201d11:;
     if (v2 == 2) {
         uint32_t *v4 = __cxa_begin_catch(v3);
         v9 = imported_value(*v4);
-        v9 = v9 & 0xffffffff;
     } else {
         if (v2 != 1) {
             _Unwind_Resume(v3);
@@ -488,8 +487,8 @@ int32_t sub_201d60(int32_t a0) {
     _Alignas(16) uint8_t local_0[0x10]; /* [sp-18] */
 
     sub_201a60((struct S_201a30_a0 *)(local_0), a0 & 0xffffffff);
-    int32_t v4 = imported_value((uint32_t)sub_201a78((uint32_t *)(local_0)));
-    int32_t v3 = v4;
+    int32_t v2 = imported_value((uint32_t)sub_201a78((uint32_t *)(local_0)));
+    int32_t v3 = v2;
     sub_201a80((uint64_t *)(local_0));
     return v3;
 /* landing pad: an exception thrown by a call at 0x201d7a-0x201d81 arrives here */

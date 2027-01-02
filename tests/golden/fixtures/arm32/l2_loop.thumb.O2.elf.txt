@@ -182,9 +182,9 @@ int find_first(const int *p, int n, int v) {
         if (v5 == 0xfffffffd) {
             break;
         }
-        int32_t v8 = *v3;
+        int32_t v7 = *v3;
         v3 += 0x4;
-        if (v8 == v) {
+        if (v7 == v) {
             return i + 3;
         }
     }

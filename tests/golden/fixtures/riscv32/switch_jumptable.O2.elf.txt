@@ -12,36 +12,36 @@ extern volatile int g; /* address: 0x12370 */
 /* ref: 0x100f4 .rodata */
 /* ref: 0x12370 .bss */
 int d7(int x) {
-    uint32_t v2;
+    uint32_t v3;
 
     if (9 < (uint32_t)x) {
-        v2 = 0xffffffff;
+        v3 = 0xffffffff;
     } else {
         switch ((uint32_t)x) {
         case 0:
-            v2 = g;
+            v3 = g;
             break;
         case 1:
             g = g;
-            v2 = (uint32_t)g + 1;
+            v3 = (uint32_t)g + 1;
             break;
         case 2:
             g = g;
             g += 1U;
-            v2 = (uint32_t)g + 2;
+            v3 = (uint32_t)g + 2;
             break;
         case 3:
             g = g;
             g += 1U;
             g += 2U;
-            v2 = (uint32_t)g + 3;
+            v3 = (uint32_t)g + 3;
             break;
         case 4:
             g = g;
             g += 1U;
             g += 2U;
             g += 3U;
-            v2 = (uint32_t)g + 4;
+            v3 = (uint32_t)g + 4;
             break;
         case 5:
             g = g;
@@ -49,7 +49,7 @@ int d7(int x) {
             g += 2U;
             g += 3U;
             g += 4U;
-            v2 = (uint32_t)g + 5;
+            v3 = (uint32_t)g + 5;
             break;
         case 6:
             g = g;
@@ -58,7 +58,7 @@ int d7(int x) {
             g += 3U;
             g += 4U;
             g += 5U;
-            v2 = (uint32_t)g + 6;
+            v3 = (uint32_t)g + 6;
             break;
         case 7:
             g = g;
@@ -68,7 +68,7 @@ int d7(int x) {
             g += 4U;
             g += 5U;
             g += 6U;
-            v2 = (uint32_t)g + 7;
+            v3 = (uint32_t)g + 7;
             break;
         case 8:
             g = g;
@@ -79,7 +79,7 @@ int d7(int x) {
             g += 5U;
             g += 6U;
             g += 7U;
-            v2 = (uint32_t)g + 8;
+            v3 = (uint32_t)g + 8;
             break;
         case 9:
             g = g;
@@ -91,13 +91,13 @@ int d7(int x) {
             g += 6U;
             g += 7U;
             g += 8U;
-            v2 = (uint32_t)g + 9;
+            v3 = (uint32_t)g + 9;
             break;
         default:
             __builtin_unreachable();
         }
     }
-    g = v2;
+    g = v3;
     return g;
 }
 -- references

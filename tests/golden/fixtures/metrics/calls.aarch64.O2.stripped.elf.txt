@@ -119,8 +119,8 @@ int32_t sub_21033c(int32_t a0) {
             vector.low.u64 = vlk_mul_lanes32(vector_4.low.u64, vector.low.u64);
             vector.high.u64 = vlk_mul_lanes32(vector_4.high.u64, vector.high.u64);
         } while (v11 != 0);
-        uint64_t v15 = vlk_mul_lanes32(vlk_mul_lanes32(vector.low.u64, vector_3.low.u64), vlk_mul_lanes32(vector.high.u64, vector_3.high.u64));
-        v2 = v15 * (v15 >> 32);
+        uint64_t v14 = vlk_mul_lanes32(vlk_mul_lanes32(vector.low.u64, vector_3.low.u64), vlk_mul_lanes32(vector.high.u64, vector_3.high.u64));
+        v2 = v14 * (v14 >> 32);
         if (v5 == v6) {
             return v2;
         }

@@ -73,12 +73,12 @@ void copy_bytes(unsigned char *dst, const unsigned char *src, unsigned long n) {
         }
     }
 L_201356:;
-    uint64_t v41 = ~v1 + n;
+    uint64_t v27 = ~v1 + n;
     for (uint64_t i_2 = n & 0x3; i_2 != 0; i_2--) {
         dst[v1] = src[v1];
         v1 += 1ULL;
     }
-    if (v41 < 3) {
+    if (v27 < 3) {
         return;
     }
     do {

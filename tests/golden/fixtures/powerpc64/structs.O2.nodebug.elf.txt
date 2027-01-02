@@ -31,7 +31,7 @@ int32_t rect_area(struct S_rect_area_a0 *a0) {
 -- decompile
 /* vlk pseudo-C: record_total @ 0x10010250 */
 int64_t record_total(struct S_record_total_a0 *a0, int32_t a1) {
-    int64_t v26;
+    int64_t v18;
 
     if (a1 <= 0) {
         return 0;
@@ -70,22 +70,22 @@ int64_t record_total(struct S_record_total_a0 *a0, int32_t a1) {
     }
     uint64_t v16 = a1 & 0x7;
     if (v16 == 0) {
-        v26 = v3;
+        v18 = v3;
     } else {
-        uint64_t v25 = v16;
-        v26 = v3 + v16;
+        uint64_t v17 = v16;
+        v18 = v3 + v16;
         struct S_record_total_a0 *v19 = a0 + (v3 - 0x1);
-        while (v25 != 0) {
-            uint64_t v27 = v19[1].f_8;
+        while (v17 != 0) {
+            uint64_t v20 = v19[1].f_8;
             ++v19;
-            v4 += v27 * v19->f_10;
-            --v25;
+            v4 += v20 * v19->f_10;
+            --v17;
         }
     }
     if (v3 - (uint32_t)a1 > -8) {
         return v4;
     }
-    struct S_record_total_a0 *v21 = a0 + (v26 - 0x8);
+    struct S_record_total_a0 *v21 = a0 + (v18 - 0x8);
     for (uint64_t i = (((uint32_t)a1 - v3 - v16 - 0x8) >> 3) + 1; i != 0; i--) {
         uint64_t v23 = v21[8].f_8;
         v21 += 0x8;

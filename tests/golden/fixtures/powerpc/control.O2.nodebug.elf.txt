@@ -17,7 +17,7 @@ static const uint8_t g_100000d4[4] = {7, 6, 4, 8}; /* address: 0x100000d4 */
 /* vlk pseudo-C: matrix_trace @ 0x1001018c */
 int32_t matrix_trace(uint32_t *a0, int32_t a1) {
     uint32_t v9;
-    uint32_t v18;
+    uint32_t v15;
     uint32_t j_2;
 
     uint8_t v1 = a1 == 1;
@@ -34,19 +34,19 @@ int32_t matrix_trace(uint32_t *a0, int32_t a1) {
         uint32_t *v8 = a0 + ((int64_t)(int32_t)(v7 * a1) + (int32_t)v7);
         if (v1 == 0) {
             uint32_t v10 = 0;
-            uint32_t v17 = v4;
+            uint32_t v11 = v4;
             for (uint32_t j = v6; j != 0; j--) {
                 uint32_t v14 = 0;
-                if (v17 == 0xffffffff) {
+                if (v11 == 0xffffffff) {
                     v14 = *v8;
                 }
                 uint32_t v13 = 0;
-                if (v17 == 0) {
+                if (v11 == 0) {
                     v13 = *v8;
                 }
                 v3 += v14;
                 v10 += v13;
-                v17 -= 2;
+                v11 -= 2;
             }
             v3 += v10;
             v9 = v2;
@@ -56,13 +56,13 @@ int32_t matrix_trace(uint32_t *a0, int32_t a1) {
         } else {
             v9 = 0;
         }
-        v18 = v7 - v9;
+        v15 = v7 - v9;
         j_2 = a1 - v9;
         do {
-            if (v18 == 0) {
+            if (v15 == 0) {
                 v3 += *v8;
             }
-            --v18;
+            --v15;
             --j_2;
         } while (j_2 != 0);
     L_100101c0:

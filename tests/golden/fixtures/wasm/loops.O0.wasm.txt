@@ -41,10 +41,10 @@ int32_t sum_until(int32_t a0) {
 == 0x100000271 sum_till_neg
 -- decompile
 /* vlk pseudo-C: sum_till_neg @ 0x100000271 */
-int32_t sum_till_neg(uint32_t a0, int32_t a1) {
+int32_t sum_till_neg(uint32_t *a0, int32_t a1) {
     int32_t result = 0;
     for (int32_t i = 0; i < a1; i++) {
-        int32_t v1 = *(uint32_t *)((a0 + ((uint64_t)i << 2)) & 0xffffffff);
+        int32_t v1 = a0[i];
         if (v1 < 0) {
             break;
         }

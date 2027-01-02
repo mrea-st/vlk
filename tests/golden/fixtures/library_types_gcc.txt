@@ -187,8 +187,8 @@ int main(int argc, char **argv) {
     report((const char *)v3);
     uint32_t v4 = file_size(*argv);
     uint32_t v6 = same_file(0, *argv);
-    uint32_t v9 = v6 + v4 + (uint32_t)restart_on(2, 1);
-    v9 += (uint32_t)wait_readable(0, 0);
+    uint32_t v8 = restart_on(2, 1);
+    uint32_t v9 = v6 + v4 + v8 + (uint32_t)wait_readable(0, 0);
     v9 += (uint32_t)block_all(0);
     v9 += (uint32_t)current_year();
     return (uint32_t)elapsed_microseconds((struct S_elapsed_microseconds_a0 *)(local_0)) + v9;
@@ -276,8 +276,8 @@ int32_t same_file(int fd, const char *file) {
     if (fstat(fd, (struct stat *)(&local_0.f_0)) != 0) {
         return 0;
     }
-    int32_t v7 = stat(file, (struct stat *)(&local_1.f_0));
-    if (v7 == 0 && local_0.f_0 == local_1.f_0) {
+    int v4 = stat(file, (struct stat *)(&local_1.f_0));
+    if (v4 == 0 && local_0.f_0 == local_1.f_0) {
         return local_0.f_8 == local_1.f_8;
     }
     return 0;

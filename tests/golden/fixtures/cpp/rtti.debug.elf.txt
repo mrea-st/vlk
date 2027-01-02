@@ -221,8 +221,8 @@ int Multiple__other(struct Multiple *this) {
 == 0x201b10 non-virtual thunk to Multiple::other() const
 -- decompile
 /* vlk pseudo-C: non-virtual thunk to Multiple::other() const @ 0x201b10 */
-int32_t non_virtual_thunk_to_Multiple__other(uint64_t a0) {
-    return Multiple__other((void *)(a0 - 16));
+int32_t non_virtual_thunk_to_Multiple__other(void *a0) {
+    return Multiple__other(a0 - 0x10);
 }
 
 == 0x201b1a Multiple::~Multiple()
@@ -448,7 +448,6 @@ L_201d11:;
     if (v2 == 2) {
         uint32_t *v4 = __cxa_begin_catch(v3);
         v9 = imported_value(*v4);
-        v9 = v9;
     } else {
         if (v2 != 1) {
             _Unwind_Resume(v3);
@@ -482,8 +481,8 @@ int catch_cleanup(int value) {
     _Alignas(16) uint8_t local_0[0x10]; /* [sp-18] */
 
     Single__Single((struct Single *)(local_0), value);
-    int32_t v4 = imported_value((uint32_t)Single__value((struct Single *)(local_0)));
-    int32_t v3 = v4;
+    int32_t v2 = imported_value((uint32_t)Single__value((struct Single *)(local_0)));
+    int32_t v3 = v2;
     Single___Single_201a80((struct Single *)(local_0));
     return v3;
 /* landing pad: an exception thrown by a call at 0x201d7a-0x201d81 arrives here */

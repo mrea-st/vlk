@@ -32,10 +32,10 @@ int32_t reversed(uint32_t *a0, uint32_t a1) {
     }
     int32_t v7 = 0;
     while (v4 != 0) {
-        uint32_t v9 = *v2;
+        uint32_t v8 = *v2;
         ++v2;
         --v4;
-        v7 = v9 + (uint32_t)v7 * 3;
+        v7 = v8 + (uint32_t)v7 * 3;
     }
     return v7;
 }
@@ -43,9 +43,8 @@ int32_t reversed(uint32_t *a0, uint32_t a1) {
 == 0x70 either
 -- decompile
 /* vlk pseudo-C: either @ 0x70 */
-/* struct: a0 +0x0:uint8_t */
-int32_t either(int64_t a0, uint64_t a1) {
-    uint8_t *v2 = (uint8_t *)a0;
+int32_t either(uint8_t *a0, uint64_t a1) {
+    uint8_t *v2 = a0;
     if (a1 <= 255) {
         v2 = __builtin_alloca(a1 + 0x10 & 0xfffffffffffffff0);
     }

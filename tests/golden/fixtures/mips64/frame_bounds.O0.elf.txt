@@ -9,7 +9,7 @@
 /* vlk pseudo-C: frame_bounds @ 0x20210 */
 unsigned long long frame_bounds(unsigned long long seed) {
     uint64_t v1;
-    uint64_t v5;
+    uint64_t v3;
     unsigned long long seed_2; /* [sp-18] */
     int64_t local_1; /* [sp-220] */
     _Alignas(16) volatile unsigned long long values[0x40]; /* [sp-218] */
@@ -30,9 +30,9 @@ unsigned long long frame_bounds(unsigned long long seed) {
     local_1 = (uintptr_t)((uint8_t *)&values);
     do {
         result ^= *(uint64_t *)local_1;
-        v5 = local_1;
-        local_5 = v5;
-        local_1 = v5 + 8;
-    } while (v5 + 8 != (uintptr_t)(values + 0x40));
+        v3 = local_1;
+        local_5 = v3;
+        local_1 = v3 + 8;
+    } while (v3 + 8 != (uintptr_t)(values + 0x40));
     return result;
 }

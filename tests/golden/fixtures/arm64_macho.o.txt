@@ -109,9 +109,9 @@ int32_t sum_arr(uint32_t *a0, int32_t a1) {
     uint32_t *v22 = a0 + v2;
     uint64_t i = (uint32_t)a1 - v2;
     do {
-        uint32_t v25 = *v22;
+        uint32_t v24 = *v22;
         ++v22;
-        v3 += v25;
+        v3 += v24;
         --i;
     } while (i != 0);
     return v3;

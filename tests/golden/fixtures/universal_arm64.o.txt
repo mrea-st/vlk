@@ -68,9 +68,9 @@ int32_t sum_arr(uint32_t *a0, int32_t a1) {
     }
     uint32_t *v14 = a0 + v3;
     do {
-        uint32_t v16 = *v14;
+        uint32_t v15 = *v14;
         ++v14;
-        v4 += v16;
+        v4 += v15;
         --v2;
     } while (v2 != 0);
     return v4;

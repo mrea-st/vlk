@@ -68,9 +68,9 @@ double *sub_201290(double *result, double a1, struct S_201290_a2 a2) {
     int64_t v1 = a2.f_8;
     *(uint64_t *)result = a2.f_0;
     *(uint64_t *)(result + 0x1) = v1;
-    int64_t v3 = a2.f_18;
+    int64_t v2 = a2.f_18;
     *(uint64_t *)(result + 0x2) = a2.f_10;
-    *(uint64_t *)(result + 0x3) = v3;
+    *(uint64_t *)(result + 0x3) = v2;
     return result;
 }
 

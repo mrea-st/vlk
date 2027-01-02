@@ -368,7 +368,7 @@ int check(void) {{
         for (int i = 0; i < 32; i++) input[i] = (unsigned char)(i * 37 + offset);
         for (int i = 0; i < 16; i++) native[i] = printed[i] = (unsigned char)(i + 91);
         int a = vector_copy((int)(uintptr_t)(input + offset), (int)(uintptr_t)native);
-        int b = printed_copy((int)(uintptr_t)(input + offset), (int)(uintptr_t)printed);
+        int b = printed_copy((void *)(input + offset), (void *)printed);
         if (a != b) return 1;
         for (int i = 0; i < 16; i++) if (native[i] != printed[i]) return 2;
         for (int i = 0; i < 32; i++) if (input[i] != (unsigned char)(i * 37 + offset)) return 3;

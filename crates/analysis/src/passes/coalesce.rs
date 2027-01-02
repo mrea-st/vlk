@@ -166,51 +166,9 @@ fn coalesce(
             joined |= groups.join(dest, source);
         }
     }
-    // Values a register held one after another, of one width, are one
-    // variable too where their lives do not overlap, as the register is
-    // in the machine code: a counter reused for a second loop.
-    let mut addresses = FxHashSet::default();
-    for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
-        if let StmtKind::Store { addr, .. } = &stmt.kind {
-            vlk_ir::ir::visit::collect_reads(addr, &mut addresses);
-        }
-        for operand in stmt.operands() {
-            address_reads(operand, &mut addresses);
-        }
-    }
-    // Only plain values: one that takes part in an address, as a base or
-    // an index, would give its pointer type to the other's values.
     if matches!(mode, CoalesceMode::Analysis) {
-        let mut kinds: FxHashMap<(RegisterIndex, bool), Vec<RegisterIndex>> = FxHashMap::default();
-        for (variable, register) in &ir.code.variable_registers {
-            if !bits.contains_key(variable) || addresses.contains(variable) {
-                continue;
-            }
-            let wide = bits[variable] > 32;
-            kinds.entry((*register, wide)).or_default().push(*variable);
-        }
-        let mut kinds: Vec<Vec<RegisterIndex>> = kinds.into_values().collect();
-        kinds.sort();
-        // None of these groups is joined below.
-        let addressed: FxHashSet<RegisterIndex> =
-            (addresses.iter().map(|variable| groups.find(*variable))).collect();
-        for kind in kinds {
-            let mut heads: Vec<RegisterIndex> = Vec::new();
-            for variable in kind {
-                let head = groups.find(variable);
-                if addressed.contains(&head) {
-                    continue;
-                }
-                let earlier = heads.iter().position(|other| groups.join(*other, head));
-                match earlier {
-                    Some(at) => {
-                        joined = true;
-                        heads[at] = groups.find(head);
-                    }
-                    None if heads.contains(&head) => {}
-                    None => heads.push(head),
-                }
-            }
+        for (dest, source) in updates(ir, &bits) {
+            joined |= groups.join(dest, source);
         }
     }
     if !joined {
@@ -412,13 +370,49 @@ impl Groups {
     }
 }
 
-fn address_reads(expr: &Expr, out: &mut FxHashSet<RegisterIndex>) {
-    if let Expr::Load { addr, .. } = expr {
-        vlk_ir::ir::visit::collect_reads(addr, out);
+/// The plain values computed from the value that the same register held before, each with
+/// that one: a sum that grows. One that takes part in an address, as a base or an index,
+/// would give its pointer type to the other.
+fn updates(
+    ir: &FunctionIr,
+    bits: &FxHashMap<RegisterIndex, u32>,
+) -> Vec<(RegisterIndex, RegisterIndex)> {
+    let mut addresses = FxHashSet::default();
+    for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
+        if let StmtKind::Store { addr, .. } = &stmt.kind {
+            vlk_ir::ir::visit::collect_reads(addr, &mut addresses);
+        }
+        for operand in stmt.operands() {
+            for (addr, _) in vlk_ir::ir::visit::loads(operand) {
+                vlk_ir::ir::visit::collect_reads(addr, &mut addresses);
+            }
+        }
     }
-    for child in vlk_ir::ir::visit::children(expr) {
-        address_reads(child, out);
+    let kind = |variable: RegisterIndex| {
+        let register = ir.code.variable_registers.get(&variable)?;
+        let wide = bits
+            .get(&variable)
+            .filter(|_| !addresses.contains(&variable))?
+            > &32;
+        Some((register, wide, ir.types.value_types.get(&variable)))
+    };
+    let mut found = Vec::new();
+    for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
+        if let StmtKind::Assign { dest, value } = &stmt.kind
+            && matches!(value, Expr::Bin { .. })
+            && let Some(held) = kind(dest.index)
+        {
+            let mut read = FxHashSet::default();
+            vlk_ir::ir::visit::collect_reads(value, &mut read);
+            let mut read: Vec<RegisterIndex> = read.into_iter().collect();
+            read.sort_unstable();
+            let before = read
+                .into_iter()
+                .filter(|source| kind(*source) == Some(held));
+            found.extend(before.map(|source| (dest.index, source)));
+        }
     }
+    found
 }
 
 /// A loop computes its next value early, as `v4 = v4 >> 4; v5 = v1 & 0xf; ... v1 = v4;`,

@@ -19,7 +19,7 @@ uint64_t nine();
 int32_t reversed(uint32_t *a0, uint32_t a1) {
     int64_t v6;
     int64_t v18;
-    int32_t v23;
+    int32_t v19;
 
     uint32_t *v2 = __builtin_alloca((uint64_t)(a1 + 1) * 0x4 + 0xf & 0xfffffffffffffff0);
     if (a1 == 0) {
@@ -61,31 +61,30 @@ int32_t reversed(uint32_t *a0, uint32_t a1) {
     if (a1 >= 4) {
         v4 &= 0xfffffffc;
         v18 = 0;
-        v23 = 0;
+        v19 = 0;
         do {
-            v23 = ((((uint32_t)v23 * 3 + v2[v18]) * 3 + v2[(int64_t)((uint64_t)v18 + 1)]) * 3 + v2[(int64_t)((uint64_t)v18 + 2)]) * 3 + v2[(int64_t)((uint64_t)v18 + 3)];
+            v19 = ((((uint32_t)v19 * 3 + v2[v18]) * 3 + v2[(int64_t)((uint64_t)v18 + 1)]) * 3 + v2[(int64_t)((uint64_t)v18 + 2)]) * 3 + v2[(int64_t)((uint64_t)v18 + 3)];
             v18 += 4ULL;
         } while (v4 != v18);
     } else {
         v18 = 0;
-        v23 = 0;
+        v19 = 0;
     }
     if (v17 == 0) {
-        return v23;
+        return v19;
     }
     uint32_t *v21 = v2 + v18;
     for (int64_t i_2 = 0; v17 != i_2; i_2++) {
-        v23 = (uint32_t)v23 * 3 + v21[i_2];
+        v19 = (uint32_t)v19 * 3 + v21[i_2];
     }
-    return v23;
+    return v19;
 }
 
 == 0x160 either
 -- decompile
 /* vlk pseudo-C: either @ 0x160 */
-/* struct: a0 +0x0:uint8_t */
-int32_t either(int64_t a0, uint64_t a1) {
-    uint8_t *v2 = (uint8_t *)a0;
+int32_t either(uint8_t *a0, uint64_t a1) {
+    uint8_t *v2 = a0;
     if (a1 <= 255) {
         v2 = __builtin_alloca(a1 + 0x10 & 0xfffffffffffffff0);
     }

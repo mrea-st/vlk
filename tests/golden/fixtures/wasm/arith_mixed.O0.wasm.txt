@@ -44,10 +44,10 @@ int32_t pair_sum(struct S_pair_sum_a0 *a0) {
 == 0x100000276 sum_arr
 -- decompile
 /* vlk pseudo-C: sum_arr @ 0x100000276 */
-int32_t sum_arr(uint32_t a0, int32_t a1) {
+int32_t sum_arr(uint32_t *a0, int32_t a1) {
     int32_t result = 0;
     for (int32_t i = 0; i < a1; i++) {
-        result += *(uint32_t *)((a0 + ((uint64_t)i << 2)) & 0xffffffff);
+        result += a0[i];
     }
     return result;
 }

@@ -48,8 +48,8 @@ static inline uint64_t vlk_greater_lanes32(uint64_t a, uint64_t b) {
 /* vlk pseudo-C: sub_180001000 @ 0x180001000 */
 int32_t sub_180001000(uint32_t *a0, int32_t a1) {
     uint64_t v10;
-    uint64_t v18;
     uint64_t j_2;
+    uint64_t v18;
 
     if (a1 <= 0) {
         return 0;

@@ -435,28 +435,27 @@ int64_t sub_d5c(void) {
 /* vlk pseudo-C: shapes.record(Swift.Int8, Swift.Int) -> Swift.Int @ 0xd70 */
 /* ref: 0x41d8 __got */
 int64_t shapes_record_Swift_Int8__Swift_Int____Swift_Int(int32_t a0, int64_t a1) {
-    _Alignas(16) struct __attribute__((packed)) { void *f_0; } local_0; /* [sp-38] */
+    _Alignas(16) struct __attribute__((packed)) { struct S_e34_a3 *f_0; } local_0; /* [sp-38] */
     _Alignas(16) uint8_t local_1[0x28]; /* [sp-60] */
 
-    uint8_t v2 = a0;
-    int64_t v3 = _swiftEmptyArrayStorage_41d8;
-    local_0.f_0 = (void *)v3;
+    struct S_e34_a3 *v3 = (struct S_e34_a3 *)_swiftEmptyArrayStorage_41d8;
+    local_0.f_0 = v3;
     swift_beginAccess(&local_0.f_0, local_1, 33, 0);
-    struct S_e34_a3 *v4 = (struct S_e34_a3 *)sub_e34(0, 1, 1, (void *)v3);
+    struct S_e34_a3 *v4 = (struct S_e34_a3 *)sub_e34(0, 1, 1, v3);
     uint64_t v5 = v4->f_10;
     uint64_t v6 = v4->f_18;
-    int64_t v13 = v5 + 1;
+    int64_t v7 = v5 + 1;
     if (v5 >= v6 >> 1) {
-        v4 = (struct S_e34_a3 *)sub_e34(v6 > 1, v13, 1, v4);
+        v4 = (struct S_e34_a3 *)sub_e34(v6 > 1, v7, 1, v4);
     }
-    v4->f_10 = v13;
+    v4->f_10 = v7;
     struct S_shapes_record_Swift_Int8__Swift_Int____Swift_Int_s2 *v8 = (struct S_shapes_record_Swift_Int8__Swift_Int____Swift_Int_s2 *)((uint8_t *)v4 + (v5 << 4));
-    v8->f_20 = v2;
+    v8->f_20 = a0;
     v8->f_28 = a1;
     swift_endAccess(local_1);
-    int64_t v14 = v4->f_10;
+    int64_t v10 = v4->f_10;
     swift_bridgeObjectRelease(v4);
-    return v14;
+    return v10;
 }
 -- references
 0x41d8 __got
@@ -480,33 +479,32 @@ int64_t sub_e34(int32_t a0, int64_t a1, int32_t a2, struct S_e34_a3 *a3) {
             if ((int64_t)((uint64_t)v4 + 0x4000000000000000) < 0) {
                 __builtin_trap();
             }
-            v4 = v3 & 0xfffffffffffffffe;
-            v4 = (v4 > a1 ? v4 : a1);
+            int64_t v5 = v3 & 0xfffffffffffffffe;
+            v4 = (v5 > a1 ? v5 : a1);
         }
     }
     uint64_t v6 = a3->f_10;
-    uint64_t v18 = (v4 > (int64_t)v6 ? v4 : v6);
-    if (v18 == 0) {
+    uint64_t v7 = (v4 > (int64_t)v6 ? v4 : v6);
+    if (v7 == 0) {
         ptr = (struct S_e34_a3 *)_swiftEmptyArrayStorage_41d8;
     } else {
-        uint64_t v19 = v18 << 4;
-        if (v18 >> 60 != 0 || v19 >= -32) {
+        uint64_t v8 = v7 << 4;
+        if (v7 >> 60 != 0 || v8 >= -32) {
             __builtin_trap();
         }
         const void *v11 = (const void *)sub_10c4((uint64_t *)&g_82d8, (uint64_t *)&g_11f0);
-        ptr = swift_allocObject(v11, v19 + 32, 7);
-        int64_t v20 = malloc_size(ptr);
+        ptr = swift_allocObject(v11, v8 + 32, 7);
+        size_t v14 = malloc_size(ptr);
         ptr->f_10 = v6;
-        ptr->f_18 = (uint64_t)((v20 < 32 ? (int64_t)((uint64_t)v20 - 17) : (int64_t)((uint64_t)v20 - 32)) >> 4) << 1;
+        ptr->f_18 = (uint64_t)((int64_t)((int64_t)v14 < 32 ? v14 - 17 : v14 - 32) >> 4) << 1;
     }
-    uint64_t dst = (uintptr_t)((uint8_t *)ptr + 0x20);
     if ((a0 & 0x1) == 0) {
-        memcpy((void *)dst, (uint8_t *)a3 + 0x20, v6 << 4);
+        memcpy((uint8_t *)ptr + 0x20, (uint8_t *)a3 + 0x20, v6 << 4);
         swift_bridgeObjectRelease(a3);
         return (uintptr_t)ptr;
     }
-    if (ptr != a3 || dst >= (uintptr_t)((uint8_t *)a3 + 0x20 + (v6 << 4))) {
-        memmove((void *)dst, (uint8_t *)a3 + 0x20, v6 << 4);
+    if (ptr != a3 || (uintptr_t)((uint8_t *)ptr + 0x20) >= (uintptr_t)((uint8_t *)a3 + 0x20 + (v6 << 4))) {
+        memmove((uint8_t *)ptr + 0x20, (uint8_t *)a3 + 0x20, v6 << 4);
     }
     a3->f_10 = 0;
     swift_bridgeObjectRelease(a3);

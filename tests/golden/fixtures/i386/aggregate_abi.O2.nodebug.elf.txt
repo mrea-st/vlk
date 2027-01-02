@@ -15,7 +15,7 @@
 
 struct S_abi_hfa2_adjust_s1 { uint64_t f_0; double f_8; };
 struct S_abi_hfa3_adjust_s1 { uint64_t f_0; uint64_t f_8; double f_10; };
-struct S_abi_hfa4_adjust_s1 { uint64_t f_0; uint64_t f_8; uint64_t f_10; uint64_t f_18; };
+struct S_abi_hfa4_adjust_s1 { uint64_t f_0; uint64_t f_8; uint64_t f_10; double f_18; };
 struct S_abi_indirect_make_s1 {
     uint32_t f_0;
     uint32_t f_4;
@@ -116,9 +116,9 @@ int32_t abi_hfa4_adjust(struct S_abi_hfa4_adjust_s1 *a0, uint32_t a1, uint32_t a
     struct S_abi_hfa4_adjust_s1 *v1 = a0;
     a7 = a8 + a7;
     __builtin_memmove(v1, incoming_bytes + 0x4, 16);
-    int64_t v5 = *(uint64_t *)&a7;
+    int64_t v3 = *(uint64_t *)&a7;
     v1->f_10 = *(uint64_t *)__builtin_memcpy((uint64_t[1]){0}, incoming_bytes + 0x14, 8);
-    v1->f_18 = v5;
+    *(uint64_t *)((uint8_t *)v1 + 0x18) = v3;
     return (uintptr_t)v1;
 }
 
@@ -162,13 +162,13 @@ int32_t abi_indirect_make(struct S_abi_indirect_make_s1 *a0, uint64_t a1, uint32
     int32_t v4 = (uint32_t)a4;
     int32_t v5 = (uint32_t)(a4 >> 32);
     *(uint64_t *)v1 = a4 + a1;
-    uint32_t v6 = a3;
-    v1->f_c = v5 ^ v6;
-    uint32_t v10 = a2;
-    uint32_t v11 = v2 - v10;
-    v1->f_8 = v4 ^ v10;
-    v1->f_10 = v11;
-    v1->f_14 = v3 - v6 - (v11 + v10 < v10);
+    uint32_t v7 = a3;
+    v1->f_c = v5 ^ v7;
+    uint32_t v8 = a2;
+    uint32_t v10 = v2 - v8;
+    v1->f_8 = v4 ^ v8;
+    v1->f_10 = v10;
+    v1->f_14 = v3 - v7 - (v10 + v8 < v8);
     return (uintptr_t)v1;
 }
 

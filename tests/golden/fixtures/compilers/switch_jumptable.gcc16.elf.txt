@@ -20,13 +20,13 @@ int d7(int x) {
         g += 1U;
         break;
     case 2:
-        for (uint32_t i = 0; i != 3; i++) {
-            g += i;
+        for (uint32_t i_7 = 0; i_7 != 3; i_7++) {
+            g += i_7;
         }
         break;
     case 3:
-        for (uint32_t i_2 = 0; i_2 != 4; i_2++) {
-            g += i_2;
+        for (uint32_t i_8 = 0; i_8 != 4; i_8++) {
+            g += i_8;
         }
         break;
     case 4:
@@ -50,13 +50,13 @@ int d7(int x) {
         }
         break;
     case 8:
-        for (uint32_t i_7 = 0; i_7 != 9; i_7++) {
-            g += i_7;
+        for (uint32_t i = 0; i != 9; i++) {
+            g += i;
         }
         break;
     case 9:
-        for (uint32_t i_8 = 0; i_8 != 10; i_8++) {
-            g += i_8;
+        for (uint32_t i_2 = 0; i_2 != 10; i_2++) {
+            g += i_2;
         }
         break;
     default:

@@ -23,14 +23,14 @@ unsigned long long frame_bounds(unsigned long long seed) {
         v10 = v3 + (v9 < v2);
     } while (v1 != (void *)(values + 0x40));
     int32_t v4 = 0;
-    uint32_t v11 = 0;
+    uint32_t v5 = 0;
     uint32_t *v6 = (uint32_t *)((uint8_t *)&values);
     do {
         int32_t v7 = *v6;
         int32_t v8 = v6[1];
         v6 += 0x2;
-        v11 ^= v8;
+        v5 ^= v8;
         v4 ^= v7;
     } while (v6 != (void *)(values + 0x40));
-    return (uint32_t)v4 | (uint64_t)v11 << 32;
+    return (uint32_t)v4 | (uint64_t)v5 << 32;
 }

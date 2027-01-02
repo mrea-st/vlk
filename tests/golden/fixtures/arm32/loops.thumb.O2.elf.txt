@@ -65,9 +65,9 @@ int sum_till_neg(const int *p, int n) {
     int32_t v6 = 0;
     uint32_t v7 = 0;
     while (true) {
-        int32_t v11 = v4[-3];
-        if (v11 <= -1) break;
-        v6 += (uint32_t)v11;
+        int32_t v13 = v4[-3];
+        if (v13 <= -1) break;
+        v6 += (uint32_t)v13;
         if (v5 == v7) {
             break;
         }
@@ -81,21 +81,21 @@ int sum_till_neg(const int *p, int n) {
         if (v10 == 0xfffffffe) {
             break;
         }
-        int32_t v14 = v8->f_8;
-        if (v14 < 0) {
+        int32_t v11 = v8->f_8;
+        if (v11 < 0) {
             break;
         }
-        v6 += (uint32_t)v14;
+        v6 += (uint32_t)v11;
         if (v10 == 0xfffffffd) {
             break;
         }
-        int32_t v15 = *v4;
+        int32_t v12 = *v4;
         v4 += 0x4;
-        if (v15 < 0) {
+        if (v12 < 0) {
             break;
         }
         v7 += 4;
-        v6 += (uint32_t)v15;
+        v6 += (uint32_t)v12;
         if (n == v7) {
             return v6;
         }
@@ -117,11 +117,11 @@ int sum_until_zero(const int *p, int n) {
     int32_t v5 = 0;
     uint32_t v6 = 0;
     while (n != v6) {
-        int32_t v7 = v3[-3];
-        if (v7 == 0) {
+        int32_t v8 = v3[-3];
+        if (v8 == 0) {
             break;
         }
-        v5 += v7 & (v7 >> 31 ^ 0xffffffff);
+        v5 += v8 & (v8 >> 31 ^ 0xffffffff);
         if (v4 == v6) {
             break;
         }
@@ -135,21 +135,21 @@ int sum_until_zero(const int *p, int n) {
         if (v12 == 0xfffffffe) {
             break;
         }
-        int32_t v14 = v9->f_8;
-        if (v14 == 0) {
+        int32_t v13 = v9->f_8;
+        if (v13 == 0) {
             break;
         }
-        v5 += v14 & (v14 >> 31 ^ 0xffffffff);
+        v5 += v13 & (v13 >> 31 ^ 0xffffffff);
         if (v12 == 0xfffffffd) {
             break;
         }
-        int32_t v15 = *v3;
+        int32_t v7 = *v3;
         v3 += 0x4;
-        if (v15 == 0) {
+        if (v7 == 0) {
             return v5;
         }
         v6 += 4;
-        v5 += v15 & (v15 >> 31 ^ 0xffffffff);
+        v5 += v7 & (v7 >> 31 ^ 0xffffffff);
     }
     return v5;
 }

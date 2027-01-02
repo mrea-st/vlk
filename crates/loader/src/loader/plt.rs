@@ -11,7 +11,7 @@ use object::{RelocationFlags, RelocationTarget, SymbolIndex};
 
 use super::argument_stubs::{ArgumentStub, Held};
 use super::discover::{Decode, Transfer, sweep};
-use super::relocate::{fills_slot, indirect, placed_at_load, thread};
+use super::relocate::{fills_pointer, indirect, placed_at_load, thread};
 use super::{Image, Pointer};
 
 /// Whether a section holds linkage stubs, whose code no prologue scan
@@ -121,14 +121,15 @@ pub(super) fn mips_local_entries(file: &ObjFile) -> Option<std::ops::Range<u64>>
 
 /// The MIPS global offset table has no relocations: its dynamic tags give the number of
 /// local entries and the first dynamic symbol with an entry, and the rest pair off in order.
-/// Only the slots of the linkage stubs, which a program at a fixed address has, have some.
+/// The slots of the linkage stubs, which a program at a fixed address has, and the pointers in
+/// its data have some.
 fn mips_imports(file: &ObjFile) -> FxHashMap<u64, String> {
     let mut imports = named_slots(file, true).unwrap_or_default();
     let relocations = file.dynamic_relocations().into_iter().flatten();
     let linked: FxHashSet<u64> = relocations
         .filter(|(_, relocation)| {
             matches!(relocation.flags(), RelocationFlags::Elf { r_type }
-                if fills_slot(file.architecture(), r_type.0))
+                if fills_pointer(file.architecture(), r_type.0))
         })
         .map(|(slot, _)| slot)
         .collect();

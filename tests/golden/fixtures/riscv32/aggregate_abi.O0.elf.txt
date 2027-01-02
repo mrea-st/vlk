@@ -180,16 +180,16 @@ struct abi_triple abi_indirect_make(struct abi_pair value, unsigned long long de
     uint8_t *value_address = (uint8_t *)&value;
     uint8_t *result_address = (uint8_t *)&result;
 
-    uint32_t v6 = delta;
-    uint32_t v7 = delta >> 32;
+    uint32_t v4 = delta;
+    uint32_t v11 = delta >> 32;
     uint32_t v3 = *(uint32_t *)__builtin_memcpy((uint32_t[1]){0}, value_address, 4);
-    uint32_t v5 = *(uint32_t *)__builtin_memcpy((uint32_t[1]){0}, value_address + 0x4, 4) + v7 + (v6 + v3 < v3);
+    uint32_t v5 = *(uint32_t *)__builtin_memcpy((uint32_t[1]){0}, value_address + 0x4, 4) + v11 + (v4 + v3 < v3);
     result.first = delta + value.low;
-    int32_t v13 = *(uint32_t *)__builtin_memcpy((uint32_t[1]){0}, value_address + 0x8, 4) ^ v6;
-    __builtin_memcpy(result_address + 0xc, &(uint32_t){*(uint32_t *)__builtin_memcpy((uint32_t[1]){0}, value_address + 0xc, 4) ^ v7}, 4);
-    __builtin_memcpy(result_address + 0x8, &(uint32_t){v13}, 4);
-    int32_t v14 = *(uint32_t *)__builtin_memcpy((uint32_t[1]){0}, value_address + 0x4, 4);
-    int32_t v4 = *(uint32_t *)__builtin_memcpy((uint32_t[1]){0}, value_address, 4);
+    int32_t v6 = *(uint32_t *)__builtin_memcpy((uint32_t[1]){0}, value_address + 0x8, 4) ^ v4;
+    __builtin_memcpy(result_address + 0xc, &(uint32_t){*(uint32_t *)__builtin_memcpy((uint32_t[1]){0}, value_address + 0xc, 4) ^ v11}, 4);
+    __builtin_memcpy(result_address + 0x8, &(uint32_t){v6}, 4);
+    int32_t v7 = *(uint32_t *)__builtin_memcpy((uint32_t[1]){0}, value_address + 0x4, 4);
+    int32_t v8 = *(uint32_t *)__builtin_memcpy((uint32_t[1]){0}, value_address, 4);
     int32_t v9 = *(uint32_t *)__builtin_memcpy((uint32_t[1]){0}, value_address + 0xc, 4);
     int32_t v10 = *(uint32_t *)__builtin_memcpy((uint32_t[1]){0}, value_address + 0x8, 4);
     result.third = value.low - value.high;

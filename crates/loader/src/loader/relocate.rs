@@ -1608,6 +1608,14 @@ pub(super) fn fills_slot(architecture: object::Architecture, r_type: u32) -> boo
     dynamic_kind(architecture, r_type) == Some(Pointer::Slot)
 }
 
+/// Whether a dynamic relocation fills a pointer with the address of its symbol.
+pub(super) fn fills_pointer(architecture: object::Architecture, r_type: u32) -> bool {
+    matches!(
+        dynamic_kind(architecture, r_type),
+        Some(Pointer::Slot | Pointer::Absolute)
+    )
+}
+
 /// Whether a dynamic relocation only adds the load address to an address the place holds.
 pub(super) fn moves_address(architecture: object::Architecture, r_type: u32) -> bool {
     dynamic_kind(architecture, r_type) == Some(Pointer::Relative)

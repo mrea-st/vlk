@@ -201,11 +201,29 @@ fn raw_code_sweeps_find_the_functions_after_ends_and_none_inside() {
         ),
     ] {
         let starts = match sweep {
-            Sweep::X86(bits) => x86::function_starts(&code, 0, bits),
+            Sweep::X86(bits) => x86::function_starts(&code, 0, bits, &Default::default()),
             Sweep::Aarch64 => aarch64::function_starts(&code, 0, &Default::default()),
         };
         assert_eq!(starts, expected, "{name}");
     }
+}
+
+/// Bytes before a known function that are no code decode past its start.
+#[test]
+fn the_search_for_functions_keeps_to_the_known_ones() {
+    use vlk_loader::loader::{NameSource, upsert};
+    #[rustfmt::skip]
+    let code = [
+        0xc3, 0xff,             // (data)
+        0x60,                   // pushad
+        0xbe, 0xc3, 0, 0, 0,    // mov esi, 0xc3
+        0xc3,                   // ret
+        0x40, 0xc3,             // inc eax; ret
+    ];
+    let mut known = Default::default();
+    assert_eq!(x86::function_starts(&code, 0, 32, &known), [1, 4, 5]);
+    upsert(&mut known, 2, None, None, NameSource::Entry);
+    assert_eq!(x86::function_starts(&code, 0, 32, &known), [2, 9]);
 }
 
 #[test]

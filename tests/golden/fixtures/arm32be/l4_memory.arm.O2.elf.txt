@@ -56,8 +56,8 @@ int array_sum(const int *a, int n) {
             vector.low.u64 = vlk_add_lanes32(vector_2.low.u64 << 32 | vector_2.low.u64 >> 32, vector.low.u64);
             vector.high.u64 = vlk_add_lanes32(vector_2.high.u64 << 32 | vector_2.high.u64 >> 32, vector.high.u64);
         } while (v6 != 0);
-        uint64_t v13 = vlk_add_lanes32(vector.low.u64, vector.high.u64);
-        v2 = v13 + (v13 >> 32);
+        uint64_t v9 = vlk_add_lanes32(vector.low.u64, vector.high.u64);
+        v2 = v9 + (v9 >> 32);
         if (n == v1) {
             return v2;
         }
@@ -65,10 +65,10 @@ int array_sum(const int *a, int n) {
     const int *v10 = a + (int32_t)v1;
     uint32_t v11 = n - v1;
     do {
-        uint32_t v14 = *v10;
+        uint32_t v12 = *v10;
         ++v10;
         --v11;
-        v2 += v14;
+        v2 += v12;
     } while (v11 != 0);
     return v2;
 }

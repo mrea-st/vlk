@@ -107,12 +107,12 @@ struct abi_hfa3 abi_hfa3_adjust(struct abi_hfa3 value, double bias) {
     int32_t v3 = *(uint32_t *)__builtin_memcpy((uint32_t[1]){0}, value_address + 0x8, 4);
     value.c = bias + v1;
     __builtin_memcpy(result_address + 0x4, &(uint32_t){v2}, 4);
-    int32_t v9 = *(uint32_t *)__builtin_memcpy((uint32_t[1]){0}, value_address + 0xc, 4);
+    int32_t v4 = *(uint32_t *)__builtin_memcpy((uint32_t[1]){0}, value_address + 0xc, 4);
     __builtin_memcpy(result_address + 0x8, &(uint32_t){v3}, 4);
-    int32_t v10 = *(uint32_t *)__builtin_memcpy((uint32_t[1]){0}, value_address + 0x10, 4);
+    int32_t v5 = *(uint32_t *)__builtin_memcpy((uint32_t[1]){0}, value_address + 0x10, 4);
     int32_t v6 = *(uint32_t *)__builtin_memcpy((uint32_t[1]){0}, value_address + 0x14, 4);
-    __builtin_memcpy(result_address + 0xc, &(uint32_t){v9}, 4);
-    __builtin_memcpy(result_address + 0x10, &(uint32_t){v10}, 4);
+    __builtin_memcpy(result_address + 0xc, &(uint32_t){v4}, 4);
+    __builtin_memcpy(result_address + 0x10, &(uint32_t){v5}, 4);
     __builtin_memcpy(result_address + 0x14, &(uint32_t){v6}, 4);
     return result;
 }
@@ -130,17 +130,17 @@ struct abi_hfa4 abi_hfa4_adjust(struct abi_hfa4 value, double bias) {
     int32_t v2 = *(uint32_t *)__builtin_memcpy((uint32_t[1]){0}, value_address + 0x8, 4);
     double v3 = value.d;
     __builtin_memcpy(result_address + 0x4, &(uint32_t){v1}, 4);
-    int32_t v11 = *(uint32_t *)__builtin_memcpy((uint32_t[1]){0}, value_address + 0xc, 4);
+    int32_t v4 = *(uint32_t *)__builtin_memcpy((uint32_t[1]){0}, value_address + 0xc, 4);
     __builtin_memcpy(result_address + 0x8, &(uint32_t){v2}, 4);
-    int32_t v12 = *(uint32_t *)__builtin_memcpy((uint32_t[1]){0}, value_address + 0x10, 4);
+    int32_t v5 = *(uint32_t *)__builtin_memcpy((uint32_t[1]){0}, value_address + 0x10, 4);
     value.d = bias + v3;
-    __builtin_memcpy(result_address + 0xc, &(uint32_t){v11}, 4);
-    int32_t v13 = *(uint32_t *)__builtin_memcpy((uint32_t[1]){0}, value_address + 0x14, 4);
-    __builtin_memcpy(result_address + 0x10, &(uint32_t){v12}, 4);
-    int32_t v14 = *(uint32_t *)__builtin_memcpy((uint32_t[1]){0}, value_address + 0x18, 4);
+    __builtin_memcpy(result_address + 0xc, &(uint32_t){v4}, 4);
+    int32_t v6 = *(uint32_t *)__builtin_memcpy((uint32_t[1]){0}, value_address + 0x14, 4);
+    __builtin_memcpy(result_address + 0x10, &(uint32_t){v5}, 4);
+    int32_t v7 = *(uint32_t *)__builtin_memcpy((uint32_t[1]){0}, value_address + 0x18, 4);
     int32_t v8 = *(uint32_t *)__builtin_memcpy((uint32_t[1]){0}, value_address + 0x1c, 4);
-    __builtin_memcpy(result_address + 0x14, &(uint32_t){v13}, 4);
-    __builtin_memcpy(result_address + 0x18, &(uint32_t){v14}, 4);
+    __builtin_memcpy(result_address + 0x14, &(uint32_t){v6}, 4);
+    __builtin_memcpy(result_address + 0x18, &(uint32_t){v7}, 4);
     __builtin_memcpy(result_address + 0x1c, &(uint32_t){v8}, 4);
     return result;
 }

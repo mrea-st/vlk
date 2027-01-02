@@ -176,44 +176,6 @@ fn renderer_copy_coalescing_preserves_the_returned_value_smt() {
 }
 
 #[test]
-fn values_a_register_held_one_after_another_become_one_variable() {
-    // v1 = a0 + 1; v2 = v1 * 2; v3 = a1 + 3; return v2 + v3, with v1 and
-    // v3 from one register: v1 is dead before v3 is set.
-    let (v1, v2, v3) = (VARIABLE_BASE, VARIABLE_BASE + 1, VARIABLE_BASE + 2);
-    let mut ir = FunctionIr::single_block(
-        Isa::X86_64,
-        vec![
-            assign(v1, Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::number(1))),
-            assign(
-                v2,
-                Expr::bin(BinOp::Mul, Expr::reg(v1, 64), Expr::number(2)),
-            ),
-            assign(v3, Expr::bin(BinOp::Add, Expr::reg(6, 64), Expr::number(3))),
-            Stmt::ret(Expr::bin(BinOp::Add, Expr::reg(v2, 64), Expr::reg(v3, 64))),
-        ],
-    );
-    ir.code.variable_registers = [(v1, 0), (v2, 1), (v3, 0)].into_iter().collect();
-    let mut addressed = ir.clone();
-    coalesce_copies(&mut ir);
-    let written: Vec<RegisterIndex> = ir.code.blocks[0]
-        .stmts
-        .iter()
-        .filter_map(|stmt| match &stmt.kind {
-            StmtKind::Assign { dest, .. } => Some(dest.index),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(written, [v1, v2, v1], "{}", ir.render());
-    addressed.code.blocks[0].stmts[3] = Stmt::ret(Expr::load(Expr::reg(v3, 64), 8));
-    coalesce_copies(&mut addressed);
-    assert!(
-        matches!(&addressed.code.blocks[0].stmts[2].kind, StmtKind::Assign { dest, .. } if dest.index == v3),
-        "{}",
-        addressed.render()
-    );
-}
-
-#[test]
 fn a_joined_variable_keeps_only_a_type_that_holds_the_values_of_all() {
     // v1 = a0 & 0xffff; if (a1 != 0) v2 = v1; else v2 = a2 & high; return v2.
     let (v1, v2) = (VARIABLE_BASE, VARIABLE_BASE + 1);

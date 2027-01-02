@@ -80,11 +80,11 @@ int32_t state_step(struct S_state_tally_a0 *a0, int32_t a1) {
     }
     state_tally(v1, *(uint8_t *)(uintptr_t)(v1->f_4 + v1->f_14));
     --v1->f_10;
-    uint32_t v6 = v1->f_14 + 1;
-    v1->f_14 = v6;
+    uint32_t v5 = v1->f_14 + 1;
+    v1->f_14 = v5;
     v1->f_58 = v1->f_58 << 1 | v1->f_c & 0x1;
     if (v1->f_60 < 0) {
-        v1->f_60 = v6;
+        v1->f_60 = v5;
     }
     return v1->f_5c;
 }

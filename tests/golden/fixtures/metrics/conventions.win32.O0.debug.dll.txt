@@ -49,8 +49,8 @@ int _call_conventions(int x) {
 
     int32_t v1 = _cdecl_add(x, 1);
     local_0 = v1;
-    uint32_t v5 = _stdcall_add_8(x, 2);
+    uint32_t v2 = _stdcall_add_8(x, 2);
     uint32_t v3 = _fastcall_add_12(x, 3, 4);
     uint32_t v4 = _thiscall_add(x, 5);
-    return local_0 + v5 + v3 + v4;
+    return local_0 + v2 + v3 + v4;
 }

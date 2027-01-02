@@ -55,7 +55,7 @@ pub fn entry_types(
     types
 }
 
-fn types_of(
+pub(crate) fn types_of(
     ir: &FunctionIr,
     narrow: &FxHashSet<RegisterIndex>,
     float_return: Option<Precision>,
@@ -656,6 +656,32 @@ fn is_multiple_of_size(expr: &Expr, size: u64) -> bool {
             scale != 1 && scale.is_multiple_of(size)
         }
     }
+}
+
+/// Whether the code only adds to what `register` holds, or takes it whole.
+pub(crate) fn only_offset(ir: &FunctionIr, register: RegisterIndex) -> bool {
+    fn whole(expr: &Expr, register: RegisterIndex, bits: u8, as_value: bool) -> bool {
+        match expr {
+            Expr::Reg { index, width } => *index != register || (as_value && *width == bits),
+            Expr::Bin {
+                op: BinOp::Add | BinOp::Sub,
+                lhs,
+                rhs,
+                ..
+            } => whole(lhs, register, bits, true) && whole(rhs, register, bits, true),
+            Expr::Load { addr, .. } => whole(addr, register, bits, true),
+            other => vlk_ir::ir::visit::children(other)
+                .into_iter()
+                .all(|child| whole(child, register, bits, false)),
+        }
+    }
+    let bits = vlk_arch::arch::pointer_bits(ir.isa);
+    ir.code
+        .blocks
+        .iter()
+        .flat_map(|block| &block.stmts)
+        .flat_map(Stmt::operands)
+        .all(|operand| whole(operand, register, bits, true))
 }
 
 pub fn literal_offsets(ir: &FunctionIr) -> FxHashSet<RegisterIndex> {
@@ -1556,7 +1582,7 @@ pub fn base(addr: &Expr) -> Option<RegisterIndex> {
 
 /// Whether the constant in the sum `addr` may be where a table is rather than a distance in
 /// an object: no small number.
-fn starts_far(addr: &Expr) -> bool {
+pub(crate) fn starts_far(addr: &Expr) -> bool {
     let mut terms = Vec::new();
     sum_terms(low_word(addr), false, &mut terms);
     terms.iter().any(|(term, _)| {

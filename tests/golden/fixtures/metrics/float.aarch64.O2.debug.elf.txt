@@ -51,10 +51,10 @@ double average(const double *values, int n) {
     const double *v13 = values + v3;
     uint64_t v11 = (uint32_t)n - v3;
     do {
-        double v14 = *v13;
+        double v12 = *v13;
         ++v13;
         --v11;
-        v1 = v1 + v14;
+        v1 = v1 + v12;
     } while (v11 != 0);
     return v1 / n;
 }

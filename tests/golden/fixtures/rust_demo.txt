@@ -1,4 +1,4 @@
-# rust_demo: elf x86_64 0x14e70, 545 functions, 0 lift failures, 0 unsupported, 733 gotos
+# rust_demo: elf x86_64 0x14e70, 545 functions, 0 lift failures, 0 unsupported, 736 gotos
 0x14e70 38 _start symtab,entry,unwind
 0x14ea0 48 deregister_tm_clones symtab
 0x14ed0 64 register_tm_clones symtab
@@ -588,7 +588,7 @@ static inline uint64_t vlk_sign_bits8(uint64_t a) {
 }
 #endif
 int64_t i32__fmt_520e0(uint32_t *a0, void *a1);
-int64_t stdio___print(int64_t a0, int64_t a1);
+int64_t stdio___print(void *a0, void *a1);
 struct vlk_results2 memchr_raw__find_sse2(int32_t a0, uint8_t *a1, uint8_t *a2);
 typedef uint64_t vlk_unaligned_u64 __attribute__((aligned(1), may_alias));
 /* end vlk prelude */
@@ -603,7 +603,7 @@ int64_t rust_demo__main(void) {
 
     local_0 = 42;
     local_1 = (__typeof__(local_1)){ &local_0, (void *)i32__fmt_520e0 };
-    return stdio___print((uintptr_t)&g_5091, (uintptr_t)(&local_1.f_0));
+    return stdio___print(&g_5091, &local_1.f_0);
 }
 -- references
 0x5091 .rodata
@@ -650,20 +650,20 @@ struct vlk_results2 memchr_raw__detect(int32_t a0, uint8_t *a1, uint8_t *a2) {
             uint64_t v20 = vlk_equal_lanes8(*(vlk_unaligned_u64 *)(v2 + 0x20), v6);
             uint64_t v21 = vlk_equal_lanes8(*(vlk_unaligned_u64 *)(v2 + 0x28), v6);
             if ((vlk_sign_bits8(v18 | v20 | (v14 | v16)) | vlk_sign_bits8(v19 | v21 | (v15 | v17)) << 8) != 0) {
-                uint32_t v30 = vlk_sign_bits8(v14) | vlk_sign_bits8(v15) << 8;
+                uint32_t v26 = vlk_sign_bits8(v14) | vlk_sign_bits8(v15) << 8;
+                if (v26 != 0) {
+                    return (struct vlk_results2){ 1, v2 + __builtin_ctzg(v26, 32) - 16 };
+                }
+                uint32_t v30 = vlk_sign_bits8(v16) | vlk_sign_bits8(v17) << 8;
                 if (v30 != 0) {
-                    return (struct vlk_results2){ 1, v2 + __builtin_ctzg(v30, 32) - 16 };
+                    uint64_t v31 = v2 + __builtin_ctzg(v30, 32);
+                    return (struct vlk_results2){ 1, v31 };
                 }
-                uint32_t v31 = vlk_sign_bits8(v16) | vlk_sign_bits8(v17) << 8;
-                if (v31 != 0) {
-                    uint64_t v32 = v2 + __builtin_ctzg(v31, 32);
-                    return (struct vlk_results2){ 1, v32 };
-                }
-                uint32_t v33 = vlk_sign_bits8(v18) | vlk_sign_bits8(v19) << 8;
-                if (v33 == 0) {
+                uint32_t v27 = vlk_sign_bits8(v18) | vlk_sign_bits8(v19) << 8;
+                if (v27 == 0) {
                     return (struct vlk_results2){ 1, v2 + __builtin_ctzg((uint32_t)(vlk_sign_bits8(v20) | vlk_sign_bits8(v21) << 8), 32) + 32 };
                 }
-                return (struct vlk_results2){ 1, v2 + __builtin_ctzg(v33, 32) + 16 };
+                return (struct vlk_results2){ 1, v2 + __builtin_ctzg(v27, 32) + 16 };
             }
             uint64_t v22 = v2 - 16;
             v2 += 64;
@@ -674,8 +674,8 @@ struct vlk_results2 memchr_raw__detect(int32_t a0, uint8_t *a1, uint8_t *a2) {
             }
         }
     }
-    uint64_t v34 = (uintptr_t)(a2 - 0x10);
-    while ((uintptr_t)v10 <= v34) {
+    uint64_t v23 = (uintptr_t)(a2 - 0x10);
+    while ((uintptr_t)v10 <= v23) {
         v2 = vlk_sign_bits8(vlk_equal_lanes8(*(vlk_unaligned_u64 *)v10, v6)) | vlk_sign_bits8(vlk_equal_lanes8(*(vlk_unaligned_u64 *)(v10 + 0x1), v6)) << 8;
         if ((uint32_t)v2 != 0) {
             return (struct vlk_results2){ 1, (uintptr_t)((uint8_t *)v10 + __builtin_ctzg((uint32_t)v2, 32)) };

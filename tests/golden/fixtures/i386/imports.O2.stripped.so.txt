@@ -22,8 +22,8 @@ int32_t sub_1470(uint32_t a0);
 == 0x13c0 report
 -- decompile
 /* vlk pseudo-C: report @ 0x13c0 */
-int32_t report(uint32_t a0) {
-    const char *s = (const char *)(uintptr_t)a0;
+int32_t report(const char *a0) {
+    const char *s = a0;
     puts(s);
     uint32_t len = strlen(s);
     return (uint32_t)sub_1400(s, 3) + len;
@@ -79,9 +79,9 @@ int32_t sub_1470(uint32_t a0) {
 == 0x1490 copy
 -- decompile
 /* vlk pseudo-C: copy @ 0x1490 */
-int32_t copy(uint32_t a0, uint32_t a1) {
-    void *dst = (void *)(uintptr_t)a0;
-    const char *s = (const char *)(uintptr_t)a1;
+int32_t copy(void *a0, const char *a1) {
+    void *dst = a0;
+    const char *s = a1;
     uint32_t len = strlen(s);
     memcpy(dst, s, len + 1);
     return sub_1400(dst, 1);

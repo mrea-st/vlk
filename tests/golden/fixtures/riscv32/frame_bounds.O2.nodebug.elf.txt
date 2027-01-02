@@ -23,14 +23,14 @@ uint64_t frame_bounds(uint64_t a0) {
         v10 = v3 + (v9 < v2);
     } while (v1 != (void *)(local_0 + 0x200));
     int32_t v4 = 0;
-    uint32_t v11 = 0;
+    uint32_t v5 = 0;
     uint32_t *v6 = (uint32_t *)(local_0);
     do {
         int32_t v7 = *v6;
         int32_t v8 = v6[1];
         v6 += 0x2;
-        v11 ^= v8;
+        v5 ^= v8;
         v4 ^= v7;
     } while (v6 != (void *)(local_0 + 0x200));
-    return (uint32_t)v4 | (uint64_t)v11 << 32;
+    return (uint32_t)v4 | (uint64_t)v5 << 32;
 }

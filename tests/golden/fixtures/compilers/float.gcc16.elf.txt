@@ -35,9 +35,9 @@ double average(const double *values, int n) {
         }
     }
     do {
-        v2 = v2 + *values;
+        double v4 = v2 + *values;
         values += 0x2;
-        v2 = v2 + values[-1];
+        v2 = v4 + values[-1];
     } while (values != v3);
     return v2 / n;
 }

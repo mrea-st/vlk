@@ -31,11 +31,11 @@ int32_t reversed(uint32_t *a0, uint32_t a1) {
 == 0xc0 either
 -- decompile
 /* vlk pseudo-C: either @ 0xc0 */
-int32_t either(int64_t a0, uint64_t a1) {
+int32_t either(uint8_t *a0, uint64_t a1) {
     uint8_t *v2;
 
     if (a1 >= 0x100) {
-        v2 = (uint8_t *)a0;
+        v2 = a0;
     } else {
         v2 = __builtin_alloca(a1 + 0x10 & 0xfffffffffffffff0);
     }
@@ -74,8 +74,8 @@ int32_t aligned(uint64_t a0) {
     int64_t v2 = (uintptr_t)__builtin_alloca((a0 + 0xf & 0xfffffffffffffff0) + 0x3f & 0xffffffffffffffc0);
     local_1 = v2;
     local_2 = fill(local_0.gap_0, 64);
-    uint32_t v5 = fill(local_1, local_0.f_60);
-    return local_2 + v5;
+    uint32_t v4 = fill(local_1, local_0.f_60);
+    return local_2 + v4;
 }
 
 == 0x1000 fill

@@ -2256,18 +2256,23 @@ pub fn hand_on_pointers(
     pointers: &dyn Fn(u64) -> u32,
 ) {
     let handed = handed_on(blocks, isa, params, pointers);
-    let pointer_bits = u32::from(vlk_arch::arch::pointer_bits(isa));
     for param in params {
-        if handed.contains(&param.index)
-            && param
-                .ty
-                .integer()
-                .is_some_and(|(bits, _)| bits == pointer_bits)
-            && !param.ty.is_pointer()
-        {
+        if handed.iter().any(|handed| handed.param == param.index) && may_be_pointer(param, isa) {
             param.ty = CType::pointer_to(CType::Void);
         }
     }
+}
+
+/// Whether nothing but what it is handed on to can tell that `param` is a pointer.
+fn may_be_pointer(param: &Param, isa: Isa) -> bool {
+    let bits = u32::from(vlk_arch::arch::pointer_bits(isa));
+    !param.ty.is_pointer() && param.ty.integer().is_some_and(|(held, _)| held == bits)
+}
+
+/// Whether `param` points at bytes that may be text.
+fn may_be_text(param: &Param) -> bool {
+    param.ty == CType::pointer_to(CType::int(1, false))
+        || param.ty == CType::pointer_to(CType::Void)
 }
 
 /// A byte or untyped pointer argument handed on where a callee reads a C string
@@ -2278,16 +2283,12 @@ pub fn hand_on_strings(
     params: &mut [Param],
     strings: &dyn Fn(u64) -> u32,
 ) {
-    let candidate = |param: &Param| {
-        param.ty == CType::pointer_to(CType::int(1, false))
-            || param.ty == CType::pointer_to(CType::Void)
-    };
-    if !params.iter().any(candidate) {
+    if !params.iter().any(may_be_text) {
         return;
     }
     let handed = handed_on(blocks, isa, params, strings);
     for param in params {
-        if handed.contains(&param.index) && candidate(param) {
+        if handed.iter().any(|handed| handed.param == param.index) && may_be_text(param) {
             param.ty = CType::pointer_to(CType::Named("char".to_owned()));
         }
     }
@@ -2299,14 +2300,33 @@ pub fn reads_string(ty: &CType) -> bool {
         if target.is_plain_char())
 }
 
-/// The arguments handed on at the positions `bits` gives for each callee.
+/// An argument of a call that is a parameter of the caller, unchanged.
+pub struct HandedOn {
+    pub param: RegisterIndex,
+    pub callee: u64,
+    pub position: usize,
+}
+
+/// The parameters handed on that only who takes them may tell to be pointers or text.
+pub fn handed_on_untyped(
+    blocks: &[Block],
+    isa: Isa,
+    params: &[Param],
+    positions: &dyn Fn(u64) -> u32,
+) -> Vec<HandedOn> {
+    let untyped = |param: &&Param| may_be_pointer(param, isa) || may_be_text(param);
+    let untyped: Vec<Param> = params.iter().filter(untyped).cloned().collect();
+    handed_on(blocks, isa, &untyped, positions)
+}
+
+/// The arguments handed on at the positions `bits_of` gives for each callee.
 fn handed_on(
     blocks: &[Block],
     isa: Isa,
     params: &[Param],
     bits_of: &dyn Fn(u64) -> u32,
-) -> FxHashSet<RegisterIndex> {
-    let mut handed = FxHashSet::default();
+) -> Vec<HandedOn> {
+    let mut handed = Vec::new();
     let takes = |stmt: &Stmt| {
         let target = stmt.call().and_then(|call| call.target);
         target.is_some_and(|target| bits_of(target) != 0)
@@ -2367,7 +2387,11 @@ fn handed_on(
                 Some(index) => origin.get(index),
                 None => origins.held_in_slot(arg),
             };
-            handed.extend(param.filter(|param| *param != DATUM));
+            handed.extend(param.filter(|param| *param != DATUM).map(|param| HandedOn {
+                param,
+                callee: *target,
+                position,
+            }));
         }
     });
     handed

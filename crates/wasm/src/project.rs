@@ -34,7 +34,7 @@ mod tests {
         binary.share(None).unwrap();
         let body = crate::body::of(&mut binary, ADDRESS).unwrap();
         let mut project: Value = serde_json::from_str(&text(&mut binary).unwrap()).unwrap();
-        let named = json!({ "target": body["variables"]["v7"], "name": "given_here" });
+        let named = json!({ "target": body["variables"]["v4"], "name": "given_here" });
         project["annotations"].as_array_mut().unwrap().push(named);
         assert!(set(&mut binary, &project.to_string()).unwrap());
         let code = binary.decompile(ADDRESS, None).unwrap();
@@ -94,7 +94,7 @@ mod tests {
         let plain = crate::body::of(&mut binary, ADDRESS).unwrap();
         assert_eq!(plain["unapplied"], json!([]));
         let mut project: Value = serde_json::from_str(&text(&mut binary).unwrap()).unwrap();
-        let target = &plain["variables"]["v7"];
+        let target = &plain["variables"]["v4"];
         project["annotations"] = json!([{ "target": target, "c_type": "float", "name": "given" }]);
         set(&mut binary, &project.to_string()).unwrap();
         let body = crate::body::of(&mut binary, ADDRESS).unwrap();

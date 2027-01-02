@@ -601,13 +601,13 @@ void scalar_halves(__fp16 *out, const float *a, float *back, int n) {
     float *v18 = back + (int32_t)v1;
     uint32_t v19 = n - v1;
     do {
-        uint32_t v24 = *(uint32_t *)v16;
+        uint32_t v20 = *(uint32_t *)v16;
         ++v16;
         --v19;
-        v24 = vlk_single_to_half(v24);
-        *(uint32_t *)v18 = vlk_half_to_single(v24 & 0xffff);
+        v20 = vlk_single_to_half(v20);
+        *(uint32_t *)v18 = vlk_half_to_single(v20 & 0xffff);
         ++v18;
-        *v17 = v24;
+        *v17 = v20;
         ++v17;
     } while (v19 != 0);
 }

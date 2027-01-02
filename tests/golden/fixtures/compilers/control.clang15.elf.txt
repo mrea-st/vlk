@@ -214,9 +214,9 @@ int skip_negatives(const int *p, int n) {
             vector_2.low.u64 = vlk_add_lanes32(vector_2.low.u64, vlk_greater_lanes32(vector_8.low.u64, 0) & vector_8.low.u64);
             vector_2.high.u64 = vlk_add_lanes32(vector_2.high.u64, vlk_greater_lanes32(vector_8.high.u64, 0) & vector_8.high.u64);
         }
-        uint64_t v28 = vlk_add_lanes32(vlk_add_lanes32(vector.high.u64, vector_2.high.u64), vlk_add_lanes32(vector.low.u64, vector_2.low.u64));
-        uint32_t t1 = v28 >> 32;
-        v3 = vlk_add_lanes32(t1 | (uint64_t)t1 << 32, v28);
+        uint64_t v24 = vlk_add_lanes32(vlk_add_lanes32(vector.high.u64, vector_2.high.u64), vlk_add_lanes32(vector.low.u64, vector_2.low.u64));
+        uint32_t t1 = v24 >> 32;
+        v3 = vlk_add_lanes32(t1 | (uint64_t)t1 << 32, v24);
         if (v2 == (uint32_t)n) {
             return v3;
         }

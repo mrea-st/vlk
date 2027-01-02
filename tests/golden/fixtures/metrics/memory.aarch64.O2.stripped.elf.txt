@@ -46,18 +46,18 @@ int64_t sub_210214(uint8_t *a0, uint8_t *a1, uint64_t a2) {
         } else {
             v1 = 0;
         }
-        int64_t v18 = v1;
+        int64_t v9 = v1;
         v1 = a2 & 0xfffffffffffffff8;
-        uint64_t *v19 = (uint64_t *)(a1 + v18);
-        uint64_t *v20 = (uint64_t *)(a0 + v18);
-        v18 -= (uint64_t)v1;
+        uint64_t *v18 = (uint64_t *)(a1 + v9);
+        uint64_t *v19 = (uint64_t *)(a0 + v9);
+        v9 -= (uint64_t)v1;
         do {
-            int64_t v21 = *v19;
+            int64_t v13 = *v18;
+            ++v18;
+            v9 += 8ULL;
+            *v19 = v13;
             ++v19;
-            v18 += 8ULL;
-            *v20 = v21;
-            ++v20;
-        } while (v18 != 0);
+        } while (v9 != 0);
         if (v1 == a2) {
             return (uintptr_t)a0;
         }

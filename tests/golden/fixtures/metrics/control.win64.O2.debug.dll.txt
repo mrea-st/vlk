@@ -48,8 +48,8 @@ static inline uint64_t vlk_greater_lanes32(uint64_t a, uint64_t b) {
 /* vlk pseudo-C: matrix_trace @ 0x180001000 */
 int matrix_trace(const int *m, int n) {
     uint64_t v10;
-    uint64_t v18;
     uint64_t j_2;
+    uint64_t v18;
 
     if (n <= 0) {
         return 0;

@@ -41,7 +41,7 @@ int pair_sum(struct pair *p) {
 -- decompile
 /* vlk pseudo-C: sum_arr @ 0x20144 */
 int sum_arr(const int *p, int n) {
-    int32_t v10;
+    int32_t v6;
 
     if (n < 1) {
         return 0;
@@ -50,31 +50,31 @@ int sum_arr(const int *p, int n) {
     uint32_t v2 = (uint32_t)n >> 2;
     int32_t v3 = 0;
     if (v2 == 0) {
-        v10 = 0;
+        v6 = 0;
     } else {
         const int *v4 = p - 0x4;
         uint32_t v5 = -(v2 << 2);
-        v10 = 0;
+        v6 = 0;
         while (v5 != v3) {
             uint32_t v7 = v4[4];
             v4 += 0x4;
             v3 -= 4;
             struct S_sum_arr_s1 *v8 = (struct S_sum_arr_s1 *)(v4 + 0x1);
-            v10 = v10 + v7 + v8->f_0 + v8->f_4 + v8->f_8;
+            v6 = v6 + v7 + v8->f_0 + v8->f_4 + v8->f_8;
         }
         if (v1 == 0) {
-            return v10;
+            return v6;
         }
         v3 = -(uint32_t)v3;
     }
-    v10 += (uint32_t)p[v3];
+    v6 += (uint32_t)p[v3];
     if (v1 == 1) {
-        return v10;
+        return v6;
     }
     struct S_sum_arr_s2 *v9 = (struct S_sum_arr_s2 *)(p + v3);
-    v10 += v9->f_4;
+    v6 += v9->f_4;
     if (v1 != 2) {
-        v10 += v9->f_8;
+        v6 += v9->f_8;
     }
-    return v10;
+    return v6;
 }

@@ -3,6 +3,7 @@
 
 pub(crate) mod declared_pointers;
 pub mod layouts;
+pub(crate) mod pointer_parameters;
 pub(crate) mod pointer_return;
 pub mod scales;
 pub(crate) mod signs;

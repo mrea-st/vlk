@@ -102,29 +102,29 @@ void copy_bytes(unsigned char *dst, const unsigned char *src, unsigned long n) {
         }
     }
 L_10010398:;
-    uint64_t v38 = n & 0x7;
-    uint64_t v1 = v2;
-    if (v38 != 0) {
-        int64_t v39 = v2 - 1;
-        uint8_t *v28 = (uint8_t *)(src + v39);
-        uint8_t *v29 = dst + v39;
-        v1 = v2;
-        while (v38 != 0) {
+    uint64_t v24 = n & 0x7;
+    uint64_t v25 = v2;
+    if (v24 != 0) {
+        int64_t v26 = v2 - 1;
+        uint8_t *v28 = (uint8_t *)(src + v26);
+        uint8_t *v29 = dst + v26;
+        v25 = v2;
+        while (v24 != 0) {
             uint8_t v30 = v28[1];
             ++v28;
-            ++v1;
+            ++v25;
             v29[1] = v30;
             ++v29;
-            --v38;
+            --v24;
         }
     }
     if (v2 - n > -8) {
         return;
     }
-    int64_t v40 = v1 - 8;
-    uint8_t *v32 = (uint8_t *)(src + v40);
-    uint8_t *v33 = dst + v40;
-    for (uint64_t i_2 = ((n - v1 - 0x8) >> 3) + 1; i_2 != 0; i_2--) {
+    int64_t v31 = v25 - 8;
+    uint8_t *v32 = (uint8_t *)(src + v31);
+    uint8_t *v33 = dst + v31;
+    for (uint64_t i_2 = ((n - v25 - 0x8) >> 3) + 1; i_2 != 0; i_2--) {
         uint8_t v35 = v32[8];
         v32 += 0x8;
         v33[8] = v35;

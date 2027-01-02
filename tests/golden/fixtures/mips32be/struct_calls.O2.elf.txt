@@ -78,12 +78,12 @@ int state_step(struct state *s, int flush) {
         return v4;
     }
     state_tally(v1, *(uint8_t *)(uintptr_t)(v1->window + v1->position));
-    uint32_t v6 = v1->position + 1;
-    v1->position = v6;
+    uint32_t v5 = v1->position + 1;
+    v1->position = v5;
     --v1->lookahead;
     v1->bits = v1->level & 0x1 | v1->bits << 1;
     if (v1->start < 0) {
-        v1->start = v6;
+        v1->start = v5;
     }
     return v1->valid;
 }

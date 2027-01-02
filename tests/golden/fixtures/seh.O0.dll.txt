@@ -82,8 +82,8 @@ int32_t seh_finally(int32_t a0) {
 == 0x1800010e0 seh_finally__finally_0
 -- decompile
 /* vlk pseudo-C: seh_finally__finally_0 @ 0x1800010e0 */
-int32_t seh_finally__finally_0(int64_t a0, uint64_t a1) {
-    return sub_180001100(a0 & 0xffffffffffffff00 | 0x1, (uint32_t *)(a1 + 48));
+int32_t seh_finally__finally_0(int64_t a0, void *a1) {
+    return sub_180001100(a0 & 0xffffffffffffff00 | 0x1, a1 + 0x30);
 }
 
 == 0x180001100 -

@@ -73,15 +73,15 @@ int32_t state_step(struct S_state_tally_a0 *a0, int64_t a1) {
         return v3;
     }
     state_tally(a0, a0->f_8[a0->f_20]);
-    uint32_t v5 = a0->f_20 + 1;
+    uint32_t v4 = a0->f_20 + 1;
     --a0->f_1c;
-    a0->f_20 = v5;
+    a0->f_20 = v4;
     a0->f_64 = a0->f_64 << 1 | a0->f_18 & 0xffffffff00000001;
     if (a0->f_70 < 0) {
-        a0->f_70 = v5;
+        a0->f_70 = v4;
     }
-    int32_t v6 = a0->f_68;
-    return v6;
+    int32_t v5 = a0->f_68;
+    return v5;
 }
 
 == 0x100103c0 stream_run

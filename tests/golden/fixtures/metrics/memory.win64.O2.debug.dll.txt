@@ -120,8 +120,8 @@ void fill_bytes(unsigned char *dst, unsigned char value, uint32_t n) {
         }
         int64_t v8 = v2;
         v2 = n & 0xfffffffc;
-        uint16_t v11 = vlk_interleave_low8(value, value);
-        int32_t v10 = v11 | (uint64_t)v11 << 16;
+        uint16_t v9 = vlk_interleave_low8(value, value);
+        int32_t v10 = v9 | (uint64_t)v9 << 16;
         do {
             *(uint32_t *)(dst + v8) = v10;
             v8 += 4ULL;

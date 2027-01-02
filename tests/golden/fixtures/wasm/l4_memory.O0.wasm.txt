@@ -30,10 +30,10 @@ int32_t point_dot(struct S_point_dot_a0 *a0, struct S_point_dot_a1 *a1) {
 == 0x100000219 array_sum
 -- decompile
 /* vlk pseudo-C: array_sum @ 0x100000219 */
-int32_t array_sum(uint32_t a0, int32_t a1) {
+int32_t array_sum(uint32_t *a0, int32_t a1) {
     int32_t result = 0;
     for (int32_t i = 0; i < a1; i++) {
-        result += *(uint32_t *)((a0 + ((uint64_t)i << 2)) & 0xffffffff);
+        result += a0[i];
     }
     return result;
 }

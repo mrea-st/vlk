@@ -1,4 +1,4 @@
-# compilers/rust_probe.rust1.75: elf x86_64 0x87f0, 482 functions, 0 lift failures, 0 unsupported, 808 gotos
+# compilers/rust_probe.rust1.75: elf x86_64 0x87f0, 482 functions, 0 lift failures, 0 unsupported, 812 gotos
 0x6000 27 _init symtab
 0x6030 16 __tls_get_addr plt
 0x6040 16 _Unwind_Resume plt
@@ -487,7 +487,7 @@
 extern uint8_t g_55398; /* address: 0x55398 */
 
 int64_t fmt__h89580a566c6be168(uint32_t *a0, void *a1);
-int64_t stdio___print(int64_t a0);
+int64_t stdio___print(void *a0);
 /* end vlk prelude */
 
 == 0x8940 rust_probe::main
@@ -505,7 +505,7 @@ int64_t rust_probe__main(void) {
     local_0.f_34 = 0;
     local_0.f_24 = (int64_t *)(&local_0.f_4);
     local_0.f_2c = 1;
-    return stdio___print((uintptr_t)(&local_0.f_14));
+    return stdio___print(&local_0.f_14);
 }
 -- references
 0x55398 .tbss

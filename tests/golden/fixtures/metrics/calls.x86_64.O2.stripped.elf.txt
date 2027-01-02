@@ -119,7 +119,7 @@ int32_t sub_201370(int32_t a0) {
         uint64_t v4 = (uint32_t)a0;
         a0 -= v3;
         struct vlk_vector vector = { .low.u64 = vlk_add_lanes32(v4 | v4 << 32, 0xffffffff00000000), .high.u64 = vlk_add_lanes32(v4 | v4 << 32, 0xfffffffdfffffffe) };
-        uint32_t v46 = v3;
+        uint32_t v13 = v3;
         vector_3.low.u64 = 0x100000001;
         vector_4.low.u64 = 0x100000001;
         vector_3.high.u64 = 0x100000001;
@@ -133,8 +133,8 @@ int32_t sub_201370(int32_t a0) {
             vector_4.high.u64 = vlk_interleave_high32(v29, (vector_4.high.u64 >> 32) * (vector_2.high.u64 >> 32) << 32);
             vector.low.u64 = vlk_add_lanes32(vector.low.u64, 0xfffffff8fffffff8);
             vector.high.u64 = vlk_add_lanes32(vector.high.u64, 0xfffffff8fffffff8);
-            v46 -= 8;
-        } while (v46 != 0);
+            v13 -= 8;
+        } while (v13 != 0);
         result = (vector_4.high.u64 >> 32) * (vector_3.high.u64 >> 32) * ((vector_4.low.u64 >> 32) * (vector_3.low.u64 >> 32)) * (vector_4.high.u64 * vector_3.high.u64 * (vector_4.low.u64 * vector_3.low.u64));
         if (v2 == v3) {
             return result;

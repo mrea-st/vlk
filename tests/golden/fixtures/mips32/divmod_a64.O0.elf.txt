@@ -60,9 +60,9 @@ unsigned long long hdiv3(unsigned long long x) {
     uint32_t v2 = x;
     uint32_t v3 = v2 + v1;
     uint32_t v4 = (v3 + (v3 < v2)) % 3;
-    uint32_t v9 = v2 - v4;
-    uint64_t v6 = (uint64_t)v9 * 0xaaaaaaab;
-    return (uint32_t)v6 | ((v6 >> 32) + v9 * 0xaaaaaaaa + (v1 - (v2 < v4)) * 0xaaaaaaab) << 32;
+    uint32_t v5 = v2 - v4;
+    uint64_t v6 = (uint64_t)v5 * 0xaaaaaaab;
+    return (uint32_t)v6 | ((v6 >> 32) + v5 * 0xaaaaaaaa + (v1 - (v2 < v4)) * 0xaaaaaaab) << 32;
 }
 
 == 0x202b0 hdiv10
@@ -72,11 +72,11 @@ unsigned long long hdiv10(unsigned long long x) {
     uint32_t v1 = x >> 32;
     uint32_t v2 = (x & 0xffffffff) >> 1 | v1 << 31;
     uint32_t v3 = v1 >> 1;
-    uint32_t v10 = v2 + v3;
-    uint32_t v5 = (v10 + (v10 < v2)) % 5;
-    uint32_t v11 = v2 - v5;
-    uint64_t v7 = (uint64_t)v11 * 0xcccccccd;
-    return (uint32_t)v7 | ((v7 >> 32) + v11 * 0xcccccccc + (v3 - (v2 < v5)) * 0xcccccccd) << 32;
+    uint32_t v4 = v2 + v3;
+    uint32_t v5 = (v4 + (v4 < v2)) % 5;
+    uint32_t v6 = v2 - v5;
+    uint64_t v7 = (uint64_t)v6 * 0xcccccccd;
+    return (uint32_t)v7 | ((v7 >> 32) + v6 * 0xcccccccc + (v3 - (v2 < v5)) * 0xcccccccd) << 32;
 }
 
 == 0x20374 sdiv3

@@ -64,33 +64,33 @@ int32_t sum_while(int32_t a0) {
 == 0x1000002e4 count_down
 -- decompile
 /* vlk pseudo-C: count_down @ 0x1000002e4 */
-int32_t count_down(int32_t i) {
-    int32_t v2 = (i > 1 ? i : 1);
+int32_t count_down(int32_t a0) {
+    int32_t v2 = (a0 > 1 ? a0 : 1);
     uint32_t v4 = v2 & 0x7;
     uint32_t v5 = 0;
-    if (i >= 8) {
-        uint32_t v11 = -(v2 & 0xfffffff8);
-        uint32_t i_2 = 4;
+    if (a0 >= 8) {
+        uint32_t v6 = -(v2 & 0xfffffff8);
+        uint32_t i = 4;
         do {
-            *(uint32_t *)0x10000 = i_2 - 3;
-            *(uint32_t *)0x10000 = i_2 - 2;
-            *(uint32_t *)0x10000 = i_2 - 1;
-            *(uint32_t *)0x10000 = i_2;
-            *(uint32_t *)0x10000 = i_2 + 1;
-            *(uint32_t *)0x10000 = i_2 + 2;
-            *(uint32_t *)0x10000 = i_2 + 3;
-            *(uint32_t *)0x10000 = i_2 + 4;
-            i_2 += 8;
-        } while (v11 + i_2 != 4);
+            *(uint32_t *)0x10000 = i - 3;
+            *(uint32_t *)0x10000 = i - 2;
+            *(uint32_t *)0x10000 = i - 1;
+            *(uint32_t *)0x10000 = i;
+            *(uint32_t *)0x10000 = i + 1;
+            *(uint32_t *)0x10000 = i + 2;
+            *(uint32_t *)0x10000 = i + 3;
+            *(uint32_t *)0x10000 = i + 4;
+            i += 8;
+        } while (v6 + i != 4);
         if (v4 == 0) {
             return v2;
         }
-        v5 = i_2 - 4;
+        v5 = i - 4;
     }
-    uint32_t v13 = v5 + 1;
+    uint32_t v9 = v5 + 1;
     do {
-        *(uint32_t *)0x10000 = v13;
-        ++v13;
+        *(uint32_t *)0x10000 = v9;
+        ++v9;
         --v4;
     } while (v4 != 0);
     return v2;

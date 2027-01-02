@@ -2,8 +2,9 @@ use iced_x86::{
     Decoder, DecoderOptions, FlowControl, InstructionInfoFactory, Mnemonic, OpAccess, OpKind,
     Register,
 };
-use vlk_loader::loader::Image;
+use std::collections::BTreeMap;
 use vlk_loader::loader::discover::{Reference, Step, Transfer};
+use vlk_loader::loader::{Function, Image};
 
 pub(super) fn step(bytes: &[u8], address: u64, bitness: u32) -> Option<Step> {
     let instruction = Decoder::with_ip(bitness, bytes, address, DecoderOptions::NONE).decode();
@@ -43,19 +44,46 @@ fn is_padding(bytes: &[u8], base: u64, target: u64, bitness: u32) -> bool {
     matches!(decoder.decode().mnemonic(), Mnemonic::Nop | Mnemonic::Int3)
 }
 
+/// The instructions of `bytes` from `base` on, one after another, where one begins at each
+/// function that `known` has: bytes before it that are no code may decode past it.
+fn instructions(
+    bytes: &[u8],
+    base: u64,
+    bitness: u32,
+    known: &BTreeMap<u64, Function>,
+) -> impl Iterator<Item = iced_x86::Instruction> {
+    let mut decoder = Decoder::with_ip(bitness, bytes, base, DecoderOptions::NONE);
+    let end = base.saturating_add(bytes.len() as u64);
+    let mut starts = known.range(base..end).map(|(start, _)| *start).peekable();
+    std::iter::from_fn(move || {
+        while decoder.can_decode() {
+            while starts.next_if(|start| *start <= decoder.ip()).is_some() {}
+            let instruction = decoder.decode();
+            let Some(start) = starts.next_if(|start| *start < instruction.next_ip()) else {
+                return Some(instruction);
+            };
+            decoder.set_position((start - base) as usize).ok()?;
+            decoder.set_ip(start);
+        }
+        None
+    })
+}
+
 /// Function starts in a stripped x86 image: the first non-padding
 /// instruction after a return or tail jump, unless a branch targets it.
 /// An indirect jump ends a function unless it dispatches a jump table.
-pub(super) fn function_starts(bytes: &[u8], base: u64, bitness: u32) -> Vec<u64> {
-    use iced_x86::{Decoder, DecoderOptions, FlowControl};
+pub(super) fn function_starts(
+    bytes: &[u8],
+    base: u64,
+    bitness: u32,
+    known: &BTreeMap<u64, Function>,
+) -> Vec<u64> {
     // Every conditional branch target, wherever the branch: a later loop
     // may jump back into code an earlier return seemed to end.
     let mut targets = rustc_hash::FxHashSet::default();
     // Call targets are function starts, so a jump to one is a tail call.
     let mut called = rustc_hash::FxHashSet::default();
-    let mut decoder = Decoder::with_ip(bitness, bytes, base, DecoderOptions::NONE);
-    while decoder.can_decode() {
-        let instruction = decoder.decode();
+    for instruction in instructions(bytes, base, bitness, known) {
         match instruction.flow_control() {
             FlowControl::ConditionalBranch => {
                 targets.insert(instruction.near_branch_target());
@@ -66,12 +94,10 @@ pub(super) fn function_starts(bytes: &[u8], base: u64, bitness: u32) -> Vec<u64>
             _ => {}
         }
     }
-    let mut decoder = Decoder::with_ip(bitness, bytes, base, DecoderOptions::NONE);
     let mut starts = Vec::new();
     let mut closed = false;
     let mut previous: Option<iced_x86::Instruction> = None;
-    while decoder.can_decode() {
-        let instruction = decoder.decode();
+    for instruction in instructions(bytes, base, bitness, known) {
         let ip = instruction.ip();
         let continued = targets.contains(&ip) && !called.contains(&ip);
         if closed && !continued && ip != base && !is_padding(bytes, base, ip, bitness) {

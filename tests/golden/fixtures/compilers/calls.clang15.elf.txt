@@ -122,7 +122,7 @@ int factorial(int n) {
         uint32_t v8 = v121 & 0xfffffff8;
         uint32_t v9 = v8 - 8;
         uint32_t v10 = (v9 >> 3) + 1;
-        uint32_t v122 = v10 & 0x3;
+        uint32_t v11 = v10 & 0x3;
         if (v9 >= 24) {
             v10 &= 0xfffffffffffffffc;
             vector_9.low.u64 = 0x100000001;
@@ -151,7 +151,7 @@ int factorial(int n) {
             vector_9.high.u64 = 0x100000001;
             vector_10.high.u64 = 0x100000001;
         }
-        while (v122 != 0) {
+        while (v11 != 0) {
             struct vlk_vector vector_11 = { .low.u64 = vlk_add_lanes32(vector.low.u64, 0xfffffffcfffffffc), .high.u64 = vlk_add_lanes32(vector.high.u64, 0xfffffffcfffffffc) };
             vector_9.low.u64 = vlk_interleave_low32((vector.low.u64 * vector_9.low.u64) & 0xffffffff, ((vector.low.u64 >> 32) * (vector_9.low.u64 >> 32)) & 0xffffffff);
             vector_9.high.u64 = vlk_interleave_high32(vector.high.u64 * vector_9.high.u64 << 32, (vector.high.u64 >> 32) * (vector_9.high.u64 >> 32) << 32);
@@ -159,7 +159,7 @@ int factorial(int n) {
             vector.high.u64 = vlk_add_lanes32(vector.high.u64, 0xfffffff8fffffff8);
             vector_10.low.u64 = vlk_interleave_low32((vector_11.low.u64 * vector_10.low.u64) & 0xffffffff, ((vector_10.low.u64 >> 32) * (vector_11.low.u64 >> 32)) & 0xffffffff);
             vector_10.high.u64 = vlk_interleave_high32(vector_11.high.u64 * vector_10.high.u64 << 32, (vector_10.high.u64 >> 32) * (vector_11.high.u64 >> 32) << 32);
-            --v122;
+            --v11;
         }
         v120 = (vector_10.high.u64 >> 32) * (vector_9.high.u64 >> 32) * ((vector_10.low.u64 >> 32) * (vector_9.low.u64 >> 32)) * (vector_10.high.u64 * vector_9.high.u64 * (vector_10.low.u64 * vector_9.low.u64));
         if (v121 == v8) {
