@@ -30,6 +30,9 @@ const CASES: &[(&str, &[&str])] = &[
     ("case_wide", &["wide sample"]),
     ("case_global_inline", &["global inline"]),
     ("case_known_terminator", &["xor sample text"]),
+    ("case_writes_elsewhere", &["xor sample text"]),
+    ("case_no_length", &["xor sample text"]),
+    ("case_either", &["add sample text", "sub sample text"]),
 ];
 
 #[test]
@@ -124,7 +127,6 @@ fn architecture_and_optimization_matrix() {
                 "unknown_stack",
                 "plain_copy",
                 "never_finishes",
-                "unexpected_write",
                 "stops_on_trap",
                 "unchanged_text",
                 "unchanged_terminated_text",
@@ -171,6 +173,16 @@ fn architecture_and_optimization_matrix() {
             .unwrap();
             assert_eq!(report.reason, "error");
             assert!(report.error.unwrap().contains("external_event"));
+            for name in ["case_after_unknown_call", "case_returned"] {
+                let address = binary.find(name).unwrap().addr;
+                let strings = binary.decoded_strings_at(address, None).unwrap();
+                let found: Vec<_> = strings.iter().map(|s| s.text.as_str()).collect();
+                assert_eq!(
+                    found,
+                    ["xor sample text"],
+                    "{architecture} {optimization} {name}"
+                );
+            }
             let address = binary.find("case_heap").unwrap().addr;
             let strings = binary.decoded_strings_at(address, None).unwrap();
             assert_eq!(

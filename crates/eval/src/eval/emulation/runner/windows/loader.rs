@@ -159,11 +159,8 @@ fn synthetic_image(
 
 impl Runner<'_> {
     fn setup_store(&mut self, address: u64, value: u64, width: u8) {
-        for offset in 0..width {
-            self.machine
-                .memory
-                .insert(address + u64::from(offset), (value >> (offset * 8)) as u8);
-        }
+        let bytes = &value.to_le_bytes()[..usize::from(width)];
+        self.machine.memory.insert_all(address, bytes);
     }
 
     fn setup_bytes(&mut self, bytes: &[u8]) -> Result<u64, String> {
@@ -171,9 +168,7 @@ impl Runner<'_> {
         if pointer == 0 {
             return Err("Windows process state exceeds the heap capacity".to_owned());
         }
-        for (offset, &byte) in bytes.iter().enumerate() {
-            self.machine.memory.insert(pointer + offset as u64, byte);
-        }
+        self.machine.memory.insert_all(pointer, bytes);
         Ok(pointer)
     }
 
@@ -329,11 +324,7 @@ impl Runner<'_> {
             .image()
             .read(0, header.headers_size.into())
             .expect("validated PE headers");
-        for (offset, &byte) in bytes.iter().enumerate() {
-            self.machine
-                .memory
-                .insert(header.base + offset as u64, byte);
-        }
+        self.machine.memory.insert_all(header.base, bytes);
         let (modules, exports) = self.load_modules(&header, width)?;
         let peb = self.allocate(0x400);
         let ldr = self.allocate(0x80);

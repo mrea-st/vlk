@@ -94,6 +94,18 @@ u32 case_global_inline(void) {
     return strlen((const char *)inline_global);
 }
 
+__attribute__((noinline)) u32 xor_to(u8 *to, const u8 *from) {
+    u32 i = 0;
+    do to[i] = from[i] ^ 93; while (to[i++]);
+    return i;
+}
+u8 separate[32];
+u32 case_no_length(void) { xor_to(separate, xor_data); return separate[0]; }
+u32 case_either(u32 which) {
+    if (which & 4) return add_key(add_data, sizeof(add_data), 7), add_data[0];
+    return subtract_key(subtract_data, sizeof(subtract_data), 9), subtract_data[0];
+}
+
 u32 unknown_key(u32 key) { xor_key(xor_data, sizeof(xor_data), key); return 0; }
 u32 unknown_buffer(u8 *p) { xor_key(p, 16, 93); return 0; }
 u32 unknown_stack(void) { u8 p[16]; xor_key(p, sizeof(p), 93); return 0; }
@@ -115,7 +127,7 @@ u32 unrelated;
 __attribute__((noinline)) u32 writes_elsewhere(u8 *p, u32 n, u32 key) {
     xor_key(p,n,key); unrelated = 7; return 0;
 }
-u32 unexpected_write(void) { writes_elsewhere(xor_data, sizeof(xor_data), 93); return 0; }
+u32 case_writes_elsewhere(void) { writes_elsewhere(xor_data, sizeof(xor_data), 93); return 0; }
 struct { u8 bytes[16]; u32 count; } encoded_record;
 __attribute__((noinline)) u32 updates_count(u8 *p, u32 key) {
     xor_key(p, sizeof(encoded_record.bytes), key);

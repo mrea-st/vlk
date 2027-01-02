@@ -204,12 +204,7 @@ impl Domain for Adapter<'_, '_> {
         self.runner
             .check_memory_range(address, u64::from(width), /* write */ false)?;
         let bytes = self.runner.machine.bytes_of(value, width);
-        for (offset, byte) in bytes.into_iter().enumerate() {
-            self.runner
-                .machine
-                .memory
-                .insert(address + offset as u64, byte);
-        }
+        self.runner.machine.memory.insert_all(address, &bytes);
         Ok(())
     }
     fn allocate(&mut self, size: u64) -> Result<u64, Stop> {

@@ -3,8 +3,9 @@
 use super::access::Registers;
 use super::domain::Values;
 use super::registers::RegisterFile;
+use super::written::Written;
 use super::{CallState, Data, TOUCHED_PAGE, hash, in_stack, nan};
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashSet;
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeSet;
 use vlk_arch::arch::RegisterIndex;
@@ -19,6 +20,10 @@ pub(super) trait Space {
 
     fn register(&self, index: RegisterIndex) -> u64;
     fn byte(&self, address: u64) -> u8;
+    /// The little-endian value of `width` bytes, where it takes less than one at a time.
+    fn word(&self, _address: u64, _width: u8) -> Option<u64> {
+        None
+    }
     /// Whether the ranges, as start and size, of one access may be accessed;
     /// notes the access, or that it fails.
     fn allows(&self, ranges: impl Iterator<Item = (u64, u64)> + Clone, write: bool) -> bool;
@@ -103,6 +108,10 @@ impl Space for crate::emulation::Memory<'_> {
         crate::emulation::Memory::byte(self, address)
     }
 
+    fn word(&self, address: u64, width: u8) -> Option<u64> {
+        self.initial_word(address, width)
+    }
+
     fn allows(&self, mut ranges: impl Iterator<Item = (u64, u64)> + Clone, write: bool) -> bool {
         ranges
             .clone()
@@ -120,7 +129,7 @@ pub(super) struct Machine<S> {
     pub(super) isa: Isa,
     pub(super) big_endian: bool,
     pub(super) registers: RegisterFile<u64>,
-    pub(super) memory: FxHashMap<u64, u8>,
+    pub(super) memory: Written,
     /// Memory that holds what a register without a known value held.
     pub(super) undefined: FxHashSet<u64>,
 }
@@ -132,7 +141,7 @@ impl<S> Machine<S> {
             isa,
             big_endian,
             registers: RegisterFile::default(),
-            memory: FxHashMap::default(),
+            memory: Written::default(),
             undefined: FxHashSet::default(),
         }
     }
@@ -148,7 +157,7 @@ impl<S: Space> CallState for Machine<S> {
     }
 
     fn written(&self, address: u64) -> bool {
-        self.memory.contains_key(&address)
+        self.memory.contains(address)
     }
 }
 
@@ -167,10 +176,7 @@ impl<S: Space> Machine<S> {
     }
 
     pub(super) fn byte(&self, addr: u64) -> u8 {
-        self.memory
-            .get(&addr)
-            .copied()
-            .unwrap_or_else(|| self.space.byte(addr))
+        (self.memory.get(addr)).unwrap_or_else(|| self.space.byte(addr))
     }
 
     /// Which byte of a value of `bytes` bytes the one at `offset` from
@@ -203,7 +209,11 @@ impl<S: Space> Machine<S> {
 
     /// The ranges, as start and size, that `bytes` bytes at `addr` cover:
     /// two where they wrap around the end of a 32-bit address space.
-    pub(super) fn ranges(&self, addr: u64, bytes: u8) -> impl Iterator<Item = (u64, u64)> + Clone {
+    pub(super) fn ranges(
+        &self,
+        addr: u64,
+        bytes: u8,
+    ) -> impl Iterator<Item = (u64, u64)> + Clone + use<S> {
         let bytes = u64::from(bytes);
         let first = if vlk_arch::arch::pointer_bytes(self.isa) == 4 {
             bytes.min((1 << 32) - addr)
@@ -229,10 +239,21 @@ impl<S: Space> Machine<S> {
             self.space.undefined(at);
             return 0;
         }
+        let value = match self.memory.word(addr, bytes) {
+            None if !self.memory.touches(addr, bytes) => self.space.word(addr, bytes),
+            value => value,
+        };
+        if let Some(value) = value {
+            return if self.big_endian {
+                value.swap_bytes() >> (64 - 8 * u32::from(bytes))
+            } else {
+                value
+            };
+        }
         (0..u64::from(bytes)).fold(0, |value, offset| {
             let place = self.place(offset, bytes);
             let at = self.byte_address(addr, offset);
-            let byte = self.memory.get(&at).copied().unwrap_or_else(|| {
+            let byte = self.memory.get(at).unwrap_or_else(|| {
                 self.space.unwritten(at);
                 self.space.byte(at)
             });
@@ -248,10 +269,21 @@ impl<S: Space> Machine<S> {
         {
             return;
         }
-        for offset in 0..u64::from(bytes) {
-            let place = self.place(offset, bytes);
-            let at = self.byte_address(addr, offset);
-            self.set_byte(at, (value >> (8 * place)) as u8);
+        let width = usize::from(bytes);
+        let mut held = value.to_le_bytes();
+        if self.big_endian {
+            held[..width].reverse();
+        }
+        let mut rest = &held[..width];
+        for (at, size) in self.ranges(addr, bytes) {
+            let (now, later) = rest.split_at(size as usize);
+            if !self.undefined.is_empty() {
+                for offset in 0..size {
+                    self.undefined.remove(&(at + offset));
+                }
+            }
+            self.memory.insert_all(at, now);
+            rest = later;
         }
     }
 
@@ -272,7 +304,7 @@ impl<S: Space> Machine<S> {
         self.store(addr, 0, bytes);
         for offset in 0..u64::from(bytes) {
             let at = self.byte_address(addr, offset);
-            self.memory.remove(&at);
+            self.memory.remove(at);
             self.undefined.insert(at);
         }
     }

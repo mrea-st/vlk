@@ -1,8 +1,8 @@
 # Automatic string recovery
 
-String recovery runs loaded instructions through the IR interpreter. It observes calls that
-receive a buffer pointer followed by a known integer byte length, and inline buffer writes
-before a call that uses the buffer; decoder names play no part. Each result becomes a comment
+String recovery runs loaded instructions through the IR interpreter. It looks for text among the
+bytes that each call writes, and among those that the function writes itself before a call uses
+them or it returns; decoder names play no part. Each result becomes a comment
 with the text and the machine instruction address. When several calls have the same target, a
 unique named buffer can identify the call; otherwise the comments follow the function, because
 the printed code does not keep each call's instruction address. Comments do not replace
@@ -50,26 +50,25 @@ describes their fields and options.
 ## Acceptance and bounds
 
 During recovery, registers and uninitialized stack or heap bytes are unknown, and loaded data
-starts from its file image. Execution before a function's entry is not reconstructed. Unknown
-control flow or input, unsupported instructions, traps, unhandled calls and limits stop
-execution. A decoder result requires a normal return, writes confined to its argument buffers,
-local stack and stack arguments, and known, unchanged return destinations. A completed decoder
-call is recorded even if later instructions in its caller stop. Inline results are observed
-before the buffer is passed to the next call, which is neither skipped nor guessed.
+starts from its file image. Execution before a function's entry is not reconstructed. At a branch
+on an unknown value the function is run once more for the other side. A call that cannot be
+followed is passed over: its result and the memory it may have written are unknown from there.
+Unsupported instructions, traps, calls that never return and limits end a run. A decoder result
+requires a normal return to an unchanged destination. The buffer may lie on the stack, in the heap
+or in global data, and no length has to be passed.
 
 Text must have a known terminator, at least four characters and valid UTF-8 or little-endian
-UTF-16, without control characters other than tab and line breaks. An unchanged zero byte (or
-zero UTF-16 unit) right after the byte count can terminate the result. Writes past the
-terminator within the output buffer reject the result. The bytes must have been transformed;
-literal bytes assembled one by one on the stack also qualify when passed to `puts`, `strlen`,
-`strcmp`, `strncmp` or `strcpy`, but plain byte copies do not.
+UTF-16, without control characters other than tab and line breaks. Bytes written right after the
+terminator must be zero or printable too. At least half of the bytes must have been transformed;
+literal bytes assembled one by one also qualify when passed to a library function that takes text
+it only reads, but plain byte copies do not.
 
-Each function has a budget of 200000 statements, 64 KiB of written bytes, 200000 byte writes, 4096
+Each function has a budget of 50000 statements over all its runs, 64 KiB of written bytes, 200000 byte writes, 4096
 bytes per output buffer and 64 results; the interpreter's code-size and call-depth limits also
 apply. These budgets count work, not time, so the strings found do not depend on machine load. A
 caller's deadline that passes during recovery makes the request fail rather than return fewer
-strings. Results are cached per function. Budgets can cause misses. Go calling conventions, unknown
-lengths, unterminated buffers and strings shorter than four characters are left unchanged.
+strings. Results are cached per function. Budgets can cause misses. Go calling conventions,
+unterminated buffers and strings shorter than four characters are left unchanged.
 
 ## Reproducible examples
 

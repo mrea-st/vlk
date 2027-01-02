@@ -1,0 +1,167 @@
+//! How a search for strings goes on where the program's state is unknown.
+
+use rustc_hash::FxHashMap;
+
+use vlk_analysis::analysis::summary::summary;
+use vlk_ir::ir::{Call, RegRef};
+use vlk_types::types::{CType, CallKind};
+
+use super::super::{Runner, Stop};
+use super::{Fact, MAX_BUFFER_BYTES, MemoryByte};
+use crate::eval::registers::RegisterFile;
+
+/// How often each side of the branches on unknown values was taken, over all runs.
+#[derive(Default)]
+pub(super) struct Choices {
+    taken: FxHashMap<u64, Vec<u32>>,
+    new: bool,
+}
+
+impl Choices {
+    /// Whether another run may reach code that no run has reached; asked once after each.
+    pub(super) fn again(&mut self) -> bool {
+        std::mem::take(&mut self.new) && self.taken.values().any(|sides| sides.contains(&0))
+    }
+}
+
+/// The state before a call, for one that cannot be followed.
+pub(in super::super) struct Before {
+    registers: RegisterFile<u64>,
+    facts: RegisterFile<Fact>,
+    origins: RegisterFile<u8>,
+    first_write: usize,
+    address: u64,
+    next: Option<u64>,
+}
+
+impl Runner<'_> {
+    /// Whether the function whose strings are searched runs, not one that it calls.
+    pub(in super::super) fn is_searched(&self) -> bool {
+        self.recovery.as_ref().is_some_and(|r| r.depth == 0)
+    }
+
+    /// The side to take of a branch with `sides` on an unknown value.
+    pub(in super::super) fn choose(&mut self, sides: usize) -> Option<usize> {
+        let recovery = self.recovery.as_mut().filter(|r| r.depth == 0)?;
+        let taken = recovery.choices.taken.entry(self.address);
+        let taken = taken.or_insert_with(|| vec![0; sides]);
+        let side = (0..taken.len()).min_by_key(|&side| taken[side])?;
+        recovery.choices.new |= taken[side] == 0;
+        taken[side] += 1;
+        Some(side)
+    }
+
+    pub(in super::super) fn before_call(&self) -> Option<Before> {
+        let recovery = self.recovery.as_ref().filter(|r| r.depth == 0)?;
+        Some(Before {
+            registers: self.machine.registers.clone(),
+            facts: self.facts.clone(),
+            origins: recovery.registers.clone(),
+            first_write: recovery.writes.len(),
+            address: self.address,
+            next: self.next,
+        })
+    }
+
+    /// Goes on after a call that cannot be followed: what it returns and what it may have
+    /// written is unknown.
+    pub(in super::super) fn pass_over(&mut self, before: Before, call: &Call) -> Result<(), Stop> {
+        self.machine.registers = before.registers;
+        self.facts = before.facts;
+        (self.address, self.next) = (before.address, before.next);
+        let _ = self.memory_error();
+        let recovery = self.recovery.as_mut().expect("automatic execution state");
+        recovery.registers = before.origins;
+        recovery.depth = 0;
+        let target = self.call_target(call.target, call.through.as_ref()).ok();
+        if target.is_some_and(|target| summary(self.program, target).noreturn) {
+            return Err(Stop::Exit);
+        }
+        let recovery = self.recovery.as_mut().expect("automatic execution state");
+        let writes = recovery.writes.split_off(before.first_write);
+        for write in writes.iter().rev() {
+            match write.byte {
+                Some(byte) => _ = recovery.memory.insert(write.at, byte),
+                None => recovery.memory.remove(write.at),
+            }
+            match write.held {
+                Some(held) => _ = self.machine.memory.insert(write.at, held),
+                None => self.machine.memory.remove(write.at),
+            }
+        }
+        let stack = self
+            .machine
+            .register(vlk_arch::arch::stack_pointer(self.program.image().isa));
+        for write in writes {
+            if write.at >= stack || !self.on_stack(write.at) {
+                self.forget(write.at, 1);
+            }
+        }
+        if call.kind != CallKind::Syscall {
+            self.forget_arguments(call, target);
+        }
+        self.external_result(call.convention, None);
+        for output in &call.outputs {
+            self.assign_fact(output.dest, Fact::TOP);
+            self.forget_origin(output.dest);
+        }
+        Ok(())
+    }
+
+    fn forget_origin(&mut self, register: RegRef) {
+        if let Some(recovery) = &mut self.recovery {
+            recovery.registers.remove(register.index);
+        }
+    }
+
+    /// Makes the memory unknown that the function called can reach through its arguments.
+    fn forget_arguments(&mut self, call: &Call, target: Option<u64>) {
+        let image = self.program.image();
+        let prototype = target
+            .and_then(|target| image.imports.get(&target))
+            .and_then(|name| vlk_prototypes::prototypes::for_image(name, image));
+        let registers = call.convention.arguments().len();
+        let count = match prototype {
+            Some(prototype) if !prototype.scans => prototype.params.len(),
+            _ if registers == 0 => 4,
+            _ => registers,
+        };
+        let arguments = self.known_arguments(count.min(8), call.convention, call.kind);
+        for (index, pointer) in arguments.iter().enumerate() {
+            let declared = prototype.and_then(|prototype| prototype.params.get(index));
+            if declared.is_some_and(|ty| !matches!(ty, CType::Pointer(to) if !to.is_const())) {
+                continue;
+            }
+            let Some(pointer) = pointer.filter(|pointer| self.is_buffer_pointer(*pointer)) else {
+                continue;
+            };
+            let size = arguments.get(index + 1).copied().flatten();
+            let size = size.filter(|size| (1..=MAX_BUFFER_BYTES).contains(size));
+            self.forget(pointer, size.unwrap_or(MAX_BUFFER_BYTES));
+        }
+    }
+
+    fn forget(&mut self, start: u64, size: u64) {
+        let isa = self.program.image().isa;
+        let end = start.saturating_add(size);
+        let loaded = self.program.image().section_at(start);
+        if loaded.is_some_and(|section| section.read_only) {
+            return;
+        }
+        let end = if self.on_stack(start) {
+            end.min(crate::eval::entry_stack(isa))
+        } else if let Some(section) = loaded {
+            end.min(section.vaddr + section.size)
+        } else {
+            end.min(self.heap.next)
+        };
+        let recovery = self.recovery.as_mut().expect("automatic execution state");
+        self.machine.memory.remove_range(start..end);
+        recovery.memory.remove_range(start..end);
+        // Elsewhere nothing is known of a byte that was not written.
+        if loaded.is_some() {
+            let unknown = vec![MemoryByte::default(); end.saturating_sub(start) as usize];
+            recovery.memory.insert_all(start, &unknown);
+        }
+    }
+}

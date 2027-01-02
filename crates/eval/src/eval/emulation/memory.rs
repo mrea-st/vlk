@@ -6,6 +6,7 @@ use vlk_base::target::Format;
 use vlk_loader::loader::{Image, Section};
 
 use super::MemoryChange;
+use crate::eval::written::Written;
 
 const DEFAULT_HEAP_BASE: u64 = 0x1000_0000;
 const PAGE_SIZE: u64 = 4096;
@@ -747,6 +748,21 @@ impl<'a> Memory<'a> {
         self.initial_byte(address)
     }
 
+    /// The little-endian value of `width` bytes, at most eight, before the program writes
+    /// any, where one page that is checked as a whole holds them.
+    pub(crate) fn initial_word(&self, address: u64, width: u8) -> Option<u64> {
+        let place = (address % PAGE_SIZE) as usize;
+        let end = place + usize::from(width);
+        if end > PAGE_SIZE as usize {
+            return None;
+        }
+        let bytes = self.page(address - place as u64)?.bytes.unwrap_or_default();
+        let held = bytes.get(place..end.min(bytes.len())).unwrap_or_default();
+        let mut value = [0; 8];
+        value[..held.len()].copy_from_slice(held);
+        Some(u64::from_le_bytes(value))
+    }
+
     fn initial_byte(&self, address: u64) -> u8 {
         let start = address & !(PAGE_SIZE - 1);
         if let Some(page) = self.page(start) {
@@ -787,23 +803,13 @@ impl<'a> Memory<'a> {
         }
     }
 
-    pub(crate) fn changes(
-        &self,
-        before: &FxHashMap<u64, u8>,
-        after: &FxHashMap<u64, u8>,
-    ) -> Vec<MemoryChange> {
-        let mut changed = BTreeMap::new();
-        for (&address, &byte) in after {
-            let initial = before
-                .get(&address)
-                .copied()
-                .unwrap_or_else(|| self.initial_byte(address));
-            if initial != byte {
-                changed.insert(address, byte);
-            }
-        }
+    pub(in crate::eval) fn changes(&self, before: &Written, after: &Written) -> Vec<MemoryChange> {
         let mut regions: Vec<MemoryChange> = Vec::new();
-        for (address, byte) in changed {
+        for (address, byte) in after.sorted() {
+            let initial = before.get(address);
+            if initial.unwrap_or_else(|| self.initial_byte(address)) == byte {
+                continue;
+            }
             if let Some(last) = regions.last_mut()
                 && last.address + last.bytes.len() as u64 == address
             {

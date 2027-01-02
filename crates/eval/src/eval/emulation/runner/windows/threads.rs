@@ -224,9 +224,8 @@ impl Runner<'_> {
         let memory = &mut self.machine.space;
         memory.unmap(teb);
         memory.unmap(stack);
-        self.machine.memory.retain(|&address, _| {
-            !(teb..teb + 0x2000).contains(&address) && !(stack..stack_end).contains(&address)
-        });
+        self.machine.memory.remove_range(teb..teb + 0x2000);
+        self.machine.memory.remove_range(stack..stack_end);
         Ok(())
     }
 }

@@ -81,7 +81,7 @@ use vlk_base::error::LiftError;
 use vlk_base::target::Isa;
 use vlk_ir::ir::{Block, Call, Expr, Stmt, StmtKind, visit};
 use vlk_loader::loader::Image;
-use vlk_program::program::{Program, Returned, Summary};
+use vlk_program::program::{Answers, Program, Returned, Summary};
 
 pub use convention::{
     callee_cleanup, convention_of, language_convention, named_convention, pointer_convention,
@@ -177,14 +177,20 @@ pub fn lift_for_execution(
     size: u64,
     targets: &FxHashSet<u64>,
 ) -> Result<Vec<Block>, LiftError> {
-    lift_in_mode(
+    let executed = &program.facts().lifts.executed;
+    if let Some(blocks) = executed.find(addr, size, targets, |_| true) {
+        return Ok(blocks);
+    }
+    let blocks = lift_in_mode(
         program,
         addr,
         size,
         targets,
         &|_| Summary::default(),
         execution::Mode::Execution,
-    )
+    )?;
+    executed.keep(addr, size, targets, &Answers::default(), &blocks);
+    Ok(blocks)
 }
 
 pub(crate) fn lift_unpaired(

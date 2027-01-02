@@ -1,6 +1,6 @@
 mod unwind;
 
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashSet;
 use vlk_arch::arch::RegisterIndex;
 
 use vlk_analysis::ssa::ranges::Fact;
@@ -9,6 +9,7 @@ use vlk_ir::ir::RegRef;
 use vlk_types::types::Convention;
 
 use super::{Runner, Stop};
+use crate::eval::written::Written;
 
 #[derive(Debug)]
 pub(in crate::eval::emulation::runner) struct Exception {
@@ -36,11 +37,11 @@ fn put(bytes: &mut [u8], offset: usize, value: u64, width: u8) {
         .copy_from_slice(&value.to_le_bytes()[..usize::from(width)]);
 }
 
-fn context_word(memory: &FxHashMap<u64, u8>, address: u64, width: u8) -> u64 {
+fn context_word(memory: &Written, address: u64, width: u8) -> u64 {
     let mut bytes = [0; 8];
     for offset in 0..width {
-        bytes[usize::from(offset)] = *memory
-            .get(&(address + u64::from(offset)))
+        bytes[usize::from(offset)] = memory
+            .get(address + u64::from(offset))
             .expect("context bytes are initialized before dispatch");
     }
     u64::from_le_bytes(bytes)
@@ -148,8 +149,7 @@ impl Runner<'_> {
         supported: &[bool],
     ) -> Result<u64, Stop> {
         for (offset, &byte) in bytes.iter().enumerate() {
-            if !supported[offset]
-                && self.machine.memory.get(&(context + offset as u64)) != Some(&byte)
+            if !supported[offset] && self.machine.memory.get(context + offset as u64) != Some(byte)
             {
                 return Err(Stop::Error(
                     "SEH handler modified an unsupported CONTEXT field".to_owned(),

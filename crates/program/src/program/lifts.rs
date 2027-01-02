@@ -22,6 +22,8 @@ pub struct Lifts {
     pub call_states: Memo<(u64, bool), Option<Arc<CallStates>>>,
     /// Lifts from before pairs of registers are found. Forgetting a lift leaves these.
     pub packed: PackedLifts,
+    /// Lifts to run, which every caller of a function asks for again.
+    pub executed: PackedLifts,
     kept: Mutex<FxHashMap<u64, KeptLifts>>,
     bodies: Mutex<FxHashMap<u64, Arc<Body>>>,
     tables: Mutex<FxHashMap<u64, KeptTables>>,

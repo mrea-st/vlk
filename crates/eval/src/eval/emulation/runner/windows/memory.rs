@@ -51,9 +51,7 @@ impl Runner<'_> {
         }
         let word = |at: u64, width: u64| {
             (0..width).fold(0u64, |value, index| {
-                value
-                    | u64::from(self.machine.memory.get(&(at + index)).copied().unwrap_or(0))
-                        << (index * 8)
+                value | u64::from(self.machine.memory.get(at + index).unwrap_or(0)) << (index * 8)
             })
         };
         if word(base, 2) != 0x5a4d {
@@ -195,7 +193,7 @@ impl Runner<'_> {
             })
         });
         // A writable page of a file is copied when it is first written.
-        let written = (start..start + 0x1000).any(|at| self.machine.memory.contains_key(&at));
+        let written = (start..start + 0x1000).any(|at| self.machine.memory.contains(at));
         let initial = section.map_or(0x04, |section| {
             let executable = section.characteristics & IMAGE_SCN_MEM_EXECUTE.0 != 0;
             let writable = section.characteristics & IMAGE_SCN_MEM_WRITE.0 != 0;
@@ -259,9 +257,7 @@ impl Runner<'_> {
             }
             self.windows_state_mut().virtual_allocations.remove(&base);
             self.machine.space.unmap(base);
-            self.machine
-                .memory
-                .retain(|at, _| *at < base || *at >= allocation_end);
+            self.machine.memory.remove_range(base..allocation_end);
             return Ok(1);
         }
         if name == "VirtualFree" && args[2] as u32 != 0x4000 {
@@ -318,9 +314,7 @@ impl Runner<'_> {
                 .expect("reserved allocation")
                 .pages[first..last]
                 .fill(None);
-            self.machine
-                .memory
-                .retain(|at, _| *at < start || *at >= end);
+            self.machine.memory.remove_range(start..end);
         }
         Ok(1)
     }

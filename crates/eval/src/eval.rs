@@ -23,6 +23,7 @@ mod results;
 mod stdio;
 pub mod symbolic;
 pub mod trials;
+mod written;
 
 use machine::{Machine, Seeded};
 use vlk_ir::ir::semantics::{case_taken, holds};
@@ -333,7 +334,10 @@ pub fn state_after_with_machine(
     let mut interpreter = Interpreter::new(ir, setup, source);
     interpreter.execute(setup.step_limit, &mut Unobserved)?;
     let machine = interpreter.machine;
-    Ok((machine.registers.iter().collect(), machine.memory))
+    Ok((
+        machine.registers.iter().collect(),
+        machine.memory.iter().collect(),
+    ))
 }
 
 impl<'a> Interpreter<'a> {
@@ -385,13 +389,12 @@ impl<'a> Interpreter<'a> {
 }
 
 fn memory_outside_stack(
-    memory: &FxHashMap<u64, u8>,
+    memory: &written::Written,
     isa: vlk_base::target::Isa,
 ) -> BTreeMap<u64, u8> {
     memory
         .iter()
-        .filter(|(addr, _)| !in_stack(**addr, isa))
-        .map(|(addr, byte)| (*addr, *byte))
+        .filter(|(addr, _)| !in_stack(*addr, isa))
         .collect()
 }
 

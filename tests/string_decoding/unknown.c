@@ -10,7 +10,19 @@ u32 case_unknown_call(void) {
     return 0;
 }
 
+u32 case_after_unknown_call(void) {
+    external_event();
+    xor_key(xor_data, sizeof(xor_data), 93);
+    return xor_data[0];
+}
+
 extern void *malloc(unsigned long size);
+__attribute__((noinline)) u8 *decoded_copy(const u8 *from, u32 n) {
+    u8 *to = malloc(n);
+    for (u32 i = 0; i < n; ++i) to[i] = from[i] ^ 93;
+    return to;
+}
+u32 case_returned(void) { return decoded_copy(xor_data, sizeof(xor_data))[0]; }
 u32 case_heap(void) {
     u8 *p = malloc(sizeof(xor_data));
     if (!p) return 0;

@@ -393,7 +393,8 @@ impl CType {
         }
     }
 
-    fn named_with(&self, any: impl Fn(&str) -> bool) -> bool {
+    #[must_use]
+    pub fn named_with(&self, any: impl Fn(&str) -> bool) -> bool {
         match self {
             CType::Named(name) => name.split_whitespace().any(any),
             CType::Array(element) => element.named_with(any),

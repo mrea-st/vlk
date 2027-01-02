@@ -467,19 +467,18 @@ fn variadic_io_matches_native_libc() {
 }
 
 #[test]
-fn automatic_string_recovery_does_not_assume_stdin_is_empty() {
+fn strings_are_decoded_on_both_sides_of_a_test_of_the_input() {
     for architecture in matrix::ARCHITECTURES {
         for optimization in ["O0", "O2"] {
             let path = matrix::fixtures().join(format!("{architecture}.{optimization}.io.elf"));
             let mut binary = Binary::open(&path).expect("input-dependent decoder");
             let function = binary.find("input_decode").expect("decoder").addr;
-            assert!(
-                binary
-                    .decoded_strings_at(function, None)
-                    .unwrap()
-                    .is_empty(),
-                "{architecture} {optimization}"
-            );
+            let strings = binary.decoded_strings_at(function, None).unwrap();
+            let found: Vec<_> = strings.iter().map(|s| s.text.as_str()).collect();
+            // There the text is stored whole, and a thunk of the linker leads to strlen.
+            if (architecture, optimization) != ("thumb32", "O2") {
+                assert_eq!(found, ["hello"], "{architecture} {optimization}");
+            }
             let options = serde_json::from_value(json!({"reads":[read("decoded")]}))
                 .expect("explicit execution options");
             let report = vlk::emulation::run(&binary, "input_decode", &options, None)

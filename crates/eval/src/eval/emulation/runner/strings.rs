@@ -1,9 +1,11 @@
+mod paths;
 mod returns;
 
-use crate::eval::arguments::{self, Argument};
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashMap;
 use serde::Serialize;
+use std::cell::LazyCell;
 use std::collections::BTreeMap;
+use std::ops::Range;
 use std::time::Instant;
 
 use crate::emulation::Options;
@@ -11,44 +13,80 @@ use vlk_analysis::ssa::ranges::Fact;
 use vlk_base::error::Result;
 use vlk_ir::ir::{BinOp, Expr};
 use vlk_program::program::Program;
-use vlk_types::types::{CallKind, Convention};
+use vlk_prototypes::prototypes::Prototype;
+use vlk_types::types::{CType, CallKind, Convention};
 
 use super::{Runner, Stop};
 use crate::eval::registers::RegisterFile;
+use crate::eval::written::Written;
 
 const READ: u8 = 1;
 const TRANSFORMED: u8 = 2;
 const LITERAL: u8 = 4;
+/// Written by the function searched itself, not by one that it calls.
+const INLINE: u8 = 8;
 const MAX_BUFFER_BYTES: u64 = 4096;
 const MAX_MEMORY_BYTES: usize = 65536;
 
+const MAX_STRINGS: usize = 64;
+/// Ten for each byte of a buffer that is looked at.
+const MAX_STATEMENTS: usize = 50_000;
+
+#[derive(Default)]
 pub(super) struct Recovery {
     pub(super) function: u64,
     pub(super) registers: RegisterFile<u8>,
-    memory: BTreeMap<u64, MemoryByte>,
-    writes: Vec<u64>,
+    memory: Written<MemoryByte>,
+    written: usize,
+    writes: Vec<Write>,
     results: Vec<DecodedString>,
     pub(super) depth: usize,
-    inline_writes: FxHashSet<u64>,
     returns: FxHashMap<usize, returns::ReturnAddress>,
+    choices: paths::Choices,
+    /// The code that earlier runs lifted, until this one takes it over.
+    pub(super) lifted: super::Lifted,
 }
 
+#[derive(Clone, Copy, Default)]
 struct MemoryByte {
-    value: Fact,
+    zeros: u8,
+    ones: u8,
     origin: u8,
 }
 
-pub(super) struct Candidate {
-    buffers: Vec<Buffer>,
-    first_write: usize,
-    stack_arguments: Vec<u64>,
+impl MemoryByte {
+    fn value(self) -> Fact {
+        Fact::bits(!0xff | u64::from(self.zeros), self.ones.into()).unwrap_or(Fact::TOP)
+    }
 }
 
-pub struct Buffer {
-    address: u64,
-    size: u64,
-    key: Option<u64>,
-    initial_text: Option<String>,
+/// A byte that was written, with what was there before.
+struct Write {
+    at: u64,
+    byte: Option<MemoryByte>,
+    held: Option<u8>,
+}
+
+/// A call of the function that is searched, before it runs.
+pub(super) struct Candidate {
+    arguments: Vec<Option<u64>>,
+    first_write: usize,
+}
+
+/// For a byte that was written by the code looked at, the value before where it is known.
+type Before<'a> = dyn Fn(&Recovery, u64) -> Option<Option<u64>> + 'a;
+
+fn inline(recovery: &Recovery, at: u64) -> Option<Option<u64>> {
+    let byte = recovery.memory.get(at)?;
+    (byte.origin & INLINE != 0).then_some(None)
+}
+
+/// Who wrote the bytes that are looked through for text, and where.
+struct Source<'a> {
+    decoder: u64,
+    target: Option<u64>,
+    site: u64,
+    arguments: &'a [Option<u64>],
 }
 
 /// Strings `function` decodes within its step budget; an error once
@@ -62,24 +100,38 @@ pub fn recover_strings(
     if image.go {
         return Ok(Vec::new());
     }
-    let options = Options {
-        step_limit: 200_000,
-        ..Options::default()
-    };
-    let recovery = Recovery {
-        function,
-        registers: RegisterFile::default(),
-        memory: BTreeMap::new(),
-        writes: Vec::new(),
-        results: Vec::new(),
-        depth: 0,
-        inline_writes: FxHashSet::default(),
-        returns: FxHashMap::default(),
-    };
-    let run = super::run_with_recovery(program, function, &options, deadline, Some(recovery), None);
-    vlk_base::deadline::passed(deadline)?;
-    let recovery = run.ok().and_then(|run| run.runner.recovery);
-    Ok(recovery.map_or_else(Vec::new, |recovery| recovery.results))
+    let mut results = Vec::new();
+    let mut choices = paths::Choices::default();
+    let mut lifted = super::Lifted::default();
+    let mut left = MAX_STATEMENTS;
+    loop {
+        let options = Options {
+            step_limit: left,
+            ..Options::default()
+        };
+        let recovery = Recovery {
+            function,
+            results,
+            choices,
+            lifted,
+            ..Recovery::default()
+        };
+        let run =
+            super::run_with_recovery(program, function, &options, deadline, Some(recovery), None);
+        vlk_base::deadline::passed(deadline)?;
+        let Ok(mut run) = run else {
+            return Ok(Vec::new());
+        };
+        if matches!(run.stopped, Stop::Return) {
+            run.runner.observe_inline();
+        }
+        left = left.saturating_sub(run.runner.steps);
+        let recovery = run.runner.recovery.expect("automatic execution state");
+        (results, choices, lifted) = (recovery.results, recovery.choices, run.runner.lifted);
+        if left == 0 || results.len() >= MAX_STRINGS || !choices.again() {
+            return Ok(results);
+        }
+    }
 }
 
 impl Runner<'_> {
@@ -104,10 +156,10 @@ impl Runner<'_> {
         let mut ones = 0;
         for offset in 0..u64::from(width) {
             let at = address + offset;
-            let fact = if let Some(byte) = recovery.memory.get(&at) {
-                byte.value
-            } else if let Some(byte) = self.machine.memory.get(&at) {
-                Fact::constant(u64::from(*byte))
+            let fact = if let Some(byte) = recovery.memory.get(at) {
+                byte.value()
+            } else if let Some(byte) = self.machine.memory.get(at) {
+                Fact::constant(u64::from(byte))
             } else if self.program.image().section_at(at).is_some() {
                 Fact::constant(u64::from(memory.byte(at)))
             } else {
@@ -145,30 +197,32 @@ impl Runner<'_> {
             return self.memory_error();
         }
         let recovery = self.recovery.as_mut().expect("automatic execution state");
-        if recovery.memory.len().saturating_add(usize::from(width)) > MAX_MEMORY_BYTES
+        let origin = origin | if recovery.depth == 0 { INLINE } else { 0 };
+        if recovery.written.saturating_add(usize::from(width)) > MAX_MEMORY_BYTES
             || recovery.writes.len().saturating_add(usize::from(width)) > 200_000
         {
             return Err(Stop::Error("automatic decoding memory limit".to_owned()));
         }
         for offset in 0..u64::from(width) {
             let byte = stored_byte(fact, self.machine.place(offset, width));
-            recovery.memory.insert(
+            let previous = recovery.memory.insert(
                 address + offset,
                 MemoryByte {
-                    value: byte,
+                    zeros: byte.zeros as u8,
+                    ones: byte.ones as u8,
                     origin,
                 },
             );
-            if recovery.depth == 0 {
-                recovery.inline_writes.insert(address + offset);
-            } else {
-                recovery.inline_writes.remove(&(address + offset));
-            }
-            recovery.writes.push(address + offset);
+            recovery.writes.push(Write {
+                at: address + offset,
+                byte: previous,
+                held: self.machine.memory.get(address + offset),
+            });
+            recovery.written += usize::from(previous.is_none());
             if let Some(value) = byte.singleton() {
                 self.machine.memory.insert(address + offset, value as u8);
             } else {
-                self.machine.memory.remove(&(address + offset));
+                self.machine.memory.remove(address + offset);
             }
         }
         Ok(())
@@ -188,7 +242,7 @@ impl Runner<'_> {
                 let mut origin = READ;
                 for offset in 0..u64::from(*width) {
                     if let Some(at) = address.checked_add(offset)
-                        && let Some(stored) = recovery.memory.get(&at)
+                        && let Some(stored) = recovery.memory.get(at)
                     {
                         origin |= stored.origin & TRANSFORMED;
                     }
@@ -274,181 +328,38 @@ impl Runner<'_> {
                 .is_some_and(|s| s.loaded && !s.executable)
     }
 
+    /// Whether the run wrote the byte at `address`, or may have.
+    pub(super) fn is_recorded(&self, address: u64) -> bool {
+        let recovery = self.recovery.as_ref();
+        recovery.is_some_and(|recovery| recovery.memory.contains(address))
+    }
+
+    fn on_stack(&self, address: u64) -> bool {
+        let top = crate::eval::stack_top(self.program.image().isa);
+        (top.saturating_sub(65536)..top).contains(&address)
+    }
+
+    fn known_arguments(
+        &self,
+        count: usize,
+        convention: Convention,
+        kind: CallKind,
+    ) -> Vec<Option<u64>> {
+        (0..count)
+            .map(|index| self.argument(index, convention, kind).ok())
+            .collect()
+    }
+
     pub(super) fn recovery_candidate(
         &self,
         convention: Convention,
         kind: CallKind,
-        stack: u64,
     ) -> Option<Candidate> {
-        let recovery = self.recovery.as_ref()?;
-        let mut arguments = Vec::new();
-        let mut stack_arguments = Vec::new();
-        for index in 0..8 {
-            let value = self.argument(index, convention, kind).ok();
-            if value.is_some()
-                && let Ok(Argument::Stack(address)) =
-                    arguments::at_call(self.program.image().isa, convention, kind, index, stack)
-            {
-                stack_arguments.push(address);
-            }
-            arguments.push(value);
-        }
-        let mut buffers = Vec::new();
-        for (index, argument) in arguments.iter().enumerate() {
-            let Some(address) = argument.filter(|value| self.is_buffer_pointer(*value)) else {
-                continue;
-            };
-            for (length_index, value) in arguments[index + 1..].iter().enumerate() {
-                if let Some(size) = value.filter(|value| (1..=MAX_BUFFER_BYTES).contains(value)) {
-                    let mut bytes = Vec::new();
-                    for offset in 0..size.saturating_add(2).min(MAX_BUFFER_BYTES) {
-                        let Some(at) = address.checked_add(offset) else {
-                            break;
-                        };
-                        let Ok(fact) = self.recovery_load(at, 1, false) else {
-                            break;
-                        };
-                        let Some(byte) = fact.singleton() else {
-                            break;
-                        };
-                        if offset >= size && byte != 0 {
-                            break;
-                        }
-                        bytes.push(byte as u8);
-                    }
-                    let initial_text = decode_text(&bytes).map(|(_, text)| text);
-                    buffers.push(Buffer {
-                        address,
-                        size,
-                        key: arguments.get(index + length_index + 2).copied().flatten(),
-                        initial_text,
-                    });
-                    break;
-                }
-            }
-        }
+        let first_write = self.recovery.as_ref()?.writes.len();
         Some(Candidate {
-            buffers,
-            first_write: recovery.writes.len(),
-            stack_arguments,
+            arguments: self.known_arguments(8, convention, kind),
+            first_write,
         })
-    }
-
-    fn observe_buffer(
-        &mut self,
-        buffer: &Buffer,
-        decoder: u64,
-        site: u64,
-        target: Option<u64>,
-        literal: bool,
-        first_write: usize,
-    ) {
-        let pointer = buffer.address;
-        let top = crate::eval::stack_top(self.program.image().isa);
-        let on_stack = (top.saturating_sub(65536)..top).contains(&pointer);
-        let Some(recovery) = &self.recovery else {
-            return;
-        };
-        if recovery.results.len() >= 64 {
-            return;
-        }
-        let mut bytes = Vec::new();
-        let mut transformed_bytes = 0;
-        let mut constructed_bytes = 0;
-        for offset in 0..buffer.size.saturating_add(2).min(MAX_BUFFER_BYTES) {
-            let Some(at) = pointer.checked_add(offset) else {
-                return;
-            };
-            let Ok(fact) = self.recovery_load(at, 1, false) else {
-                return;
-            };
-            let Some(byte) = fact.singleton() else {
-                break;
-            };
-            if offset >= buffer.size && byte != 0 {
-                break;
-            }
-            bytes.push(byte as u8);
-            if let Some(byte) = recovery.memory.get(&at) {
-                transformed_bytes += usize::from(byte.origin & TRANSFORMED != 0);
-                constructed_bytes += usize::from(byte.origin & (LITERAL | READ) == LITERAL);
-            }
-            // UTF-16 needs two zero bytes on a code-unit boundary.
-            if byte == 0 && offset >= 1 && bytes[bytes.len() - 2] == 0 && offset % 2 == 1 {
-                break;
-            }
-            if byte == 0 && bytes.get(1).is_some_and(|byte| *byte != 0) {
-                break;
-            }
-        }
-        let Some((encoding, text)) = decode_text(&bytes) else {
-            return;
-        };
-        if buffer.initial_text.as_ref() == Some(&text) {
-            return;
-        }
-        let size = if encoding == "utf16le" {
-            text.encode_utf16().count() * 2
-        } else {
-            text.len()
-        };
-        if transformed_bytes < size / 2 && !(literal && on_stack && constructed_bytes >= size) {
-            return;
-        }
-        let end = pointer.saturating_add(size as u64);
-        let terminator = if encoding == "utf16le" { 2 } else { 1 };
-        if decoder != recovery.function
-            && recovery.writes[first_write..].iter().any(|at| {
-                *at >= end.saturating_add(terminator) && *at < pointer.saturating_add(buffer.size)
-            })
-        {
-            return;
-        }
-        if decoder == recovery.function
-            && !recovery
-                .inline_writes
-                .iter()
-                .any(|at| *at >= pointer && *at < end)
-        {
-            return;
-        }
-        if decoder == recovery.function {
-            let top = crate::eval::stack_top(self.program.image().isa);
-            if recovery.inline_writes.iter().any(|at| {
-                !(top.saturating_sub(65536)..top).contains(at)
-                    && !(*at >= pointer && *at < end.saturating_add(terminator))
-            }) {
-                return;
-            }
-        }
-        if !recovery.writes[first_write..]
-            .iter()
-            .any(|at| *at >= pointer && *at < end)
-        {
-            return;
-        }
-        let string = DecodedString {
-            addr: pointer,
-            function: recovery.function,
-            site,
-            decoder,
-            decoder_name: self
-                .program
-                .image()
-                .functions
-                .get(&decoder)
-                .and_then(|f| f.name.clone()),
-            key: buffer.key,
-            stack: on_stack,
-            encoding,
-            text,
-            evidence: Vec::new(),
-            target,
-        };
-        let recovery = self.recovery.as_mut().expect("automatic execution state");
-        if !recovery.results.contains(&string) {
-            recovery.results.push(string);
-        }
     }
 
     pub(super) fn finish_candidate(
@@ -458,61 +369,206 @@ impl Runner<'_> {
         site: u64,
         stack: u64,
     ) {
-        let Some(candidate) = candidate else {
+        let (Some(candidate), Some(recovery)) = (candidate, &self.recovery) else {
             return;
         };
+        let image = self.program.image();
+        let loaded = |at| {
+            image.section_at(at)?;
+            Some(u64::from(self.machine.space.byte(at)))
+        };
+        let mut written = BTreeMap::new();
+        for write in &recovery.writes[candidate.first_write..] {
+            if write.at >= stack || !self.on_stack(write.at) {
+                let before = match write.byte {
+                    Some(byte) => byte.value().singleton(),
+                    None => write.held.map(u64::from).or_else(|| loaded(write.at)),
+                };
+                written.entry(write.at).or_insert(before);
+            }
+        }
+        let source = Source {
+            decoder,
+            target: Some(decoder),
+            site,
+            arguments: &candidate.arguments,
+        };
+        self.observe(
+            &source,
+            &written.keys().copied().collect::<Vec<_>>(),
+            &|_, at| written.get(&at).copied(),
+        );
+    }
+
+    /// Looks for text that the function wrote itself and no call has used.
+    fn observe_inline(&mut self) {
         let Some(recovery) = &self.recovery else {
             return;
         };
-        let top = crate::eval::stack_top(self.program.image().isa);
-        for at in &recovery.writes[candidate.first_write..] {
-            if (top.saturating_sub(65536)..stack).contains(at) {
-                continue;
-            }
-            if candidate.stack_arguments.iter().any(|address| {
-                *at >= *address
-                    && at.saturating_sub(*address)
-                        < u64::from(vlk_arch::arch::pointer_bytes(self.program.image().isa))
-            }) {
-                continue;
-            }
-            if !candidate
-                .buffers
-                .iter()
-                .any(|p| *at >= p.address && at.saturating_sub(p.address) < p.size)
-            {
-                return;
+        let written = recovery.memory.sorted();
+        let written: Vec<u64> = written
+            .filter(|(_, byte)| byte.origin & INLINE != 0)
+            .map(|(at, _)| at)
+            .collect();
+        let source = Source {
+            decoder: recovery.function,
+            target: None,
+            site: self.address,
+            arguments: &[],
+        };
+        self.observe(&source, &written, &inline);
+    }
+
+    /// Looks for text among the bytes at `written`.
+    fn observe(&mut self, source: &Source, written: &[u64], before: &Before) {
+        let mut runs: Vec<Range<u64>> = Vec::new();
+        for &at in written {
+            match runs.last_mut() {
+                Some(run) if run.end == at => run.end += 1,
+                _ => runs.push(at..at + 1),
             }
         }
-        for buffer in candidate.buffers {
-            self.observe_buffer(
-                &buffer,
-                decoder,
-                site,
-                Some(decoder),
-                false,
-                candidate.first_write,
-            );
+        let mut seen: Vec<Range<u64>> = Vec::new();
+        for &start in source.arguments.iter().flatten() {
+            if !self.is_buffer_pointer(start) {
+                continue;
+            }
+            self.observe_text(source, start, before, &runs, &mut seen, &|| false);
+        }
+        for run in &runs {
+            let mut start = run.start;
+            while start < run.end {
+                if let Some(text) = seen.iter().find(|text| text.contains(&start)) {
+                    start = text.end;
+                    continue;
+                }
+                match self.observe_text(source, start, before, &runs, &mut seen, &|| false) {
+                    Some(end) => start = end,
+                    None => break,
+                }
+            }
         }
     }
 
+    /// Takes the text at `start` where the bytes that `before` knows make up half of it or
+    /// more, and gives the address after it where there is any.
+    fn observe_text(
+        &mut self,
+        source: &Source,
+        start: u64,
+        before: &Before,
+        runs: &[Range<u64>],
+        seen: &mut Vec<Range<u64>>,
+        literal: &dyn Fn() -> bool,
+    ) -> Option<u64> {
+        let recovery = self.recovery.as_ref()?;
+        if (start..start.saturating_add(16)).all(|at| before(recovery, at).is_none()) {
+            return None;
+        }
+        let bytes = self.text_bytes(start, |at| {
+            self.recovery_load(at, 1, false).ok()?.singleton()
+        });
+        let (encoding, text) = decode_text(&bytes)?;
+        let (size, terminator) = if encoding == "utf16le" {
+            (text.encode_utf16().count() as u64 * 2, 2)
+        } else {
+            (text.len() as u64, 1)
+        };
+        let end = start + size;
+        let origins = (start..end).filter_map(|at| {
+            before(recovery, at)?;
+            Some(recovery.memory.get(at)?.origin)
+        });
+        let (mut transformed, mut constructed) = (0, 0);
+        for origin in origins {
+            transformed += u64::from(origin & TRANSFORMED != 0);
+            constructed += u64::from(origin & (LITERAL | READ) == LITERAL);
+        }
+        if transformed * 2 < size && !(constructed == size && literal()) {
+            return None;
+        }
+        let earlier = self.text_bytes(start, |at| match before(recovery, at) {
+            Some(before) => before,
+            None => self.recovery_load(at, 1, false).ok()?.singleton(),
+        });
+        let unchanged = decode_text(&earlier).is_some_and(|(_, earlier)| earlier == text);
+        let after = end + terminator;
+        let run = runs.iter().find(|run| run.contains(&(end - 1)));
+        let clean = (after..run.map_or(after, |run| run.end)).all(|at| {
+            let byte = self.recovery_load(at, 1, false).ok();
+            byte.and_then(Fact::singleton)
+                .is_some_and(|byte| byte == 0 || matches!(byte, 9 | 10 | 13 | 0x20..=0x7e))
+        });
+        if !clean {
+            return None;
+        }
+        seen.push(start..after);
+        let length = source.arguments.iter().position(|&a| a == Some(start));
+        let key = length.and_then(|index| {
+            let rest = &source.arguments[index + 1..];
+            let length = rest.iter().position(|value| {
+                value.is_some_and(|value| (1..=MAX_BUFFER_BYTES).contains(&value))
+            })?;
+            rest.get(length + 1).copied().flatten()
+        });
+        let string = DecodedString {
+            addr: start,
+            function: recovery.function,
+            site: source.site,
+            decoder: source.decoder,
+            decoder_name: self
+                .program
+                .image()
+                .functions
+                .get(&source.decoder)
+                .and_then(|f| f.name.clone()),
+            key,
+            stack: self.on_stack(start),
+            encoding,
+            text,
+            evidence: Vec::new(),
+            target: source.target,
+        };
+        let recovery = self.recovery.as_mut()?;
+        if !unchanged && recovery.results.len() < MAX_STRINGS {
+            let known = recovery.results.iter().any(|known| {
+                // What a call showed is not told again at the end of the function.
+                (known.addr, &known.text) == (string.addr, &string.text)
+                    && (string.target.is_none()
+                        || (known.site, known.decoder) == (string.site, string.decoder))
+            });
+            if !known {
+                recovery.results.push(string);
+            }
+        }
+        Some(after)
+    }
+
+    /// The bytes from `start` up to the first that `byte` does not know or that ends a text.
+    fn text_bytes(&self, start: u64, byte: impl Fn(u64) -> Option<u64>) -> Vec<u8> {
+        let mut bytes: Vec<u8> = Vec::new();
+        for at in (start..start.saturating_add(MAX_BUFFER_BYTES)).map_while(byte) {
+            bytes.push(at as u8);
+            // UTF-16 needs two zero bytes on a code-unit boundary.
+            if at == 0
+                && (bytes.get(1).is_some_and(|byte| *byte != 0)
+                    || (bytes.len() % 2 == 0 && bytes[bytes.len() - 2] == 0))
+            {
+                break;
+            }
+        }
+        bytes
+    }
+
     pub(super) fn recover_inline(&mut self, target: u64, convention: Convention, kind: CallKind) {
-        let Some(recovery) = &self.recovery else {
+        let Some(function) = self.recovery.as_ref().map(|recovery| recovery.function) else {
             return;
         };
-        let function = recovery.function;
-        let name = self
-            .program
-            .image()
-            .imports
-            .get(&target)
-            .or_else(|| {
-                self.program
-                    .image()
-                    .functions
-                    .get(&target)
-                    .and_then(|f| f.name.as_ref())
-            })
+        let image = self.program.image();
+        let reached = image.reached(target);
+        let named = image.functions.get(&reached);
+        let name = (image.imports.get(&reached))
+            .or_else(|| named.and_then(|function| function.name.as_ref()))
             .map(|s| s.trim_start_matches('_').split('@').next().unwrap_or(s));
         let parser = match name {
             Some(name @ ("strtok" | "strtok_r" | "strsep")) => Some(name),
@@ -543,29 +599,32 @@ impl Runner<'_> {
                 }
             }
         }
-        let literal = matches!(
-            name,
-            Some("puts" | "strlen" | "strcmp" | "strncmp" | "strcpy")
-        );
-        for index in 0..4 {
-            if let Ok(pointer) = self.argument(index, convention, kind)
-                && self.is_buffer_pointer(pointer)
-            {
-                self.observe_buffer(
-                    &Buffer {
-                        address: pointer,
-                        size: MAX_BUFFER_BYTES,
-                        key: None,
-                        initial_text: None,
-                    },
-                    function,
-                    self.address,
-                    Some(target),
-                    literal,
-                    0,
-                );
-            }
+        let prototype = LazyCell::new(|| vlk_prototypes::prototypes::for_image(name?, image));
+        let arguments = self.known_arguments(4, convention, kind);
+        let source = Source {
+            decoder: function,
+            target: Some(target),
+            site: self.address,
+            arguments: &[],
+        };
+        for (index, pointer) in arguments.into_iter().enumerate() {
+            let Some(pointer) = pointer.filter(|pointer| self.is_buffer_pointer(*pointer)) else {
+                continue;
+            };
+            let literal = || prototype.is_some_and(|prototype| reads_text(prototype, index));
+            self.observe_text(&source, pointer, &inline, &[], &mut Vec::new(), &literal);
         }
+    }
+}
+
+/// Whether the function takes text that it only reads as the argument `index`.
+fn reads_text(prototype: &Prototype, index: usize) -> bool {
+    match prototype.params.get(index) {
+        Some(CType::Pointer(to)) => {
+            to.is_const() && to.named_with(|word| matches!(word, "char" | "wchar_t"))
+        }
+        Some(_) => false,
+        None => prototype.variadic && !prototype.scans,
     }
 }
 
@@ -619,12 +678,14 @@ pub(crate) fn decode_text(bytes: &[u8]) -> Option<(&'static str, String)> {
     {
         return Some(("utf8", text.to_owned()));
     }
+    // Small floats read as these ideographs, which are rare in text.
+    let rare = |text: &str| text.chars().any(|c| matches!(c, '\u{3400}'..='\u{4dbf}'));
     let mut units = Vec::new();
     for pair in bytes.as_chunks::<2>().0 {
         let unit = u16::from_le_bytes([pair[0], pair[1]]);
         if unit == 0 {
             return match String::from_utf16(&units) {
-                Ok(text) if printable(&text) => Some(("utf16le", text)),
+                Ok(text) if printable(&text) && !rare(&text) => Some(("utf16le", text)),
                 _ => None,
             };
         }
@@ -654,6 +715,12 @@ mod tests {
             ("utf16le", "wide sample".to_owned())
         );
         assert!(decode_text(&[0, 0xd8, 0, 0]).is_none());
+        let floats: Vec<u8> = [0.5_f32, 0.25, 0.75]
+            .iter()
+            .flat_map(|float| (float.to_bits() | 0x5d).to_le_bytes())
+            .chain([0, 0])
+            .collect();
+        assert!(decode_text(&floats).is_none());
     }
 
     #[test]

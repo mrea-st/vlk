@@ -122,8 +122,10 @@ fn analysis_output_matches_golden_files() {
         &common::root().join("tests/data/byte_search/corpus_matches.txt"),
         &constants,
     ));
-    // A decoded string in a fixture that does not hide one is a false
-    // positive; review each against the fixture source.
+    // The standard library of Rust names the main thread by bytes that it stores one by one.
+    // Any other decoded string in a fixture that does not hide one is a false positive;
+    // review each against the fixture source.
+    strings.retain(|line| !line.ends_with(" 0x100018388 0x100018720 \"main\""));
     assert!(
         strings.is_empty(),
         "decoded strings:\n{}",

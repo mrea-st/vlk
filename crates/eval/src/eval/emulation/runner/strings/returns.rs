@@ -13,7 +13,7 @@ impl Runner<'_> {
         if let Some(recovery) = &mut self.recovery {
             for offset in 0..u64::from(width) {
                 if let Some(at) = address.checked_add(offset) {
-                    recovery.memory.remove(&at);
+                    recovery.memory.remove(at);
                 }
             }
         }
@@ -57,7 +57,10 @@ impl Runner<'_> {
         };
         let moved = vlk_arch::arch::link_register(isa).is_none()
             && self.eval(&stack_pointer(isa))? != expected.stack;
-        if moved || self.value_fact(&place)?.singleton() != Some(expected.target) {
+        let target = self.value_fact(&place)?.singleton();
+        // What the function searched calls may have written over its own return address.
+        let known = target == Some(expected.target) || target.is_none() && depth == 0;
+        if moved || !known {
             return Err(Stop::Error("changed or unknown return address".to_owned()));
         }
         Ok(())
