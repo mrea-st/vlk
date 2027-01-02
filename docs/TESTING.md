@@ -218,10 +218,12 @@ Generate the Windows and Linux datasets and fixtures in the reference environmen
 docker compose build fixtures
 docker compose run --rm fixtures uv run tools/generate_type_library.py --platform windows
 docker compose run --rm fixtures uv run tools/test_generate_type_library.py
+docker compose run --rm fixtures uv run tools/list_windows_exports.py
 docker compose run --rm fixtures sh tests/scripts/make_type_library_fixtures.sh linux
 ```
 
-The Windows dataset covers x86-64 and x86-32, and the Linux dataset x86-64 and AArch64. Each
+`list_windows_exports.py` lists the names that the libraries of Windows export, for
+[hashed names](API_HASHES.md) and the modeled process. The Windows dataset covers x86-64 and x86-32, and the Linux dataset x86-64 and AArch64. Each
 target's signatures, structure sizes, alignments and field offsets are checked by its compiler,
 and function pointer fields are checked for type compatibility, including calling conventions.
 Fields whose types or alignment cannot be represented remain padding. The datasets hold

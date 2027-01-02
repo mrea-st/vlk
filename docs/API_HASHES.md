@@ -2,8 +2,9 @@
 
 A program can look up the address of a function by walking a table of names and comparing their
 hashes with a constant. vlk follows the call result and comparison operands
-through the IR and evaluates the recovered hash routine on a small bundled list of Windows and C
-library export names. It does not identify hash routines by instruction bytes or substitute a
+through the IR and runs the recovered hash routine on the names of known library functions: for
+Windows more than 15,000 exports of 30 libraries, such as kernel32, ntdll and ws2_32, and for other
+systems those of the C library. It does not identify hash routines by instruction bytes or substitute a
 built-in hash formula.
 
 Results appear in `apiHashes` in function summaries: CLI `--summary`, JavaScript
@@ -16,7 +17,7 @@ Results appear in `apiHashes` in function summaries: CLI `--summary`, JavaScript
 | `routine` | The hash function for a separate hash call, or the resolver itself when vlk emulates the whole lookup. |
 | `hash` | The constant compared with. |
 | `candidates` | Matching names: none when no name matched, several on a collision. |
-| `complete` | Whether every name was compared: those of the bundled list, or those of the tables an emulated resolver walks. It is `false` when a budget stopped the evaluation, and when an emulated resolver returned at its first match. |
+| `complete` | Whether every name was compared: those of the known functions, or those of the tables an emulated resolver walks. It is `false` when a budget stopped the evaluation, and when an emulated resolver returned at its first match. |
 | `use` | What the caller does with the address: `called`, `stored` or `returned`. |
 
 Matching names also appear in C comments; the indirect call itself stays unchanged and gets no
@@ -28,8 +29,7 @@ whether the table contains that export.
 
 The analysis needs a direct resolver call with constant arguments whose result, with every bit
 of an address, is called, stored or returned. For a separate hash function, vlk evaluates
-the function on each name in [src/api_hashes/exports.txt](../src/api_hashes/exports.txt), as a
-zero-terminated byte string, or as UTF-16 when the routine reads 16-bit characters, with
+the function on each known name, as a zero-terminated byte string, or as UTF-16 when the routine reads 16-bit characters, with
 constant integer arguments.
 
 When the hash calculation is inlined, vlk emulates the whole resolver and reads the name
@@ -39,13 +39,17 @@ module export tables; see [Windows processes](EMULATION.md#windows-processes). I
 `candidates` holds the returned name and collisions are not enumerated. Constant stack
 arguments are recovered from the call site.
 
+A resolver is often given the library to search, which another call finds or loads. Where such an
+argument is not constant, vlk passes a library that has every known function, and the name found does
+not say which library the program uses.
+
 Separate hash functions are evaluated on every architecture. Emulating a whole resolver needs a
 process image for it to walk, which exists for ELF and, on x86-64 and i386, for Windows. Go images
 are skipped.
 
-Each scan allows 2,000,000 IR statements and name evaluations in total. A whole-resolver
-evaluation allows at most 200,000 IR steps, and a separate hash-name evaluation 10,000 IR
-statements. These budgets count work, not time, so the result does not depend on machine load.
+A hash routine is run once for each name, with at most 10,000 IR statements for one name and
+200,000,000 for all. A whole resolver may take 2,000,000, or 50,000,000 where it reads the headers of
+a library. Both are run once for the same arguments, whatever number of calls there is. These budgets count work, not time, so the result does not depend on machine load.
 A caller's deadline that passes during the scan makes it an error rather than a shorter result.
 No host API or system call runs.
 

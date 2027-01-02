@@ -35,12 +35,12 @@ for architecture in arm32 riscv64; do
 done
 for architecture in win64 win32; do
     case "$architecture" in
-        win64) triple=x86_64-w64-windows-gnu; machine=x64; export=case_pe ;;
-        win32) triple=i686-w64-windows-gnu; machine=x86; export=case_pe ;;
+        win64) triple=x86_64-w64-windows-gnu; machine=x64 ;;
+        win32) triple=i686-w64-windows-gnu; machine=x86 ;;
     esac
     clang --target="$triple" -O0 -fno-stack-protector -c \
         tests/api_hashes/windows.c -o "$out/windows.$architecture.obj"
-    lld-link /dll /noentry /nodefaultlib "/machine:$machine" "/export:$export" \
+    lld-link /dll /noentry /nodefaultlib "/machine:$machine" /export:case_pe /export:case_library \
         "/out:$out/windows.$architecture.dll" "$out/windows.$architecture.obj"
 done
 clang -O2 -DNATIVE tests/api_hashes/fixtures.c -o "$out/reference"

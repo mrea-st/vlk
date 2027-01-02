@@ -61,18 +61,11 @@ impl Runner<'_> {
             }
             self.machine
                 .store(table + (argv.len() * pointer as usize) as u64, 0, pointer);
-            let options = crate::emulation::Options {
-                arguments: vec![
-                    vlk_base::addr::Word::Text(argv.len().to_string()),
-                    vlk_base::addr::Word::Text(table.to_string()),
-                ],
-                ..Default::default()
-            };
             if let Err(cause) = super::initialize_arguments(
                 &mut self.machine,
                 self.program,
                 start,
-                &options,
+                &[argv.len() as u64, table],
                 stack,
                 pointer,
             ) {

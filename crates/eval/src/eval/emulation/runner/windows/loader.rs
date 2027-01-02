@@ -43,7 +43,10 @@ fn put(bytes: &mut [u8], offset: usize, value: u64, width: usize) {
     bytes[offset..offset + width].copy_from_slice(&value.to_le_bytes()[..width]);
 }
 
-pub struct Layout {
+/// The size of an entry point of a modeled library.
+pub const ENTRY: u64 = 16;
+
+pub(crate) struct Layout {
     size: usize,
     entries: usize,
     addresses: usize,
@@ -53,29 +56,23 @@ pub struct Layout {
     strings: usize,
 }
 
-/// The layout for `names`: a small one, or a larger one for a library
-/// listed with every function known of it.
+/// The layout for `names`, with room for more entry points than they need.
 fn layout(names: &BTreeSet<String>) -> Layout {
     let text: usize = names.iter().map(|name| name.len() + 1).sum();
-    if names.len() <= 512 && text <= 0x8000 - 0x2600 {
-        return Layout {
-            size: 0x10000,
-            entries: 0x8000,
-            addresses: 0x1100,
-            names: 0x1900,
-            ordinals: 0x2100,
-            library: 0x2500,
-            strings: 0x2600,
-        };
-    }
+    let addresses = 0x1100;
+    let list = names.len().max(0x200);
+    let ordinals = addresses + list * 8;
+    let library = ordinals + list * 2;
+    let strings = library + 0x100;
+    let entries = (strings + text).next_multiple_of(0x1000).max(0x8000);
     Layout {
-        size: 0x40000,
-        entries: 0x20000,
-        addresses: 0x1100,
-        names: 0x5100,
-        ordinals: 0x9100,
-        library: 0xb100,
-        strings: 0xb200,
+        size: (entries + (names.len() * 2).max(0x800) * ENTRY as usize).next_multiple_of(0x10000),
+        entries,
+        addresses,
+        names: addresses + list * 4,
+        ordinals,
+        library,
+        strings,
     }
 }
 
@@ -84,8 +81,8 @@ fn synthetic_image(
     names: &BTreeSet<String>,
     width: usize,
 ) -> Result<(Vec<u8>, Layout), String> {
-    if names.len() > 4096 {
-        return Err("modeled DLL has more than 4096 exports".to_owned());
+    if names.len() > usize::from(u16::MAX) {
+        return Err("modeled DLL has more than 65535 exports".to_owned());
     }
     if dll.len() > 255 {
         return Err("modeled DLL name exceeds 255 bytes".to_owned());
@@ -136,25 +133,27 @@ fn synthetic_image(
     put(&mut bytes, 0x1024, layout.ordinals as u64, 4);
     let mut string = layout.strings;
     for (index, name) in names.iter().enumerate() {
-        let Some(end) = string
-            .checked_add(name.len() + 1)
-            .filter(|end| *end <= layout.entries)
-        else {
-            return Err("modeled DLL export names exceed the room for them".to_owned());
-        };
+        let end = string + name.len() + 1;
         put(
             &mut bytes,
             layout.addresses + index * 4,
-            (layout.entries + index * 16) as u64,
+            (layout.entries + index * ENTRY as usize) as u64,
             4,
         );
         put(&mut bytes, layout.names + index * 4, string as u64, 4);
         put(&mut bytes, layout.ordinals + index * 2, index as u64, 2);
         bytes[string..end - 1].copy_from_slice(name.as_bytes());
-        bytes[layout.entries + index * 16] = 0xc3;
+        bytes[layout.entries + index * ENTRY as usize] = 0xc3;
         string = end;
     }
     Ok((bytes, layout))
+}
+
+/// The image of a library that exports `names`, where its entry points begin and which one is at
+/// the distance behind that.
+pub fn library_of(names: &BTreeSet<String>, width: u8) -> Result<(Vec<u8>, u64), String> {
+    let (bytes, layout) = synthetic_image("library.dll", names, usize::from(width))?;
+    Ok((bytes, layout.entries as u64))
 }
 
 impl Runner<'_> {
@@ -198,14 +197,12 @@ impl Runner<'_> {
     }
 
     /// Adds every function known of `dll` when calls without a model are
-    /// passed over: a program that finds its imports by walking the export
-    /// names of a library then finds each of them.
+    /// passed over or none is expected: a program that finds its imports by
+    /// walking the export names of a library then finds each of them.
     fn list_known_functions(&self, dll: &str, functions: &mut BTreeSet<String>) {
-        if !self.options.skip_calls {
-            return;
-        }
-        for name in vlk_prototypes::prototypes::library_functions(self.program.image(), dll) {
-            functions.insert(name.to_owned());
+        if self.options.skip_calls || self.options.all_libraries {
+            let known = vlk_prototypes::prototypes::exports::windows_exports(dll);
+            functions.extend(known.map(str::to_owned));
         }
     }
 
@@ -223,9 +220,9 @@ impl Runner<'_> {
             base,
             width as usize,
         );
-        for (offset, byte) in bytes.into_iter().enumerate() {
-            if byte != 0 {
-                self.machine.memory.insert(base + offset as u64, byte);
+        for (offset, bytes) in (0u64..).step_by(64).zip(bytes.chunks(64)) {
+            if bytes.iter().any(|byte| *byte != 0) {
+                self.machine.memory.insert_all(base + offset, bytes);
             }
         }
         let mut module = Module {
@@ -237,7 +234,7 @@ impl Runner<'_> {
             exports: BTreeMap::new(),
         };
         for (index, name) in functions.into_iter().enumerate() {
-            let address = base + module.entries + index as u64 * 16;
+            let address = base + module.entries + index as u64 * ENTRY;
             module.exports.insert(name, (address, index as u32 + 1));
         }
         Ok(module)
@@ -284,10 +281,11 @@ impl Runner<'_> {
             .expect("Windows setup precedes API calls");
         let module = &mut process.modules[index];
         let position = module.exports.len() as u64;
-        if position >= (module.size - module.entries) / 16 || name.is_empty() || name.len() > 255 {
+        if position >= (module.size - module.entries) / ENTRY || name.is_empty() || name.len() > 255
+        {
             return None;
         }
-        let address = module.base + module.entries + position * 16;
+        let address = module.base + module.entries + position * ENTRY;
         module
             .exports
             .insert(name.to_owned(), (address, position as u32 + 1));
@@ -459,6 +457,11 @@ impl Runner<'_> {
         }
         if names.len() > 64 {
             return Err("PE imports more than 64 DLLs".to_owned());
+        }
+        if self.options.all_libraries {
+            for (dll, _) in vlk_prototypes::prototypes::exports::windows_libraries() {
+                names.entry(dll.to_owned()).or_default();
+            }
         }
         let mut dlls = vec![
             "ntdll.dll".to_owned(),

@@ -174,14 +174,20 @@ fn peb_resolver_uses_synthetic_windows_exports() {
     for architecture in ["win64", "win32"] {
         let path = fixtures().join(format!("windows.{architecture}.dll"));
         let mut binary = Binary::open(&path).unwrap();
-        let address = binary.find("case_pe").unwrap().addr;
-        let summary = common::json(&binary.summary(address, None).unwrap());
-        let hashes = summary["apiHashes"].as_array().unwrap();
-        assert_eq!(hashes.len(), 1, "{architecture}: {summary}");
-        assert_eq!(hashes[0]["candidates"], json!(["GetCurrentProcessId"]));
-        assert_eq!(hashes[0]["complete"], false);
-        let code = binary.decompile(address, None).unwrap();
-        assert!(code.contains("candidates GetCurrentProcessId"), "{code}");
+        // The second resolver is given a library, here one only known when the program runs.
+        for (case, found) in [
+            ("case_pe", "GetCurrentProcessId"),
+            ("case_library", "NtCreateThreadEx"),
+        ] {
+            let address = binary.find(case).unwrap().addr;
+            let summary = common::json(&binary.summary(address, None).unwrap());
+            let hashes = summary["apiHashes"].as_array().unwrap();
+            assert_eq!(hashes.len(), 1, "{architecture}: {summary}");
+            assert_eq!(hashes[0]["candidates"], json!([found]));
+            assert_eq!(hashes[0]["complete"], false);
+            let code = binary.decompile(address, None).unwrap();
+            assert!(code.contains(&format!("candidates {found}")), "{code}");
+        }
     }
 }
 

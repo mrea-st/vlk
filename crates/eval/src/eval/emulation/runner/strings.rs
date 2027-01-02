@@ -159,11 +159,15 @@ pub fn recover_strings(
             return Ok(Vec::new());
         };
         if matches!(run.stopped, Stop::Return) {
-            run.runner.observe_inline();
+            run.ready.runner.observe_inline();
         }
-        left = left.saturating_sub(run.runner.steps);
-        let recovery = run.runner.recovery.expect("automatic execution state");
-        (results, choices, lifted) = (recovery.results, recovery.choices, run.runner.lifted);
+        left = left.saturating_sub(run.ready.runner.steps);
+        let recovery = run
+            .ready
+            .runner
+            .recovery
+            .expect("automatic execution state");
+        (results, choices, lifted) = (recovery.results, recovery.choices, run.ready.runner.lifted);
         if left == 0 || results.len() >= MAX_STRINGS || !choices.again() {
             return Ok(results);
         }

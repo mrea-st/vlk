@@ -3,11 +3,14 @@ pub(crate) mod hooks;
 mod imports;
 pub(crate) mod io;
 mod reads;
+mod repeated;
 mod strings;
+pub use repeated::Repeated;
 pub use strings::DecodedString;
 pub use strings::recover_strings;
 mod values;
 mod windows;
+pub use windows::{ENTRY, library_of};
 
 use crate::eval::arguments::{self, Argument};
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -202,7 +205,7 @@ pub(crate) fn run_for_unpack(
     let end = unpack.stop_address.as_deref();
     let end = end.and_then(vlk_base::addr::parse);
     let first = run(end.map_or(UnpackEnd::WrittenCode, UnpackEnd::Address))?;
-    let run = match (first.runner.called, &first.stopped) {
+    let run = match (first.ready.runner.called, &first.stopped) {
         (None, _) | (_, Stop::WrittenCode) => first,
         // Nothing but that call leads to the code the program restored.
         (Some(called), _) => run(UnpackEnd::WrittenCodeAt(called))?,
@@ -221,13 +224,18 @@ fn time_limit(milliseconds: Option<u64>, deadline: Option<Instant>) -> Result<Op
     Ok(Some(deadline.map_or(limit, |end| end.min(limit))))
 }
 
-/// A run that stopped, with what it started from.
-struct Run<'a> {
+/// A run that has not started.
+struct Ready<'a> {
     runner: Runner<'a>,
-    stopped: Stop,
     before: Written,
     stack: u64,
     physical: Vec<RegisterIndex>,
+}
+
+/// A run that stopped, with what it started from.
+struct Run<'a> {
+    ready: Ready<'a>,
+    stopped: Stop,
 }
 
 fn run_with_recovery<'a>(
@@ -235,9 +243,31 @@ fn run_with_recovery<'a>(
     start: u64,
     options: &'a Options,
     deadline: Option<Instant>,
-    mut recovery: Option<strings::Recovery>,
+    recovery: Option<strings::Recovery>,
     unpack: Option<(UnpackEnd, usize)>,
 ) -> Result<Run<'a>> {
+    let mut ready = ready(program, start, options, deadline, recovery, unpack)?;
+    let runner = &mut ready.runner;
+    let started = if runner.recovery.is_some() {
+        Ok(())
+    } else {
+        runner.windows_callbacks(windows::TlsReason::ProcessAttach)
+    };
+    let stopped = match started {
+        Ok(()) => runner.execute(start, 0),
+        Err(stop) => stop,
+    };
+    Ok(Run { ready, stopped })
+}
+
+fn ready<'a>(
+    program: &'a Program,
+    start: u64,
+    options: &'a Options,
+    deadline: Option<Instant>,
+    mut recovery: Option<strings::Recovery>,
+    unpack: Option<(UnpackEnd, usize)>,
+) -> Result<Ready<'a>> {
     let image = program.image();
     if image.isa == Isa::Unsupported {
         return Err(invalid("execution requires a supported architecture"));
@@ -263,7 +293,9 @@ fn run_with_recovery<'a>(
     let physical = physical_registers(image.isa);
     let stack = initialize_registers(&mut machine, image, options, &physical)?;
     let width = vlk_arch::arch::pointer_bytes(image.isa);
-    initialize_arguments(&mut machine, program, start, options, stack, width)?;
+    let arguments = options.arguments.iter().map(vlk_base::addr::Word::value);
+    let arguments = arguments.collect::<Result<Vec<u64>>>()?;
+    initialize_arguments(&mut machine, program, start, &arguments, stack, width)?;
     let mut ends = FxHashSet::default();
     for end in &options.end {
         ends.insert(image.code_address(end.value()?));
@@ -365,18 +397,8 @@ fn run_with_recovery<'a>(
             runner.machine.store(stack, 0, width);
         }
     }
-    let started = if runner.recovery.is_some() {
-        Ok(())
-    } else {
-        runner.windows_callbacks(windows::TlsReason::ProcessAttach)
-    };
-    let stopped = match started {
-        Ok(()) => runner.execute(start, 0),
-        Err(stop) => stop,
-    };
-    Ok(Run {
+    Ok(Ready {
         runner,
-        stopped,
         before,
         stack,
         physical,
@@ -385,13 +407,13 @@ fn run_with_recovery<'a>(
 
 impl Run<'_> {
     fn report(self) -> Report {
-        let Run {
+        let Run { ready, stopped } = self;
+        let Ready {
             runner,
-            stopped,
             before,
             stack,
             physical,
-        } = self;
+        } = ready;
         runner.report(stopped, &before, stack, &physical)
     }
 }
@@ -498,19 +520,18 @@ fn initialize_arguments(
     machine: &mut Machine<Memory<'_>>,
     program: &Program,
     start: u64,
-    options: &Options,
+    arguments: &[u64],
     stack: u64,
     width: u8,
 ) -> Result<()> {
     let image = program.image();
     let abi = vlk_analysis::lift::convention_of(program, start);
-    if image.go && !options.arguments.is_empty() {
+    if image.go && !arguments.is_empty() {
         return Err(invalid(
             "Go arguments require explicit registers and memory",
         ));
     }
-    for (index, word) in options.arguments.iter().enumerate() {
-        let value = word.value()?;
+    for (index, &value) in arguments.iter().enumerate() {
         match arguments::on_entry(image.isa, abi, index, stack).map_err(invalid)? {
             Argument::Register(index) => {
                 let width = width * 8;

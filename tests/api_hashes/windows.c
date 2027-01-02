@@ -73,3 +73,28 @@ NOINLINE u32 case_pe(void) {
     Function function = resolve_pe(0x8aa51aa2u);
     return function ? function() : 0;
 }
+
+NOINLINE Function resolve_in(const unsigned char *base, u32 wanted) {
+    const unsigned char *nt = base + read32(base + 0x3c);
+    const u32 directory = read16(nt + 0x18) == 0x20b ? 0x88 : 0x78;
+    const unsigned char *exports = base + read32(nt + directory);
+    const u32 count = read32(exports + 0x18);
+    const u32 *functions = (const u32 *)(base + read32(exports + 0x1c));
+    const u32 *names = (const u32 *)(base + read32(exports + 0x20));
+    const u16 *ordinals = (const u16 *)(base + read32(exports + 0x24));
+    for (u32 index = 0; index < count; ++index) {
+        const unsigned char *name = base + names[index];
+        u32 hash = 2166136261u;
+        while (*name) hash = (hash ^ *name++) * 16777619u;
+        if (hash == wanted)
+            return (Function)(base + functions[ordinals[index]]);
+    }
+    return (Function)0;
+}
+
+const unsigned char *library;
+
+NOINLINE u32 case_library(void) {
+    Function function = resolve_in(library, 0xed0594dau);
+    return function ? function() : 0;
+}

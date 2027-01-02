@@ -443,7 +443,7 @@ sections succeed whatever their protection.
 
 A PE runs in the modeled process with calls skipped: `LoadLibraryA/W` gives any library a
 modeled image, `GetProcAddress` gives any name its own address there, and `VirtualProtect` on
-an image section or the headers succeeds. Modeled libraries list every function with a known prototype, so
+an image section or the headers succeeds. Modeled libraries list every function known of them, so
 import lookup by [hashed export names](API_HASHES.md) works. The rebuilt PE keeps the headers
 and sections with memory's final bytes and uses the stop address as entry point. Words holding
 addresses of modeled functions become entries of an import table in a separate `.idata`

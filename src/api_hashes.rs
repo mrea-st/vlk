@@ -1,18 +1,16 @@
 use rustc_hash::{FxHashMap, FxHashSet};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::collections::BTreeSet;
+use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 use std::time::Instant;
 use vlk_arch::arch::RegisterIndex;
 
 use serde::Serialize;
 
-use crate::addr::Word;
-use crate::emulation::{Memory, MemoryWrite, Options};
+use crate::emulation::{ENTRY, Options, Repeated, library_of};
 use crate::ir::{BinOp, Call, Cond, Expr, FunctionIr, Stmt, StmtKind};
 use crate::program::Program;
 
 use crate::types::CType;
-
-const EXPORT_NAMES: &str = include_str!("api_hashes/exports.txt");
 
 /// A hash comparison that selects an address the function calls, stores or returns.
 /// Names are candidates, not proof of the module present at runtime.
@@ -298,25 +296,36 @@ impl<'a> Flow<'a> {
 /// those that may look them up by a hash: none where no loop compares anything with a
 /// parameter.
 #[derive(Default)]
-pub(crate) struct Resolvers(Mutex<FxHashMap<u64, Arc<Known>>>);
+pub(crate) struct Resolvers {
+    code: Once<u64, Option<Arc<Prepared>>>,
+    /// What each hash routine gives for every name.
+    hashes: Once<HashCall, Arc<Hashes>>,
+    /// The names of the addresses that resolvers return.
+    found: Once<(u64, Vec<Option<u64>>), Found>,
+}
 
-type Known = OnceLock<Option<Arc<Prepared>>>;
+/// Results worked out once for each key. Threads that ask for one at once wait for the first.
+type Once<K, V> = Mutex<FxHashMap<K, Arc<OnceLock<V>>>>;
+
+fn once<K: std::hash::Hash + Eq, V>(results: &Once<K, V>, key: K) -> Arc<OnceLock<V>> {
+    let mut results = results.lock().expect("results lock");
+    Arc::clone(results.entry(key).or_default())
+}
+
+/// The name of the address a resolver returned, none where that is null; nothing where the run
+/// says nothing about names.
+type Found = Option<Option<String>>;
 
 impl Resolvers {
     fn get(&self, addr: u64) -> Option<Option<Arc<Prepared>>> {
-        self.known(addr).get().cloned()
+        once(&self.code, addr).get().cloned()
     }
 
     /// Prepares the code of the function at `addr`, where it may look an address up by a
-    /// hash. Large functions take long, so threads that ask at once wait for the first.
+    /// hash.
     fn remember(&self, addr: u64, ir: FunctionIr) -> Option<Arc<Prepared>> {
-        let known = self.known(addr);
+        let known = once(&self.code, addr);
         known.get_or_init(|| resolver(addr, ir)).clone()
-    }
-
-    fn known(&self, addr: u64) -> Arc<Known> {
-        let mut known = self.0.lock().expect("resolvers lock");
-        Arc::clone(known.entry(addr).or_default())
     }
 }
 
@@ -379,8 +388,8 @@ fn search(
         caller: ir,
         flow: &flow,
         deadline,
-        budget: 2_000_000,
         raw_arguments: FxHashMap::default(),
+        runs: FxHashMap::default(),
         results: Vec::new(),
     };
     for block in &prepared.ir.code.blocks {
@@ -520,6 +529,14 @@ fn low_bytes(width: u8) -> u64 {
     u64::MAX >> (64 - 8 * u32::from(width.clamp(1, 8)))
 }
 
+/// A resolver ready to be run.
+struct Lookup<'a> {
+    run: Repeated<'a>,
+    /// Where the library is that stands for one not known, how far behind that its entry points
+    /// begin, and its functions.
+    library: Option<(u64, u64, Vec<String>)>,
+}
+
 struct Search<'a> {
     program: &'a Program,
     resolvers: &'a Resolvers,
@@ -527,9 +544,9 @@ struct Search<'a> {
     caller: &'a FunctionIr,
     flow: &'a Flow<'a>,
     deadline: Option<Instant>,
-    budget: usize,
     /// What the only call of each resolver passes it, as the code tells before it is optimized.
-    raw_arguments: FxHashMap<u64, Option<Vec<u64>>>,
+    raw_arguments: FxHashMap<u64, Option<Vec<Option<u64>>>>,
+    runs: FxHashMap<u64, Option<Lookup<'a>>>,
     results: Vec<ApiHash>,
 }
 
@@ -695,16 +712,15 @@ impl Search<'_> {
                 .or_else(|| passed(parameter_position(argument, resolver)?))?;
             arguments.push(value);
         }
-        let evaluation = Evaluation {
+        let key = HashCall {
             routine,
-            hash,
-            mask: comparison.mask,
             arguments,
             name: name?,
             wide: wide_routine(self.program, routine, self.deadline),
         };
-        let (candidates, complete) =
-            evaluate(self.program, evaluation, self.deadline, &mut self.budget);
+        let known = once(&self.resolvers.hashes, key.clone());
+        let hashes = known.get_or_init(|| Arc::new(key.hashes(self.program)));
+        let named = (hashes.values.iter()).filter(|(value, _)| value & comparison.mask == hash);
         Some(ApiHash {
             block: call.block,
             statement: call.statement,
@@ -712,8 +728,8 @@ impl Search<'_> {
             resolver: call.resolver,
             routine,
             hash: crate::addr::format(hash),
-            candidates,
-            complete,
+            candidates: named.map(|(_, name)| (*name).to_owned()).collect(),
+            complete: hashes.complete,
         })
     }
 
@@ -727,8 +743,9 @@ impl Search<'_> {
         if !has_load(&resolver.prepared.ir) {
             return None;
         }
-        let arguments = constant_call_arguments(call.arguments, &resolver.prepared.ir, self.flow)
-            .filter(|values| values.get(comparison.parameter).is_some())
+        let constant = constant_call_arguments(call.arguments, &resolver.prepared.ir, self.flow);
+        let arguments = Some(constant)
+            .filter(|values| matches!(values.get(comparison.parameter), Some(Some(_))))
             .or_else(|| {
                 let raw = || {
                     raw_call_arguments(
@@ -742,14 +759,15 @@ impl Search<'_> {
                 let known = self.raw_arguments.entry(resolver.addr);
                 known.or_insert_with(raw).clone()
             })?;
-        let hash = *arguments.get(comparison.parameter)?;
-        let found = evaluate_resolver(
-            self.program,
-            resolver.addr,
-            &arguments,
-            self.deadline,
-            &mut self.budget,
-        )?;
+        let hash = (*arguments.get(comparison.parameter)?)?;
+        let known = once(&self.resolvers.found, (resolver.addr, arguments.clone()));
+        let found = known
+            .get_or_init(|| {
+                let run = self.runs.entry(resolver.addr);
+                let lookup = run.or_insert_with(|| Lookup::new(self.program, resolver));
+                lookup.as_mut()?.find(self.program, &arguments)
+            })
+            .clone()?;
         // A key stored beside each entry is no hash of a name; a search for one that
         // finds nothing says nothing about names.
         let stored_key = matches!(comparison.hashed, Expr::Load { addr, .. }
@@ -801,21 +819,15 @@ fn parameter_position(value: &Expr, resolver: &Resolver<'_>) -> Option<usize> {
     }
 }
 
+/// The values of the arguments, none for one that is not constant.
 fn constant_call_arguments(
     arguments: &[Expr],
     callee: &FunctionIr,
     caller: &Flow<'_>,
-) -> Option<Vec<u64>> {
+) -> Vec<Option<u64>> {
     let count = arguments.len().max(callee.declaration.params.len());
-    let mut values = Vec::with_capacity(count);
-    for position in 0..count {
-        let value = arguments
-            .get(position)
-            .and_then(|argument| caller.constant(argument, &mut 128));
-        let value = value?;
-        values.push(value);
-    }
-    Some(values)
+    let value = |position| caller.constant(arguments.get(position)?, &mut 128);
+    (0..count).map(value).collect()
 }
 
 fn raw_call_arguments(
@@ -824,7 +836,7 @@ fn raw_call_arguments(
     target: u64,
     callee: &FunctionIr,
     deadline: Option<Instant>,
-) -> Option<Vec<u64>> {
+) -> Option<Vec<Option<u64>>> {
     let image = program.image();
     if crate::deadline::passed(deadline).is_err() {
         return None;
@@ -934,7 +946,6 @@ fn raw_call_arguments(
                     }
                     _ => flow.constant(argument, &mut 128),
                 };
-                let value = value?;
                 values.push(value);
             }
             found = Some(values);
@@ -985,47 +996,6 @@ fn has_load(ir: &FunctionIr) -> bool {
         .flat_map(|block| &block.stmts)
         .flat_map(|stmt| stmt.operands())
         .any(crate::ir::visit::reads_memory)
-}
-
-fn evaluate_resolver(
-    program: &Program,
-    resolver: u64,
-    arguments: &[u64],
-    deadline: Option<Instant>,
-    budget: &mut usize,
-) -> Option<Option<String>> {
-    let image = program.image();
-    if *budget == 0 || crate::deadline::passed(deadline).is_err() {
-        return None;
-    }
-    let options = Options {
-        arguments: arguments
-            .iter()
-            .map(|value| Word::Text(crate::addr::format(*value)))
-            .collect(),
-        step_limit: (*budget).min(200_000),
-        ..Options::default()
-    };
-    let report = crate::eval::emulation::run_bounded(program, resolver, &options, deadline).ok()?;
-    *budget = (*budget).saturating_sub(report.steps);
-    if report.reason != "return" {
-        return None;
-    }
-    let address = crate::addr::parse(&report.return_value)?;
-    if address == 0 {
-        return Some(None);
-    }
-    let name = report
-        .windows_exports
-        .get(&address)
-        .and_then(|qualified| qualified.rsplit_once('!').map(|(_, name)| name.to_owned()))
-        .or_else(|| {
-            image
-                .functions
-                .get(&address)
-                .and_then(|function| function.name.clone())
-        });
-    name.map(Some)
 }
 
 fn wide_routine(program: &Program, routine: u64, deadline: Option<Instant>) -> bool {
@@ -1095,10 +1065,82 @@ fn prepare(mut ir: FunctionIr) -> Option<Prepared> {
     })
 }
 
-struct Evaluation {
+/// The steps of a resolver that walks a library, where one not known can have all functions.
+const WALK_STEPS: usize = 50_000_000;
+
+/// The steps of any other resolver.
+const LOOKUP_STEPS: usize = 2_000_000;
+
+impl<'a> Lookup<'a> {
+    fn new(program: &'a Program, resolver: &Resolver<'_>) -> Option<Self> {
+        static OPTIONS: LazyLock<Options> = LazyLock::new(|| Options {
+            all_libraries: true,
+            ..Options::default()
+        });
+        let image = program.image();
+        let mut run = Repeated::new(program, resolver.addr, &OPTIONS, None).ok()?;
+        let library = walks_library(&resolver.prepared.ir).then(|| {
+            let names = crate::prototypes::exports::known_functions(image);
+            let names: BTreeSet<String> = names.into_iter().map(str::to_owned).collect();
+            let (bytes, entries) =
+                library_of(&names, crate::arch::pointer_bytes(image.isa)).ok()?;
+            let address = run.room();
+            run.write(address, &bytes);
+            Some((address, entries, names.into_iter().collect()))
+        });
+        Some(Self {
+            run,
+            library: library.flatten(),
+        })
+    }
+
+    /// The name of the address the resolver returns for `arguments`: one not known is taken to
+    /// be a library.
+    fn find(&mut self, program: &Program, arguments: &[Option<u64>]) -> Found {
+        let library = self.library.as_ref();
+        let unknown = library.map(|(address, ..)| *address);
+        let arguments: Vec<u64> = (arguments.iter())
+            .map(|argument| argument.or(unknown))
+            .collect::<Option<_>>()?;
+        let limit = if unknown.is_some() {
+            WALK_STEPS
+        } else {
+            LOOKUP_STEPS
+        };
+        let (Some(address), _) = self.run.run(&arguments, limit) else {
+            return None;
+        };
+        if address == 0 {
+            return Some(None);
+        }
+        let stands_for = || {
+            let (library, entries, names) = library?;
+            let place = address.checked_sub(library + entries)? / ENTRY;
+            names.get(usize::try_from(place).ok()?).cloned()
+        };
+        let name = (self.run.export(address).map(str::to_owned))
+            .or_else(stands_for)
+            .or_else(|| program.image().functions.get(&address)?.name.clone());
+        name.map(Some)
+    }
+}
+
+/// Whether a function computes the place from which a library of Windows tells where its headers
+/// are.
+fn walks_library(ir: &FunctionIr) -> bool {
+    fn contains(value: &Expr) -> bool {
+        matches!(value, Expr::Bin { op: BinOp::Add, rhs, .. } if matches!(**rhs, Expr::Const(0x3c, _)))
+            || crate::ir::visit::children(value).into_iter().any(contains)
+    }
+    (ir.code.blocks.iter().flat_map(|block| &block.stmts))
+        .flat_map(Stmt::operands)
+        .any(contains)
+}
+
+/// A call of a hash routine with the address of a name.
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct HashCall {
     routine: u64,
-    hash: u64,
-    mask: u64,
     arguments: Vec<u64>,
     /// The argument that points to the name.
     name: usize,
@@ -1106,79 +1148,57 @@ struct Evaluation {
     wide: bool,
 }
 
-fn evaluate(
-    program: &Program,
-    evaluation: Evaluation,
-    deadline: Option<Instant>,
-    budget: &mut usize,
-) -> (Vec<String>, bool) {
-    let image = program.image();
-    let Evaluation {
-        routine,
-        hash,
-        mask,
-        mut arguments,
-        name: name_argument,
-        wide,
-    } = evaluation;
-    let Ok(memory) = Memory::new(image) else {
-        return (Vec::new(), false);
-    };
-    let address = memory.heap_base;
-    arguments[name_argument] = address;
-    let arguments: Vec<Word> = arguments
-        .into_iter()
-        .map(|value| Word::Text(crate::addr::format(value)))
-        .collect();
-    let mut candidates = Vec::new();
-    let mut complete = true;
-    for name in EXPORT_NAMES.lines() {
-        if *budget == 0 || crate::deadline::passed(deadline).is_err() {
-            return (candidates, false);
-        }
-        let bytes = if wide {
-            let mut bytes = Vec::with_capacity(name.len().saturating_mul(2).saturating_add(2));
-            for unit in name.encode_utf16() {
-                bytes.extend_from_slice(&unit.to_le_bytes());
-            }
-            bytes.extend_from_slice(&[0, 0]);
-            bytes
-        } else {
-            let mut bytes = name.as_bytes().to_vec();
-            bytes.push(0);
-            bytes
+struct Hashes {
+    values: Vec<(u64, &'static str)>,
+    /// Whether the routine gave a value for every name.
+    complete: bool,
+}
+
+/// The steps one name may take.
+const NAME_STEPS: usize = 10_000;
+
+/// The steps all names may take.
+const NAMES_STEPS: usize = 200_000_000;
+
+/// A routine that fails for that many names before it gave a value hashes none.
+const FAILURES: usize = 8;
+
+impl HashCall {
+    fn hashes(mut self, program: &Program) -> Hashes {
+        static OPTIONS: LazyLock<Options> = LazyLock::new(Options::default);
+        let mut hashes = Hashes {
+            values: Vec::new(),
+            complete: false,
         };
-        let options = Options {
-            arguments: arguments.clone(),
-            memory: vec![MemoryWrite {
-                address: Word::Text(crate::addr::format(address)),
-                bytes: Some(bytes),
-                value: None,
-                width: None,
-            }],
-            step_limit: (*budget).min(10_000),
-            ..Options::default()
+        let Ok(mut run) = Repeated::new(program, self.routine, &OPTIONS, None) else {
+            return hashes;
         };
-        *budget -= 1;
-        match crate::eval::emulation::run_bounded(program, routine, &options, deadline) {
-            Ok(report) if report.reason == "return" => {
-                *budget = budget.saturating_sub(report.steps);
-                let Some(value) = crate::addr::parse(&report.return_value) else {
-                    complete = false;
-                    continue;
-                };
-                if value & mask == hash {
-                    candidates.push(name.to_owned());
-                }
+        let address = run.room();
+        self.arguments[self.name] = address;
+        let names = crate::prototypes::exports::known_functions(program.image());
+        let mut budget = NAMES_STEPS;
+        let mut failed = 0;
+        for name in names {
+            let mut bytes: Vec<u8> = if self.wide {
+                name.encode_utf16().flat_map(u16::to_le_bytes).collect()
+            } else {
+                name.as_bytes().to_vec()
+            };
+            bytes.extend([0, 0]);
+            run.write(address, &bytes);
+            let (value, steps) = run.run(&self.arguments, budget.min(NAME_STEPS));
+            budget -= steps;
+            match value {
+                Some(value) => hashes.values.push((value, name)),
+                None => failed += 1,
             }
-            Ok(report) => {
-                *budget = budget.saturating_sub(report.steps);
-                complete = false;
+            if budget == 0 || failed == FAILURES && hashes.values.is_empty() {
+                return hashes;
             }
-            Err(_) => complete = false,
         }
+        hashes.complete = failed == 0;
+        hashes
     }
-    (candidates, complete)
 }
 
 /// The instruction whose call `hash` resolves, with the names it may stand for.

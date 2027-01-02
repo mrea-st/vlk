@@ -1,6 +1,7 @@
 mod crt;
 mod io;
 mod loader;
+pub use loader::{ENTRY, library_of};
 mod memory;
 mod registry;
 pub(super) mod seh;
@@ -57,7 +58,7 @@ struct Module {
     path: String,
     base: u64,
     size: u64,
-    /// Where its entry points begin, from the base: 16 bytes each.
+    /// Where its entry points begin, from the base: `ENTRY` bytes each.
     entries: u64,
     exports: BTreeMap<String, (u64, u32)>,
 }
@@ -314,6 +315,11 @@ impl Runner<'_> {
             .iter()
             .map(|(&address, export)| (address, format!("{}!{}", export.dll, export.name)))
             .collect()
+    }
+
+    pub(super) fn windows_export(&self, address: u64) -> Option<&str> {
+        let export = self.windows.as_ref()?.exports.get(&address)?;
+        Some(&export.name)
     }
 
     fn windows_state(&self) -> &Process {

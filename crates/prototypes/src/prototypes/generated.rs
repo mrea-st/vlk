@@ -272,14 +272,15 @@ fn qualified_name<'a>(name: &'a str, image: &'a Image) -> Option<&'a str> {
     image.qualified_import(name)
 }
 
-pub fn library_functions(image: &Image, dll: &str) -> Vec<&'static str> {
-    let Some(target) = image_library(image).filter(|_| image.format == Format::Pe) else {
-        return Vec::new();
+/// The functions of the C library that programs of `format` use, none for Windows.
+pub(super) fn functions(format: Format) -> impl Iterator<Item = &'static str> {
+    let library = match format {
+        Format::Pe | Format::Coff => None,
+        Format::MachO => Some(&MACOS),
+        _ => Some(&LINUX_X86_64),
     };
-    let library = format!("import {}!", dll.to_ascii_lowercase());
-    (target.lines.starting_with(&library))
-        .map(|(qualified, _)| &qualified[library.len()..])
-        .collect()
+    let lines = library.map(|library| library.lines.starting_with("function "));
+    (lines.into_iter().flatten()).map(|(name, _)| &name["function ".len()..])
 }
 
 pub fn i386_import(image: &Image, name: &str) -> Option<(vlk_types::types::Convention, u16)> {

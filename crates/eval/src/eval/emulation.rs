@@ -3,7 +3,7 @@ pub(crate) mod runner;
 pub(crate) mod tls;
 pub(crate) use memory::Layout;
 pub use memory::{Access, HEAP_SIZE, Memory};
-pub use runner::{DecodedString, recover_strings, run_bounded};
+pub use runner::{DecodedString, ENTRY, Repeated, library_of, recover_strings, run_bounded};
 
 /// Where errno is in thread-local memory.
 pub(crate) const ERRNO: u64 = 0x100;
@@ -161,6 +161,9 @@ pub struct Options {
     /// Explicit results for calls, keyed by imported name or target address.
     pub call_returns: BTreeMap<String, Word>,
     pub skip_calls: bool,
+    /// Whether a Windows process has every library known, with all their exports.
+    #[serde(skip)]
+    pub all_libraries: bool,
     pub anti_analysis: AntiAnalysisOptions,
 }
 
@@ -253,6 +256,7 @@ impl Default for Options {
             trace: false,
             call_returns: BTreeMap::new(),
             skip_calls: false,
+            all_libraries: false,
             anti_analysis: AntiAnalysisOptions::default(),
         }
     }
